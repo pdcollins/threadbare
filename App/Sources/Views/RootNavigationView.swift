@@ -8,15 +8,17 @@ struct RootNavigationView: View {
     @Binding var selectedStory: Story?
     @State private var selectedFeed: FeedType = .top
     @State private var showSettings = false
+    @State private var showHighlights = false
 
     var body: some View {
         NavigationSplitView {
             StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory)
                 .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            showSettings = true
-                        } label: {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        Button { showHighlights = true } label: {
+                            Label("Highlights", systemImage: "highlighter")
+                        }
+                        Button { showSettings = true } label: {
                             Label("Settings", systemImage: "gearshape")
                         }
                     }
@@ -32,8 +34,21 @@ struct RootNavigationView: View {
                 )
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            AudioMiniPlayerBar()
+        }
         .sheet(isPresented: $showSettings) {
             SettingsView()
+        }
+        .sheet(isPresented: $showHighlights) {
+            NavigationStack {
+                HighlightsListView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showHighlights = false }
+                        }
+                    }
+            }
         }
     }
 }
