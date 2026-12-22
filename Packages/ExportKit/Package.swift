@@ -9,6 +9,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../HNCore"),
+        .package(url: "https://github.com/scinfu/SwiftSoup", from: "2.7.5"),
         .package(url: "https://github.com/weichsel/ZIPFoundation", from: "0.9.19")
     ],
     targets: [
@@ -16,9 +17,17 @@ let package = Package(
             name: "ExportKit",
             dependencies: [
                 "HNCore",
+                "SwiftSoup",
                 .product(name: "ZIPFoundation", package: "ZIPFoundation")
             ]
         ),
-        .testTarget(name: "ExportKitTests", dependencies: ["ExportKit", "HNCore"])
+        .testTarget(
+            name: "ExportKitTests",
+            dependencies: [
+                "ExportKit",
+                "HNCore",
+                .product(name: "ZIPFoundation", package: "ZIPFoundation")
+            ]
+        )
     ]
 )
