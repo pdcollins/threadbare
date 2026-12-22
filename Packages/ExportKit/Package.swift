@@ -18,6 +18,7 @@ let package = Package(
                 "HNCore",
                 .product(name: "ZIPFoundation", package: "ZIPFoundation")
             ]
-        )
+        ),
+        .testTarget(name: "ExportKitTests", dependencies: ["ExportKit", "HNCore"])
     ]
 )

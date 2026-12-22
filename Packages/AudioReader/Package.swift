@@ -11,6 +11,7 @@ let package = Package(
         .package(path: "../HNCore")
     ],
     targets: [
-        .target(name: "AudioReader", dependencies: ["HNCore"])
+        .target(name: "AudioReader", dependencies: ["HNCore"]),
+        .testTarget(name: "AudioReaderTests", dependencies: ["AudioReader"])
     ]
 )
