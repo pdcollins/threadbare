@@ -58,6 +58,7 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
     public var wifiOnly: Bool = true
     public var chargingOnly: Bool = false
     public var respectLowPowerMode: Bool = true
+    public var respectLowDataMode: Bool = true
     public var stripTrackersBeforeArchive: Bool = true
     public var maxPDFSizeMB: Int = 15
     public var maxStorageBudgetMB: Int = 500

@@ -21,7 +21,14 @@ let package = Package(
                 "OfflineStorage",
                 "SwiftSoup",
                 .product(name: "Nuke", package: "Nuke")
+            ],
+            resources: [
+                .copy("Resources/Readability.js")
             ]
+        ),
+        .testTarget(
+            name: "ArticleArchiverTests",
+            dependencies: ["ArticleArchiver", "HNCore", "OfflineStorage"]
         )
     ]
 )

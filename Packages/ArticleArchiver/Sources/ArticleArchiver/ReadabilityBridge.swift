@@ -10,13 +10,16 @@ public struct ReadabilityExtraction: Sendable {
 }
 
 /// Executes bundled `@mozilla/readability` (`Readability.js`) locally inside an isolated
-/// offscreen WKWebView with zero external network calls.
+/// offscreen WKWebView using `DOMParser` on `about:blank` — zero external network requests.
 @MainActor
 public final class ReadabilityBridge {
     private let readabilityJS: String?
 
-    public init(bundle: Bundle = .main) {
-        if let url = bundle.url(forResource: "Readability", withExtension: "js"),
+    public init(bundle: Bundle? = nil) {
+        let resolvedBundle = bundle ?? Bundle.module
+        let candidateURL = resolvedBundle.url(forResource: "Readability", withExtension: "js")
+            ?? Bundle.main.url(forResource: "Readability", withExtension: "js")
+        if let url = candidateURL,
            let source = try? String(contentsOf: url, encoding: .utf8) {
             self.readabilityJS = source
         } else {
@@ -32,15 +35,18 @@ public final class ReadabilityBridge {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.loadHTMLString(html, baseURL: baseURL)
-
-        // Allow DOM parse tick
-        try await Task.sleep(nanoseconds: 150_000_000)
+        webView.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
 
         let script = """
         \(readabilityJS)
-        const docClone = document.cloneNode(true);
-        const article = new Readability(docClone).parse();
+        const parser = new DOMParser();
+        const parsedDoc = parser.parseFromString(rawHTML, "text/html");
+        if (baseHref) {
+            const baseEl = parsedDoc.createElement("base");
+            baseEl.href = baseHref;
+            parsedDoc.head.prepend(baseEl);
+        }
+        const article = new Readability(parsedDoc).parse();
         return article ? {
             title: article.title || "",
             byline: article.byline || "",
@@ -50,7 +56,12 @@ public final class ReadabilityBridge {
         } : null;
         """
 
-        let raw = try await webView.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient)
+        let raw = try await webView.callAsyncJavaScript(
+            script,
+            arguments: ["rawHTML": html, "baseHref": baseURL.absoluteString],
+            in: nil,
+            contentWorld: .defaultClient
+        )
         guard let dict = raw as? [String: String], let content = dict["content"], !content.isEmpty else {
             return nil
         }

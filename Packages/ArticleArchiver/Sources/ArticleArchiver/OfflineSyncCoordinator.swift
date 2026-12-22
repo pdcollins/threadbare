@@ -38,9 +38,24 @@ public actor OfflineSyncCoordinator {
         self.onStoryArchived = onStoryArchived
     }
 
-    public func refreshFeed(_ feed: FeedType, limit: Int = 50) async throws -> [Story] {
-        let ids = try await firebase.fetchStoryIDs(for: feed, limit: limit)
-        let stories = try await firebase.fetchStories(ids: ids, feed: feed)
+    public func refreshFeed(
+        _ feed: FeedType,
+        limit: Int = 50,
+        allowsExpensiveNetworkAccess: Bool = true,
+        allowsConstrainedNetworkAccess: Bool = true
+    ) async throws -> [Story] {
+        let ids = try await firebase.fetchStoryIDs(
+            for: feed,
+            limit: limit,
+            allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
+            allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
+        )
+        let stories = try await firebase.fetchStories(
+            ids: ids,
+            feed: feed,
+            allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
+            allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
+        )
         try await repository.upsertStories(stories, for: feed)
         return try await repository.fetchStories(feed: feed, limit: limit)
     }
@@ -51,7 +66,9 @@ public actor OfflineSyncCoordinator {
         if settings.includeComments {
             if let comments = try? await algolia.fetchCommentTree(
                 storyID: story.id,
-                maxComments: settings.maxCommentsPerStory
+                maxComments: settings.maxCommentsPerStory,
+                allowsExpensiveNetworkAccess: !settings.wifiOnly,
+                allowsConstrainedNetworkAccess: !settings.respectLowDataMode
             ) {
                 try await repository.saveComments(comments, for: story.id)
             }
@@ -80,10 +97,19 @@ public actor OfflineSyncCoordinator {
         if settings.respectLowPowerMode && ProcessInfo.processInfo.isLowPowerModeEnabled {
             return 0
         }
+        guard await isNetworkPermitted(settings: settings) else {
+            return 0
+        }
 
         var targets: [Story] = []
-        for feed in settings.feedsToSync {
-            let fetched = try await refreshFeed(feed, limit: settings.storiesPerSync)
+        let feeds = settings.feedsToSync.isEmpty ? [FeedType.top] : Array(settings.feedsToSync)
+        for feed in feeds {
+            let fetched = try await refreshFeed(
+                feed,
+                limit: settings.storiesPerSync,
+                allowsExpensiveNetworkAccess: !settings.wifiOnly,
+                allowsConstrainedNetworkAccess: !settings.respectLowDataMode
+            )
             targets.append(contentsOf: fetched)
         }
 
@@ -107,4 +133,47 @@ public actor OfflineSyncCoordinator {
         await onProgress?(SyncProgress(completed: queue.count, total: queue.count, currentTitle: "Complete"))
         return archivedCount
     }
+
+    private func isNetworkPermitted(settings: DownloadSettings) async -> Bool {
+        let snapshot = await currentNetworkSnapshot()
+        guard snapshot.isSatisfied else { return false }
+        if settings.wifiOnly && snapshot.isExpensive { return false }
+        if settings.respectLowDataMode && snapshot.isConstrained { return false }
+        return true
+    }
+
+    private func currentNetworkSnapshot() async -> NetworkSnapshot {
+        await withCheckedContinuation { continuation in
+            let monitor = NWPathMonitor()
+            let queue = DispatchQueue(label: "OfflineHN.NetworkPreflight")
+            final class ResumeGate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var didResume = false
+                func claim() -> Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    guard !didResume else { return false }
+                    didResume = true
+                    return true
+                }
+            }
+            let gate = ResumeGate()
+            monitor.pathUpdateHandler = { path in
+                guard gate.claim() else { return }
+                monitor.cancel()
+                continuation.resume(returning: NetworkSnapshot(
+                    isSatisfied: path.status == .satisfied,
+                    isExpensive: path.isExpensive,
+                    isConstrained: path.isConstrained
+                ))
+            }
+            monitor.start(queue: queue)
+        }
+    }
+}
+
+private struct NetworkSnapshot: Sendable {
+    let isSatisfied: Bool
+    let isExpensive: Bool
+    let isConstrained: Bool
 }

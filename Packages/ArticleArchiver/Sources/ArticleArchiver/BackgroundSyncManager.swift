@@ -32,6 +32,16 @@ public final class BackgroundSyncManager: Sendable {
         }
     }
 
+    @available(iOS 26.0, *)
+    public func registerFlightPackTask(
+        onFlightPack: @escaping @Sendable (BGContinuedProcessingTask) -> Void
+    ) {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: flightPackIdentifier, using: nil) { task in
+            guard let continuedTask = task as? BGContinuedProcessingTask else { return }
+            onFlightPack(continuedTask)
+        }
+    }
+
     public func scheduleBackgroundTasks(settings: DownloadSettings) {
         guard let interval = settings.cadence.minimumIntervalSeconds else {
             BGTaskScheduler.shared.cancelAllTaskRequests()
