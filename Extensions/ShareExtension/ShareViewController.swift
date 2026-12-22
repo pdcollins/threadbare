@@ -1,7 +1,9 @@
+import OfflineStorage
 import Social
 import UniformTypeIdentifiers
 
-/// Allows saving any URL from Safari or another app straight into OfflineHN's offline reading queue.
+/// Saves any shared URL from Safari or Messages into the shared App Group SQLite queue
+/// so OfflineHN archives it immediately on next launch or background wake.
 final class ShareViewController: SLComposeServiceViewController {
     override func isContentValid() -> Bool { true }
 
@@ -12,10 +14,17 @@ final class ShareViewController: SLComposeServiceViewController {
             return
         }
 
+        let noteTitle = contentText
         provider.loadItem(forTypeIdentifier: UTType.url.identifier) { [weak self] data, _ in
             if let url = data as? URL {
-                // Enqueue URL in shared App Group SQLite database for immediate/background archiving
-                _ = url
+                Task {
+                    let mainBundleID = Bundle.main.bundleIdentifier?.replacingOccurrences(of: ".ShareExtension", with: "") ?? "com.example.offlinehn"
+                    if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.\(mainBundleID)"),
+                       let db = try? DatabaseManager(databaseURL: groupURL.appendingPathComponent("offlinehn.sqlite")) {
+                        let repo = StoryRepository(database: db)
+                        try? await repo.enqueueSharedURL(url, title: noteTitle?.isEmpty == true ? nil : noteTitle)
+                    }
+                }
             }
             self?.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
         }

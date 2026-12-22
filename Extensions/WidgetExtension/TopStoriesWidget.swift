@@ -1,3 +1,5 @@
+import HNCore
+import OfflineStorage
 import SwiftUI
 import WidgetKit
 
@@ -8,7 +10,7 @@ struct TopStoriesEntry: TimelineEntry {
 
 struct TopStoriesProvider: TimelineProvider {
     func placeholder(in context: Context) -> TopStoriesEntry {
-        TopStoriesEntry(date: .now, headlines: ["Show HN: Offline Reader for iPhone Duo"])
+        TopStoriesEntry(date: .now, headlines: ["Offline Hacker News Ready for Reading"])
     }
 
     func getSnapshot(in context: Context, completion: @escaping (TopStoriesEntry) -> Void) {
@@ -16,9 +18,22 @@ struct TopStoriesProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<TopStoriesEntry>) -> Void) {
-        let entry = placeholder(in: context)
-        let nextUpdate = Calendar.current.date(byAdding: .hour, value: 1, to: .now) ?? .now
-        completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
+        Task {
+            var titles: [String] = []
+            let mainBundleID = Bundle.main.bundleIdentifier?.replacingOccurrences(of: ".WidgetExtension", with: "") ?? "com.example.offlinehn"
+            if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.\(mainBundleID)"),
+               let db = try? DatabaseManager(databaseURL: groupURL.appendingPathComponent("offlinehn.sqlite")) {
+                let repo = StoryRepository(database: db)
+                let stories = (try? await repo.fetchStories(feed: .top, onlyOfflineReady: true, limit: 5)) ?? []
+                titles = stories.map(\.title)
+            }
+            let entry = TopStoriesEntry(
+                date: .now,
+                headlines: titles.isEmpty ? ["Open OfflineHN to download top stories"] : titles
+            )
+            let nextUpdate = Calendar.current.date(byAdding: .hour, value: 1, to: .now) ?? .now
+            completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
+        }
     }
 }
 

@@ -1,28 +1,91 @@
 import ArticleArchiver
 import AudioReader
+import BackgroundTasks
 import HNCore
 import OfflineStorage
 import SwiftUI
 
 @main
 struct OfflineHNApp: App {
-    @State private var audioReader = AudioReaderController()
+    @State private var container = AppContainer()
     @State private var selectedStory: Story?
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootNavigationView(selectedStory: $selectedStory)
-                .environment(audioReader)
+                .environment(container)
+                .environment(container.audioReader)
+                .onAppear {
+                    registerBackgroundTasks()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .background {
+                        container.backgroundSync.scheduleBackgroundTasks(settings: container.downloadSettings)
+                    } else if phase == .active {
+                        Task { await processShareExtensionQueue() }
+                    }
+                }
                 .onContinueUserActivity("\(Bundle.main.bundleIdentifier ?? "com.example.offlinehn").viewStory") { activity in
                     if let storyID = activity.userInfo?["storyID"] as? Int {
-                        // Deep-link Handoff / CoreSpotlight story selection
-                        NotificationCenter.default.post(name: .openStoryByID, object: storyID)
+                        Task {
+                            let all = (try? await container.repository.fetchStories(limit: 200)) ?? []
+                            selectedStory = all.first(where: { $0.id == storyID })
+                        }
                     }
                 }
         }
     }
-}
 
-extension Notification.Name {
-    static let openStoryByID = Notification.Name("OfflineHN.openStoryByID")
+    private func registerBackgroundTasks() {
+        let syncCoordinator = container.syncCoordinator
+        let settings = container.downloadSettings
+        let bgSync = container.backgroundSync
+
+        bgSync.registerTasks(
+            onRefresh: { task in
+                let op = Task {
+                    _ = try? await syncCoordinator.refreshFeed(.top, limit: 30)
+                    bgSync.scheduleBackgroundTasks(settings: settings)
+                    task.setTaskCompleted(success: true)
+                }
+                task.expirationHandler = {
+                    op.cancel()
+                    task.setTaskCompleted(success: false)
+                }
+            },
+            onArchive: { task in
+                let op = Task {
+                    _ = try? await syncCoordinator.syncTopStories(settings: settings)
+                    bgSync.scheduleBackgroundTasks(settings: settings)
+                    task.setTaskCompleted(success: true)
+                }
+                task.expirationHandler = {
+                    op.cancel()
+                    task.setTaskCompleted(success: false)
+                }
+            }
+        )
+    }
+
+    private func processShareExtensionQueue() async {
+        let queued = (try? await container.repository.drainSharedQueue()) ?? []
+        for item in queued {
+            let syntheticStory = Story(
+                id: Int(abs(item.url.absoluteString.hashValue % 900_000_000)) + 100_000_000,
+                title: item.title ?? item.url.host ?? "Saved Link",
+                url: item.url,
+                author: "Saved from Safari",
+                score: 0,
+                commentCount: 0,
+                createdAt: item.addedAt,
+                isBookmarked: true
+            )
+            try? await container.repository.upsertStories([syntheticStory], for: .top)
+            _ = try? await container.syncCoordinator.archiveSingleStory(
+                syntheticStory,
+                settings: container.downloadSettings
+            )
+        }
+    }
 }
