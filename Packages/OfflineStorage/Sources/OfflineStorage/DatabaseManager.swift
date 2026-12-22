@@ -32,6 +32,8 @@ public final class DatabaseManager: Sendable {
                 t.column("isRead", .boolean).notNull().defaults(to: false)
                 t.column("isBookmarked", .boolean).notNull().defaults(to: false)
                 t.column("offlineStatus", .text).notNull().defaults(to: OfflineStatus.notDownloaded.rawValue)
+                t.column("lastKnownCommentCount", .integer).notNull().defaults(to: 0)
+                t.column("collapsedCommentIDsJSON", .text).notNull().defaults(to: "[]")
             }
 
             try db.create(table: "comments") { t in
@@ -68,6 +70,13 @@ public final class DatabaseManager: Sendable {
                 t.column("quotedText", .text).notNull()
                 t.column("note", .text)
                 t.column("createdAt", .datetime).notNull()
+            }
+
+            try db.create(table: "shared_queue") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("url", .text).notNull().unique()
+                t.column("title", .text)
+                t.column("addedAt", .datetime).notNull()
             }
 
             // FTS5 Full-Text Search across offline article bodies and titles
