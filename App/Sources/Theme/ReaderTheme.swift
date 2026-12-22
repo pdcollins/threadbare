@@ -69,11 +69,20 @@ public struct ReaderTypographySettings: Codable, Sendable, Equatable {
     public var font: ReaderFontChoice = .newYorkSerif
     public var baseFontSizePt: Double = 18
     public var lineHeightMultiplier: Double = 1.65
+    public var letterSpacingPt: Double = 0.0
 
     public init() {}
 
     public func wrapReaderHTML(title: String, byline: String?, bodyHTML: String) -> String {
-        """
+        let systemDarkCSS = theme == .system ? """
+          @media (prefers-color-scheme: dark) {
+            body { background-color: #1C1C1E; color: #F2F2F7; }
+          }
+        """ : ""
+        let safeTitle = Self.escapeHTML(title)
+        let bylineHTML = byline.map { "<p><em>\(Self.escapeHTML($0))</em></p>" } ?? ""
+
+        return """
         <!DOCTYPE html>
         <html lang="en">
         <head>
@@ -86,12 +95,14 @@ public struct ReaderTypographySettings: Codable, Sendable, Equatable {
             color: \(theme.textHex);
             font-family: \(font.cssFontFamily);
             font-size: \(Int(baseFontSizePt))px;
-            line-height: \(lineHeightMultiplier);
+            line-height: \(String(format: "%.2f", lineHeightMultiplier));
+            letter-spacing: \(String(format: "%.2f", letterSpacingPt))px;
             max-width: 70ch;
             margin: 0 auto;
             padding: 20px 18px 80px;
             word-wrap: break-word;
           }
+        \(systemDarkCSS)
           img, figure, video { max-width: 100%; height: auto; border-radius: 8px; }
           pre, code { font-family: ui-monospace, Menlo, monospace; font-size: 0.88em; overflow-x: auto; }
           pre { padding: 12px; border-radius: 8px; background: rgba(128,128,128,0.14); }
@@ -100,11 +111,19 @@ public struct ReaderTypographySettings: Codable, Sendable, Equatable {
         </style>
         </head>
         <body>
-          <h1>\(title)</h1>
-          \(byline.map { "<p><em>\($0)</em></p>" } ?? "")
+          <h1>\(safeTitle)</h1>
+          \(bylineHTML)
           \(bodyHTML)
         </body>
         </html>
         """
+    }
+
+    private static func escapeHTML(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }

@@ -1,6 +1,7 @@
 @preconcurrency import ActivityKit
 import ArticleArchiver
 import AudioReader
+import BackgroundTasks
 import Foundation
 import HNCore
 import Observation
@@ -36,30 +37,29 @@ public final class AppContainer {
 
     public var activeSyncProgress: SyncProgress?
     public var lastCloudSyncDate: Date?
+    public var libraryRevision: Int = 0
     private var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
 
     public init() {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.example.offlinehn"
         let appGroupID = "group.\(bundleID)"
-        let baseDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
+        let preferredDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 
-        try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
-        let dbURL = baseDir.appendingPathComponent("offlinehn.sqlite")
-
-        self.database = try! DatabaseManager(databaseURL: dbURL)
-        self.fileStore = try! ArchiveFileStore(baseDirectory: baseDir)
-        self.repository = StoryRepository(database: database)
+        let (resolvedDatabase, resolvedFileStore) = Self.openStorage(preferredDirectory: preferredDir)
+        self.database = resolvedDatabase
+        self.fileStore = resolvedFileStore
+        self.repository = StoryRepository(database: resolvedDatabase)
         self.firebase = FirebaseHNClient()
         self.algolia = AlgoliaHNClient()
-        self.archiver = ArticleArchiver(fileStore: fileStore)
+        self.archiver = ArticleArchiver(fileStore: resolvedFileStore)
         self.syncCoordinator = OfflineSyncCoordinator(
             firebase: firebase,
             algolia: algolia,
             archiver: archiver,
             repository: repository,
-            fileStore: fileStore,
-            database: database,
+            fileStore: resolvedFileStore,
+            database: resolvedDatabase,
             onStoryArchived: { story, archive in
                 try? await SpotlightIndexer.index(story: story, archive: archive)
             }
@@ -88,28 +88,72 @@ public final class AppContainer {
         }
     }
 
-    public func triggerFlightPackDownload() {
-        Task {
-            let initialState = FlightPackActivityAttributes.ContentState(
-                completedStories: 0,
-                totalStories: downloadSettings.storiesPerSync,
-                currentTitle: "Starting download..."
-            )
-            activeFlightPackActivity = try? Activity.request(
-                attributes: FlightPackActivityAttributes(),
-                content: .init(state: initialState, staleDate: nil)
-            )
-
-            _ = try? await syncCoordinator.syncTopStories(settings: downloadSettings) { progress in
-                await MainActor.run {
-                    self.activeSyncProgress = progress.completed >= progress.total ? nil : progress
-                }
-                await self.updateFlightPackActivity(progress: progress)
+    private static func openStorage(preferredDirectory: URL) -> (DatabaseManager, ArchiveFileStore) {
+        let fallbackDir = FileManager.default.temporaryDirectory.appendingPathComponent("OfflineHN", isDirectory: true)
+        for directory in [preferredDirectory, fallbackDir] {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let dbURL = directory.appendingPathComponent("offlinehn.sqlite")
+                let database = try DatabaseManager(databaseURL: dbURL)
+                let fileStore = try ArchiveFileStore(baseDirectory: directory)
+                return (database, fileStore)
+            } catch {
+                continue
             }
-
-            await activeFlightPackActivity?.end(nil, dismissalPolicy: .default)
-            activeFlightPackActivity = nil
         }
+        fatalError("Unable to initialize OfflineHN SQLite storage in Application Support or temporary directory.")
+    }
+
+    public func notifyLibraryChanged() {
+        libraryRevision += 1
+    }
+
+    /// Triggers a user-initiated "Flight Pack" download using iOS 26+ `BGContinuedProcessingTask`
+    /// when available, falling back to an in-app Live Activity task (e.g., on Simulator).
+    public func triggerFlightPackDownload() {
+        guard activeSyncProgress == nil else { return }
+
+        if #available(iOS 26.0, *) {
+            do {
+                try backgroundSync.submitFlightPackTask(
+                    title: "Downloading Top \(downloadSettings.storiesPerSync) HN Stories"
+                )
+                return
+            } catch {
+                // Simulator or restricted environments fall back cleanly to foreground + Live Activity
+            }
+        }
+
+        Task {
+            await runFlightPackDownload(onSystemProgress: nil)
+        }
+    }
+
+    public func runFlightPackDownload(
+        onSystemProgress: (@Sendable (SyncProgress) -> Void)?
+    ) async {
+        let initialState = FlightPackActivityAttributes.ContentState(
+            completedStories: 0,
+            totalStories: downloadSettings.storiesPerSync,
+            currentTitle: "Starting download..."
+        )
+        activeFlightPackActivity = try? Activity.request(
+            attributes: FlightPackActivityAttributes(),
+            content: .init(state: initialState, staleDate: nil)
+        )
+
+        _ = try? await syncCoordinator.syncTopStories(settings: downloadSettings) { progress in
+            onSystemProgress?(progress)
+            await MainActor.run {
+                self.activeSyncProgress = progress.completed >= progress.total ? nil : progress
+            }
+            await self.updateFlightPackActivity(progress: progress)
+        }
+
+        await activeFlightPackActivity?.end(nil, dismissalPolicy: .default)
+        activeFlightPackActivity = nil
+        activeSyncProgress = nil
+        notifyLibraryChanged()
     }
 
     private func updateFlightPackActivity(progress: SyncProgress) async {
@@ -142,6 +186,7 @@ public final class AppContainer {
             mutedDomains: localBundle.mutedDomains
         )
         lastCloudSyncDate = .now
+        notifyLibraryChanged()
     }
 
     public func restoreJSONBackup(from url: URL) async throws {
@@ -157,6 +202,7 @@ public final class AppContainer {
         for domain in bundle.mutedDomains where !downloadSettings.mutedDomains.contains(domain) {
             downloadSettings.mutedDomains.append(domain)
         }
+        notifyLibraryChanged()
     }
 
     private func persistDownloadSettings() {

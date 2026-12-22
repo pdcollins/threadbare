@@ -19,23 +19,30 @@ struct PrefetchTopStoriesIntent: AppIntent {
         let baseDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 
-        let db = try DatabaseManager(databaseURL: baseDir.appendingPathComponent("offlinehn.sqlite"))
+        let database = try DatabaseManager(databaseURL: baseDir.appendingPathComponent("offlinehn.sqlite"))
         let fileStore = try ArchiveFileStore(baseDirectory: baseDir)
-        let repo = StoryRepository(database: db)
+        let repo = StoryRepository(database: database)
         let coordinator = OfflineSyncCoordinator(
             firebase: FirebaseHNClient(),
             algolia: AlgoliaHNClient(),
             archiver: ArticleArchiver(fileStore: fileStore),
             repository: repo,
             fileStore: fileStore,
-            database: db,
+            database: database,
             onStoryArchived: { story, archive in
                 try? await SpotlightIndexer.index(story: story, archive: archive)
             }
         )
 
-        var settings = DownloadSettings()
+        var settings: DownloadSettings
+        if let data = UserDefaults.standard.data(forKey: "downloadSettings"),
+           let decoded = try? JSONDecoder().decode(DownloadSettings.self, from: data) {
+            settings = decoded
+        } else {
+            settings = DownloadSettings()
+        }
         settings.storiesPerSync = max(5, min(count, 100))
+
         let archived = try await coordinator.syncTopStories(settings: settings)
         return .result(dialog: "Archived \(archived) Hacker News stories for offline reading.")
     }

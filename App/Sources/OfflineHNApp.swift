@@ -1,6 +1,7 @@
 import ArticleArchiver
 import AudioReader
 import BackgroundTasks
+import CoreSpotlight
 import HNCore
 import OfflineStorage
 import SwiftUI
@@ -10,6 +11,10 @@ struct OfflineHNApp: App {
     @State private var container = AppContainer()
     @State private var selectedStory: Story?
     @Environment(\.scenePhase) private var scenePhase
+
+    private var handoffActivityType: String {
+        "\(Bundle.main.bundleIdentifier ?? "com.example.offlinehn").viewStory"
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -26,14 +31,35 @@ struct OfflineHNApp: App {
                         Task { await processShareExtensionQueue() }
                     }
                 }
-                .onContinueUserActivity("\(Bundle.main.bundleIdentifier ?? "com.example.offlinehn").viewStory") { activity in
+                .onContinueUserActivity(handoffActivityType) { activity in
                     if let storyID = activity.userInfo?["storyID"] as? Int {
-                        Task {
-                            let all = (try? await container.repository.fetchStories(limit: 200)) ?? []
-                            selectedStory = all.first(where: { $0.id == storyID })
-                        }
+                        openStory(id: storyID)
                     }
                 }
+                .onContinueUserActivity(CSSearchableItemActionType) { activity in
+                    if let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+                       identifier.hasPrefix("hn-story-"),
+                       let storyID = Int(identifier.replacingOccurrences(of: "hn-story-", with: "")) {
+                        openStory(id: storyID)
+                    }
+                }
+                .onOpenURL { url in
+                    // Deep links from Home/Lock Screen Widgets: offlinehn://story/<id>
+                    if url.scheme == "offlinehn", url.host == "story",
+                       let storyID = Int(url.lastPathComponent) {
+                        openStory(id: storyID)
+                    }
+                }
+        }
+    }
+
+    private func openStory(id: Int) {
+        Task {
+            if let cached = try? await container.repository.fetchStory(id: id) {
+                selectedStory = cached
+            } else if let fetched = try? await container.firebase.fetchStory(id: id, feed: .top) {
+                selectedStory = fetched
+            }
         }
     }
 
@@ -70,10 +96,38 @@ struct OfflineHNApp: App {
                 }
             }
         )
+
+        registerFlightPackTaskIfSupported()
+    }
+
+    private func registerFlightPackTaskIfSupported() {
+        let bgSync = container.backgroundSync
+        let containerRef = container
+        if #available(iOS 26.0, *) {
+            bgSync.registerFlightPackTask { task in
+                nonisolated(unsafe) let continuedTask = task
+                let operation = Task {
+                    await containerRef.runFlightPackDownload { progress in
+                        continuedTask.progress.totalUnitCount = Int64(max(1, progress.total))
+                        continuedTask.progress.completedUnitCount = Int64(progress.completed)
+                        continuedTask.updateTitle(
+                            "Downloading HN Flight Pack (\(progress.completed)/\(progress.total))",
+                            subtitle: progress.currentTitle
+                        )
+                    }
+                    continuedTask.setTaskCompleted(success: true)
+                }
+                continuedTask.expirationHandler = {
+                    operation.cancel()
+                    continuedTask.setTaskCompleted(success: false)
+                }
+            }
+        }
     }
 
     private func processShareExtensionQueue() async {
         let queued = (try? await container.repository.drainSharedQueue()) ?? []
+        guard !queued.isEmpty else { return }
         for item in queued {
             let syntheticStory = Story(
                 id: Int(abs(item.url.absoluteString.hashValue % 900_000_000)) + 100_000_000,
@@ -91,5 +145,6 @@ struct OfflineHNApp: App {
                 settings: container.downloadSettings
             )
         }
+        container.notifyLibraryChanged()
     }
 }

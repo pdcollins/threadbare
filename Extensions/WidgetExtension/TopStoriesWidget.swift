@@ -3,14 +3,26 @@ import OfflineStorage
 import SwiftUI
 import WidgetKit
 
+struct WidgetStoryItem: Identifiable, Sendable {
+    let id: Int
+    let title: String
+
+    var deepLinkURL: URL {
+        URL(string: "offlinehn://story/\(id)")!
+    }
+}
+
 struct TopStoriesEntry: TimelineEntry {
     let date: Date
-    let headlines: [String]
+    let items: [WidgetStoryItem]
 }
 
 struct TopStoriesProvider: TimelineProvider {
     func placeholder(in context: Context) -> TopStoriesEntry {
-        TopStoriesEntry(date: .now, headlines: ["Offline Hacker News Ready for Reading"])
+        TopStoriesEntry(
+            date: .now,
+            items: [WidgetStoryItem(id: 0, title: "Offline Hacker News Ready for Reading")]
+        )
     }
 
     func getSnapshot(in context: Context, completion: @escaping (TopStoriesEntry) -> Void) {
@@ -19,17 +31,19 @@ struct TopStoriesProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<TopStoriesEntry>) -> Void) {
         Task {
-            var titles: [String] = []
+            var items: [WidgetStoryItem] = []
             let mainBundleID = Bundle.main.bundleIdentifier?.replacingOccurrences(of: ".WidgetExtension", with: "") ?? "com.example.offlinehn"
             if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.\(mainBundleID)"),
                let database = try? DatabaseManager(databaseURL: groupURL.appendingPathComponent("offlinehn.sqlite")) {
                 let repo = StoryRepository(database: database)
                 let stories = (try? await repo.fetchStories(feed: .top, onlyOfflineReady: true, limit: 5)) ?? []
-                titles = stories.map(\.title)
+                items = stories.map { WidgetStoryItem(id: $0.id, title: $0.title) }
             }
             let entry = TopStoriesEntry(
                 date: .now,
-                headlines: titles.isEmpty ? ["Open OfflineHN to download top stories"] : titles
+                items: items.isEmpty
+                    ? [WidgetStoryItem(id: 0, title: "Open OfflineHN to download top stories")]
+                    : items
             )
             let nextUpdate = Calendar.current.date(byAdding: .hour, value: 1, to: .now) ?? .now
             completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
@@ -45,10 +59,20 @@ struct TopStoriesWidgetView: View {
             Label("Offline HN", systemImage: "newspaper.fill")
                 .font(.caption.bold())
                 .foregroundStyle(.orange)
-            ForEach(entry.headlines.prefix(3), id: \.self) { headline in
-                Text(headline)
-                    .font(.caption)
-                    .lineLimit(2)
+            ForEach(entry.items.prefix(3)) { item in
+                if item.id > 0 {
+                    Link(destination: item.deepLinkURL) {
+                        Text(item.title)
+                            .font(.caption)
+                            .lineLimit(2)
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    Text(item.title)
+                        .font(.caption)
+                        .lineLimit(2)
+                }
             }
             Spacer(minLength: 0)
         }

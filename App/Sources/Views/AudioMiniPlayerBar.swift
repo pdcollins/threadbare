@@ -6,9 +6,17 @@ struct AudioMiniPlayerBar: View {
     @Environment(AudioReaderController.self) private var audioReader
     @State private var showVoicePicker = false
 
+    private var speedLabel: String {
+        let rate = audioReader.playbackSpeedMultiplier
+        if rate == floor(rate) {
+            return "\(Int(rate))×"
+        }
+        return String(format: "%.2g×", rate)
+    }
+
     var body: some View {
         if let title = audioReader.currentStoryTitle {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Image(systemName: "waveform")
                     .foregroundStyle(.orange)
                     .accessibilityHidden(true)
@@ -17,12 +25,28 @@ struct AudioMiniPlayerBar: View {
                     Text(title)
                         .font(.caption.bold())
                         .lineLimit(1)
-                    Text("Paragraph \(audioReader.currentParagraphIndex + 1) of \(max(1, audioReader.totalParagraphs))")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text("Paragraph \(audioReader.currentParagraphIndex + 1) of \(max(1, audioReader.totalParagraphs))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        if !audioReader.queue.isEmpty {
+                            Text("• \(audioReader.queue.count) queued")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                    }
                 }
 
                 Spacer()
+
+                Button { audioReader.cyclePlaybackSpeed() } label: {
+                    Text(speedLabel)
+                        .font(.caption2.bold().monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.secondary.opacity(0.16), in: Capsule())
+                }
+                .accessibilityLabel("Playback speed \(speedLabel)")
 
                 Button { audioReader.skipBackwardParagraph() } label: {
                     Image(systemName: "gobackward.15")
@@ -70,6 +94,18 @@ private struct VoicePickerSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Playback Speed") {
+                    Picker("Speed", selection: Binding(
+                        get: { audioReader.playbackSpeedMultiplier },
+                        set: { audioReader.playbackSpeedMultiplier = $0 }
+                    )) {
+                        ForEach(AudioReaderController.speedPresets, id: \.self) { speed in
+                            Text(String(format: "%.2g×", speed)).tag(speed)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
                 Section {
                     Text("Tip: Download Apple's Enhanced or Premium neural voices in iOS Settings → Accessibility → Spoken Content → Voices for Siri-grade offline narration.")
                         .font(.caption)

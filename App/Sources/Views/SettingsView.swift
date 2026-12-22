@@ -1,4 +1,5 @@
 import ArticleArchiver
+import HNCore
 import OfflineStorage
 import SwiftUI
 import UniformTypeIdentifiers
@@ -12,6 +13,7 @@ struct SettingsView: View {
     @State private var backupDocument: JSONBackupDocument?
     @State private var showExporter = false
     @State private var showImporter = false
+    @State private var showClearCacheConfirm = false
     @State private var statusBanner: String?
 
     var body: some View {
@@ -24,7 +26,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Offline Background Downloads") {
+                Section {
                     Picker("Cadence", selection: $bindable.downloadSettings.cadence) {
                         ForEach(BackgroundCadence.allCases) { cadence in
                             Text(cadence.label).tag(cadence)
@@ -36,23 +38,62 @@ struct SettingsView: View {
                             Text(mode.label).tag(mode)
                         }
                     }
+                    Toggle("Include Comment Threads", isOn: $bindable.downloadSettings.includeComments)
+                    if bindable.downloadSettings.includeComments {
+                        Stepper(
+                            "Max \(bindable.downloadSettings.maxCommentsPerStory) Comments",
+                            value: $bindable.downloadSettings.maxCommentsPerStory,
+                            in: 50...500,
+                            step: 50
+                        )
+                    }
+                    Stepper(
+                        "Max PDF Size: \(bindable.downloadSettings.maxPDFSizeMB) MB",
+                        value: $bindable.downloadSettings.maxPDFSizeMB,
+                        in: 5...50,
+                        step: 5
+                    )
                     Toggle("Wi-Fi Only", isOn: $bindable.downloadSettings.wifiOnly)
                     Toggle("Charging Only", isOn: $bindable.downloadSettings.chargingOnly)
                     Toggle("Respect Low Power Mode", isOn: $bindable.downloadSettings.respectLowPowerMode)
+                    Toggle("Respect Low Data Mode", isOn: $bindable.downloadSettings.respectLowDataMode)
+                } header: {
+                    Text("Offline Background Downloads")
+                } footer: {
+                    Text("iOS schedules background downloads opportunistically based on battery, thermal state, and usage. For exact times (e.g. 7:00 AM daily), attach the OfflineHN Shortcut in the Apple Shortcuts app.")
+                }
+
+                Section("Feeds to Prefetch") {
+                    ForEach(FeedType.allCases) { feed in
+                        Toggle(feed.displayName, isOn: Binding(
+                            get: { container.downloadSettings.feedsToSync.contains(feed) },
+                            set: { enabled in
+                                if enabled {
+                                    container.downloadSettings.feedsToSync.insert(feed)
+                                } else if container.downloadSettings.feedsToSync.count > 1 {
+                                    container.downloadSettings.feedsToSync.remove(feed)
+                                }
+                            }
+                        ))
+                    }
                 }
 
                 Section("Storage & Privacy") {
                     LabeledContent("Current Offline Cache", value: ByteCountFormatter.string(fromByteCount: diskUsageBytes, countStyle: .file))
                     Stepper("Storage Cap: \(bindable.downloadSettings.maxStorageBudgetMB) MB", value: $bindable.downloadSettings.maxStorageBudgetMB, in: 100...2000, step: 100)
                     Toggle("Strip URL Trackers & Block Ads", isOn: $bindable.downloadSettings.stripTrackersBeforeArchive)
-                    Button("Enforce Storage Budget Now", role: .destructive) {
+                    Button("Enforce Storage Budget Now") {
                         Task {
                             try? await container.fileStore.enforceStorageBudget(
                                 maxBytes: container.downloadSettings.maxStorageBytes,
                                 database: container.database
                             )
                             diskUsageBytes = await container.fileStore.totalDiskUsageBytes()
+                            container.notifyLibraryChanged()
                         }
+                    }
+                    Button("Clear Offline Cache...", role: .destructive) {
+                        showClearCacheConfirm = true
                     }
                 }
 
@@ -94,6 +135,7 @@ struct SettingsView: View {
                             if !clean.isEmpty && !bindable.downloadSettings.mutedDomains.contains(clean) {
                                 bindable.downloadSettings.mutedDomains.append(clean)
                                 newMutedDomain = ""
+                                container.notifyLibraryChanged()
                             }
                         }
                     }
@@ -102,6 +144,7 @@ struct SettingsView: View {
                     }
                     .onDelete { offsets in
                         bindable.downloadSettings.mutedDomains.remove(atOffsets: offsets)
+                        container.notifyLibraryChanged()
                     }
                 }
 
@@ -115,6 +158,31 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+            .confirmationDialog(
+                "Clear Offline Cache?",
+                isPresented: $showClearCacheConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Clear Non-Bookmarked Cache", role: .destructive) {
+                    Task {
+                        try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: true)
+                        diskUsageBytes = await container.fileStore.totalDiskUsageBytes()
+                        container.notifyLibraryChanged()
+                        statusBanner = "Cleared non-bookmarked offline cache."
+                    }
+                }
+                Button("Clear All Offline Archives", role: .destructive) {
+                    Task {
+                        try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: false)
+                        diskUsageBytes = await container.fileStore.totalDiskUsageBytes()
+                        container.notifyLibraryChanged()
+                        statusBanner = "Cleared all offline archives."
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Downloaded articles, PDFs, and WebArchives will be removed from local storage.")
             }
             .fileExporter(
                 isPresented: $showExporter,
