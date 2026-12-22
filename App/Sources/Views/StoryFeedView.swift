@@ -1,3 +1,4 @@
+import ArticleArchiver
 import HNCore
 import SwiftUI
 
@@ -5,32 +6,94 @@ struct StoryFeedView: View {
     @Binding var selectedFeed: FeedType
     @Binding var selectedStory: Story?
 
+    @Environment(AppContainer.self) private var container
     @State private var stories: [Story] = []
     @State private var searchText = ""
-    @State private var isDownloadingFlightPack = false
+    @State private var filterMode: FeedFilter = .all
+    @State private var isRefreshing = false
+
+    enum FeedFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case offlineOnly = "Offline Ready"
+        case bookmarked = "Saved"
+        var id: String { rawValue }
+    }
 
     var body: some View {
-        List(filteredStories, selection: $selectedStory) { story in
-            NavigationLink(value: story) {
-                StoryRowView(story: story)
-            }
-            .swipeActions(edge: .trailing) {
-                Button {
-                    // Trigger single-story offline archive
-                } label: {
-                    Label("Save Offline", systemImage: "arrow.down.circle")
+        VStack(spacing: 0) {
+            if let progress = container.activeSyncProgress {
+                HStack(spacing: 10) {
+                    ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
+                        .frame(maxWidth: 110)
+                    Text("Flight Pack: \(progress.completed)/\(progress.total)")
+                        .font(.caption.monospacedDigit())
+                    Spacer()
                 }
-                .tint(.blue)
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial)
             }
-            .accessibilityAction(named: "Save for Offline Reading") {
-                // Trigger single-story offline archive
+
+            Picker("Filter", selection: $filterMode) {
+                ForEach(FeedFilter.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
             }
-            .accessibilityAction(named: "Open in Safari") {
-                // Open story.hackerNewsWebURL
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.vertical, 6)
+
+            List(stories, selection: $selectedStory) { story in
+                NavigationLink(value: story) {
+                    StoryRowView(story: story)
+                }
+                .swipeActions(edge: .trailing) {
+                    Button {
+                        Task {
+                            _ = try? await container.syncCoordinator.archiveSingleStory(
+                                story,
+                                settings: container.downloadSettings
+                            )
+                            await reloadLocal()
+                        }
+                    } label: {
+                        Label("Save Offline", systemImage: "arrow.down.circle")
+                    }
+                    .tint(.blue)
+                }
+                .swipeActions(edge: .leading) {
+                    Button {
+                        Task {
+                            _ = try? await container.repository.toggleBookmark(storyID: story.id)
+                            await reloadLocal()
+                        }
+                    } label: {
+                        Label(story.isBookmarked ? "Unsave" : "Bookmark", systemImage: story.isBookmarked ? "bookmark.slash" : "bookmark")
+                    }
+                    .tint(.orange)
+                }
+                .accessibilityAction(named: "Save for Offline Reading") {
+                    Task {
+                        _ = try? await container.syncCoordinator.archiveSingleStory(
+                            story,
+                            settings: container.downloadSettings
+                        )
+                        await reloadLocal()
+                    }
+                }
+                .accessibilityAction(named: story.isBookmarked ? "Remove Bookmark" : "Bookmark Story") {
+                    Task {
+                        _ = try? await container.repository.toggleBookmark(storyID: story.id)
+                        await reloadLocal()
+                    }
+                }
+            }
+            .refreshable {
+                await refreshFromNetwork()
             }
         }
         .navigationTitle(selectedFeed.displayName)
-        .searchable(text: $searchText, prompt: "Search HN & Offline Archive")
+        .searchable(text: $searchText, prompt: "Search Offline Articles & Comments")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
@@ -45,25 +108,46 @@ struct StoryFeedView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
-                    isDownloadingFlightPack = true
+                    container.triggerFlightPackDownload()
                 } label: {
                     Label("Download Flight Pack", systemImage: "airplane.circle")
                 }
-                .disabled(isDownloadingFlightPack)
+                .disabled(container.activeSyncProgress != nil)
             }
         }
         .task(id: selectedFeed) {
-            let client = FirebaseHNClient()
-            if let ids = try? await client.fetchStoryIDs(for: selectedFeed, limit: 30),
-               let fetched = try? await client.fetchStories(ids: ids, feed: selectedFeed) {
-                stories = fetched
+            await reloadLocal()
+            await refreshFromNetwork()
+        }
+        .onChange(of: filterMode) { _, _ in
+            Task { await reloadLocal() }
+        }
+        .onChange(of: searchText) { _, newValue in
+            Task {
+                if newValue.trimmingCharacters(in: .whitespaces).isEmpty {
+                    await reloadLocal()
+                } else {
+                    stories = (try? await container.repository.searchOfflineStories(query: newValue)) ?? []
+                }
             }
         }
     }
 
-    private var filteredStories: [Story] {
-        guard !searchText.isEmpty else { return stories }
-        return stories.filter { $0.title.localizedCaseInsensitiveContains(searchText) }
+    private func reloadLocal() async {
+        stories = (try? await container.repository.fetchStories(
+            feed: filterMode == .bookmarked ? nil : selectedFeed,
+            onlyOfflineReady: filterMode == .offlineOnly,
+            onlyBookmarked: filterMode == .bookmarked,
+            mutedDomains: container.downloadSettings.mutedDomains
+        )) ?? []
+    }
+
+    private func refreshFromNetwork() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        _ = try? await container.syncCoordinator.refreshFeed(selectedFeed, limit: 50)
+        await reloadLocal()
     }
 }
 
@@ -72,9 +156,17 @@ private struct StoryRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(story.title)
-                .font(.headline)
-                .foregroundStyle(story.isRead ? .secondary : .primary)
+            HStack(alignment: .top, spacing: 6) {
+                if story.isBookmarked {
+                    Image(systemName: "bookmark.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
+                }
+                Text(story.title)
+                    .font(.headline)
+                    .foregroundStyle(story.isRead ? .secondary : .primary)
+            }
 
             HStack(spacing: 10) {
                 if let domain = story.domain {
@@ -94,11 +186,10 @@ private struct StoryRowView: View {
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(.thinMaterial, in: Capsule())
+                    .background(story.offlineStatus.isAvailableOffline ? Color.green.opacity(0.18) : Color.secondary.opacity(0.14), in: Capsule())
             }
         }
         .padding(.vertical, 4)
-        // First-class VoiceOver ergonomics: 1 swipe per story, details on demand
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(story.title), \(story.domain ?? "Hacker News"), \(story.offlineStatus.badgeLabel)")
         .accessibilityCustomContent("Points", "\(story.score) points")
