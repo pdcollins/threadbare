@@ -63,6 +63,10 @@ targets:
         NSUserActivityTypes:
           - $(PRODUCT_BUNDLE_IDENTIFIER).viewStory
         NSSupportsLiveActivities: true
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes:
+              - offlinehn
     entitlements:
       path: App/Resources/OfflineHN.entitlements
       properties:

@@ -8,9 +8,11 @@ DerivedData/
 .build/
 .swiftpm/
 Packages/.build/
+Packages/*/Package.resolved
 
-# Local Signing & Secrets (never commit!)
+# Local Signing & Machine-Specific Files (never commit!)
 Config/Local.xcconfig
+buildServer.json
 *.p12
 *.mobileprovision
 *.cer

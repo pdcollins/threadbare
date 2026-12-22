@@ -19,6 +19,15 @@ jobs:
         run: cp Config/Local.xcconfig.template Config/Local.xcconfig
       - name: Generate Xcode project
         run: xcodegen generate
-      - name: Build for testing (iOS Simulator)
+      - name: Build App & Extensions (iOS Simulator)
         run: |
-          xcodebuild build-for-testing             -project OfflineHN.xcodeproj             -scheme OfflineHN             -destination 'platform=iOS Simulator,name=iPhone Duo'             CODE_SIGNING_ALLOWED=NO
+          xcodebuild build \
+            -project OfflineHN.xcodeproj \
+            -scheme OfflineHN \
+            -destination 'platform=iOS Simulator,name=iPhone Duo' \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Run Swift Package Unit Tests
+        run: |
+          for pkg in HNCore OfflineStorage ArticleArchiver ExportKit AudioReader; do
+            (cd "Packages/$pkg" && xcodebuild test -scheme "$pkg" -destination 'platform=iOS Simulator,name=iPhone Duo' CODE_SIGNING_ALLOWED=NO)
+          done
