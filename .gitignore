@@ -1,0 +1,18 @@
+# Xcode & Swift
+.DS_Store
+DerivedData/
+*.xcuserstate
+*.xcuserdatad/
+*.xcodeproj/
+*.xcworkspace/
+.build/
+.swiftpm/
+Packages/.build/
+
+# Local Signing & Secrets (never commit!)
+Config/Local.xcconfig
+*.p12
+*.mobileprovision
+*.cer
+*.key
+AuthKey_*.p8

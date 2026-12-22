@@ -1,0 +1,132 @@
+name: OfflineHN
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "27.3"
+  generateEmptyDirectories: true
+
+configFiles:
+  Debug: Config/Local.xcconfig
+  Release: Config/Local.xcconfig
+
+packages:
+  HNCore:
+    path: Packages/HNCore
+  OfflineStorage:
+    path: Packages/OfflineStorage
+  ArticleArchiver:
+    path: Packages/ArticleArchiver
+  ExportKit:
+    path: Packages/ExportKit
+  AudioReader:
+    path: Packages/AudioReader
+  GRDB:
+    url: https://github.com/groue/GRDB.swift
+    from: 7.12.1
+  SwiftSoup:
+    url: https://github.com/scinfu/SwiftSoup
+    from: 2.7.5
+  Nuke:
+    url: https://github.com/kean/Nuke
+    from: 14.0.0
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation
+    from: 0.9.19
+
+targets:
+  OfflineHN:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/Sources
+      - path: App/Resources
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        INFOPLIST_KEY_CFBundleDisplayName: $(APP_DISPLAY_NAME)
+        PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER)
+        SUPPORTS_LIVE_ACTIVITIES: YES
+    info:
+      path: App/Resources/Info.plist
+      properties:
+        UILaunchScreen: {}
+        UIBackgroundModes:
+          - fetch
+          - processing
+          - audio
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).refresh
+          - $(PRODUCT_BUNDLE_IDENTIFIER).archive
+          - $(PRODUCT_BUNDLE_IDENTIFIER).flightpack
+        NSUserActivityTypes:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).viewStory
+        NSSupportsLiveActivities: true
+    entitlements:
+      path: App/Resources/OfflineHN.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - $(APP_GROUP_IDENTIFIER)
+        com.apple.developer.icloud-services:
+          - CloudKit
+        com.apple.developer.icloud-container-identifiers:
+          - $(ICLOUD_CONTAINER_IDENTIFIER)
+    dependencies:
+      - package: HNCore
+      - package: OfflineStorage
+      - package: ArticleArchiver
+      - package: ExportKit
+      - package: AudioReader
+      - target: OfflineHNShareExtension
+      - target: OfflineHNWidgetExtension
+
+  OfflineHNShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extensions/ShareExtension
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER).ShareExtension
+    info:
+      path: Extensions/ShareExtension/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+    entitlements:
+      path: Extensions/ShareExtension/ShareExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - $(APP_GROUP_IDENTIFIER)
+    dependencies:
+      - package: HNCore
+      - package: OfflineStorage
+
+  OfflineHNWidgetExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extensions/WidgetExtension
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER).WidgetExtension
+    info:
+      path: Extensions/WidgetExtension/Info.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Extensions/WidgetExtension/WidgetExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - $(APP_GROUP_IDENTIFIER)
+    dependencies:
+      - package: HNCore
+      - package: OfflineStorage

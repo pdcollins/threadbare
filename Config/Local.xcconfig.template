@@ -1,0 +1,8 @@
+// Copy this file to Config/Local.xcconfig (which is gitignored)
+// and fill in your Apple Developer Team ID and chosen Bundle ID.
+
+DEVELOPMENT_TEAM =
+APP_DISPLAY_NAME = OfflineHN
+PRODUCT_BUNDLE_IDENTIFIER = com.example.offlinehn
+APP_GROUP_IDENTIFIER = group.com.example.offlinehn
+ICLOUD_CONTAINER_IDENTIFIER = iCloud.com.example.offlinehn

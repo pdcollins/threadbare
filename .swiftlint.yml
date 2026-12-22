@@ -1,0 +1,15 @@
+disabled_rules:
+  - trailing_whitespace
+  - line_length
+opt_in_rules:
+  - empty_count
+  - explicit_init
+  - fatal_error_message
+  - sorted_imports
+included:
+  - App
+  - Packages
+  - Extensions
+excluded:
+  - DerivedData
+  - .build

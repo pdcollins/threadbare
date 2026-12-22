@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: brew install xcodegen swiftlint
+      - name: Lint
+        run: swiftlint lint --strict
+      - name: Prepare local xcconfig
+        run: cp Config/Local.xcconfig.template Config/Local.xcconfig
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Build for testing (iOS Simulator)
+        run: |
+          xcodebuild build-for-testing             -project OfflineHN.xcodeproj             -scheme OfflineHN             -destination 'platform=iOS Simulator,name=iPhone Duo'             CODE_SIGNING_ALLOWED=NO
