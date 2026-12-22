@@ -84,6 +84,10 @@ public final class DatabaseManager: Sendable {
             table.column("lastAccessedAt", .datetime).notNull()
         }
 
+        try createSecondaryTables(in: database)
+    }
+
+    private static func createSecondaryTables(in database: Database) throws {
         try database.create(table: "highlights") { table in
             table.column("id", .text).primaryKey()
             table.column("storyID", .integer).notNull().indexed().references("stories", onDelete: .cascade)

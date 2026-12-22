@@ -3,19 +3,27 @@ import HNCore
 @testable import OfflineStorage
 import Testing
 
-private func makeTempStore() throws -> (URL, DatabaseManager, ArchiveFileStore, StoryRepository) {
+private struct TempStore {
+    let directory: URL
+    let database: DatabaseManager
+    let fileStore: ArchiveFileStore
+    let repository: StoryRepository
+}
+
+private func makeTempStore() throws -> TempStore {
     let dir = FileManager.default.temporaryDirectory
         .appendingPathComponent("OfflineStorageTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let database = try DatabaseManager(databaseURL: dir.appendingPathComponent("test.sqlite"))
     let fileStore = try ArchiveFileStore(baseDirectory: dir)
     let repository = StoryRepository(database: database)
-    return (dir, database, fileStore, repository)
+    return TempStore(directory: dir, database: database, fileStore: fileStore, repository: repository)
 }
 
 @Test func preservesFeedRankingAndLocalFlagsOnUpsert() async throws {
-    let (dir, _, _, repo) = try makeTempStore()
-    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try makeTempStore()
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let repo = store.repository
 
     let olderTopStory = Story(id: 10, title: "Ranked #1 Older", author: "alice", score: 500, commentCount: 100, createdAt: Date(timeIntervalSince1970: 1_700_000_000))
     let newerSecondStory = Story(id: 20, title: "Ranked #2 Newer", author: "bob", score: 120, commentCount: 20, createdAt: Date(timeIntervalSince1970: 1_700_050_000))
@@ -33,8 +41,9 @@ private func makeTempStore() throws -> (URL, DatabaseManager, ArchiveFileStore, 
 }
 
 @Test func searchesArticlesCommentsAndTitlesViaFTS5() async throws {
-    let (dir, _, _, repo) = try makeTempStore()
-    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try makeTempStore()
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let repo = store.repository
 
     let storyA = Story(id: 1, title: "Understanding SQLite WAL Mode", url: URL(string: "https://example.com/wal"), author: "pg", score: 200, commentCount: 10, createdAt: .now)
     let storyB = Story(id: 2, title: "Unrelated Title", url: URL(string: "https://example.com/other"), author: "dang", score: 100, commentCount: 5, createdAt: .now)
@@ -73,8 +82,9 @@ private func makeTempStore() throws -> (URL, DatabaseManager, ArchiveFileStore, 
 }
 
 @Test func restoresHighlightsOnFreshDatabaseWithoutForeignKeyFailure() async throws {
-    let (dir, _, _, repo) = try makeTempStore()
-    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try makeTempStore()
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let repo = store.repository
 
     let highlight = ReadingHighlight(storyID: 4242, quotedText: "Offline first is fast.", note: "Great point")
     try await repo.applyRestoredMetadata(
@@ -92,8 +102,11 @@ private func makeTempStore() throws -> (URL, DatabaseManager, ArchiveFileStore, 
 }
 
 @Test func enforcesLRUStorageBudgetAndPreservesBookmarkedArchives() async throws {
-    let (dir, database, fileStore, repo) = try makeTempStore()
-    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = try makeTempStore()
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let database = store.database
+    let fileStore = store.fileStore
+    let repo = store.repository
 
     let bookmarked = Story(id: 100, title: "Keep Me", url: URL(string: "https://example.com/1"), author: "a", score: 10, commentCount: 0, createdAt: .now)
     let evictable = Story(id: 200, title: "Evict Me", url: URL(string: "https://example.com/2"), author: "b", score: 10, commentCount: 0, createdAt: .now)

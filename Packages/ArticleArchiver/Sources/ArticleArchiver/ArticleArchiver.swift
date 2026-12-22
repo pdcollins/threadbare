@@ -107,7 +107,7 @@ public actor ArticleArchiver {
         story: Story,
         settings: DownloadSettings
     ) async throws -> (ArchivedArticle?, OfflineStatus) {
-        let html = String(bytes: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        let html = String(bytes: data, encoding: .utf8) ?? String(bytes: data, encoding: .isoLatin1) ?? ""
         if Self.looksLikeAntiBotChallenge(html) {
             return (nil, .commentsOnlyPaywalled)
         }

@@ -94,50 +94,16 @@ public actor StoryRepository {
         mutedDomains: [String] = [],
         limit: Int = 100
     ) async throws -> [Story] {
+        let fetchLimit = mutedDomains.isEmpty ? limit : limit * 3
         let fetchedStories = try await database.dbPool.read { dbConn -> [Story] in
-            var clauses: [String] = []
-            var args: [DatabaseValueConvertible] = []
-
-            if onlyBookmarked {
-                clauses.append("s.isBookmarked = 1")
-            }
-            if onlyOfflineReady {
-                clauses.append("s.offlineStatus IN ('readerCached', 'webArchiveCached', 'pdfCached', 'commentsOnlyPaywalled')")
-            }
-
-            let sql: String
-            if let feed {
-                let hasFeedEntries = (try Int.fetchOne(
-                    dbConn,
-                    sql: "SELECT COUNT(*) FROM feed_entries WHERE feed = ?",
-                    arguments: [feed.rawValue]
-                ) ?? 0) > 0
-
-                if hasFeedEntries {
-                    clauses.append("fe.feed = ?")
-                    args.append(feed.rawValue)
-                    let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
-                    sql = """
-                        SELECT s.* FROM stories s
-                        JOIN feed_entries fe ON fe.storyID = s.id
-                        \(whereClause)
-                        ORDER BY fe.rank ASC
-                        LIMIT ?
-                        """
-                } else {
-                    clauses.append("s.feedTypesJSON LIKE ?")
-                    args.append("%\"\(feed.rawValue)\"%")
-                    let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
-                    sql = "SELECT s.* FROM stories s \(whereClause) ORDER BY s.createdAt DESC LIMIT ?"
-                }
-            } else {
-                let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
-                sql = "SELECT s.* FROM stories s \(whereClause) ORDER BY s.createdAt DESC LIMIT ?"
-            }
-
-            let fetchLimit = mutedDomains.isEmpty ? limit : limit * 3
-            args.append(fetchLimit)
-            let rows = try Row.fetchAll(dbConn, sql: sql, arguments: StatementArguments(args))
+            let query = try Self.makeFetchQuery(
+                in: dbConn,
+                feed: feed,
+                onlyOfflineReady: onlyOfflineReady,
+                onlyBookmarked: onlyBookmarked,
+                limit: fetchLimit
+            )
+            let rows = try Row.fetchAll(dbConn, sql: query.sql, arguments: StatementArguments(query.args))
             return rows.compactMap(Self.storyFromRow)
         }
 
@@ -151,6 +117,57 @@ public actor StoryRepository {
                 }
                 .prefix(limit)
         )
+    }
+
+    private static func makeFetchQuery(
+        in dbConn: Database,
+        feed: FeedType?,
+        onlyOfflineReady: Bool,
+        onlyBookmarked: Bool,
+        limit: Int
+    ) throws -> (sql: String, args: [DatabaseValueConvertible]) {
+        var clauses: [String] = []
+        var args: [DatabaseValueConvertible] = []
+
+        if onlyBookmarked {
+            clauses.append("s.isBookmarked = 1")
+        }
+        if onlyOfflineReady {
+            clauses.append("s.offlineStatus IN ('readerCached', 'webArchiveCached', 'pdfCached', 'commentsOnlyPaywalled')")
+        }
+
+        let sql: String
+        if let feed {
+            let hasFeedEntries = (try Int.fetchOne(
+                dbConn,
+                sql: "SELECT COUNT(*) FROM feed_entries WHERE feed = ?",
+                arguments: [feed.rawValue]
+            ) ?? 0) > 0
+
+            if hasFeedEntries {
+                clauses.append("fe.feed = ?")
+                args.append(feed.rawValue)
+                let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
+                sql = """
+                    SELECT s.* FROM stories s
+                    JOIN feed_entries fe ON fe.storyID = s.id
+                    \(whereClause)
+                    ORDER BY fe.rank ASC
+                    LIMIT ?
+                    """
+            } else {
+                clauses.append("s.feedTypesJSON LIKE ?")
+                args.append("%\"\(feed.rawValue)\"%")
+                let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
+                sql = "SELECT s.* FROM stories s \(whereClause) ORDER BY s.createdAt DESC LIMIT ?"
+            }
+        } else {
+            let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
+            sql = "SELECT s.* FROM stories s \(whereClause) ORDER BY s.createdAt DESC LIMIT ?"
+        }
+
+        args.append(limit)
+        return (sql, args)
     }
 
     public func searchOfflineStories(query: String, limit: Int = 50) async throws -> [Story] {

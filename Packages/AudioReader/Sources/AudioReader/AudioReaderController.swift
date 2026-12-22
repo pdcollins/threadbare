@@ -49,7 +49,7 @@ public final class AudioReaderController: NSObject, AVSpeechSynthesizerDelegate 
     }
 
     /// Maps human-readable playback multipliers (0.75x–2.5x) onto AVSpeechUtterance's rate range.
-    public static func utteranceRate(forSpeedMultiplier multiplier: Float) -> Float {
+    nonisolated public static func utteranceRate(forSpeedMultiplier multiplier: Float) -> Float {
         let clamped = min(max(multiplier, 0.5), 2.5)
         let scaled = AVSpeechUtteranceDefaultSpeechRate * (0.55 + 0.45 * clamped)
         return min(max(scaled, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)

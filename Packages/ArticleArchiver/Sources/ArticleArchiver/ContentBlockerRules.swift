@@ -4,7 +4,7 @@ import WebKit
 /// Lightweight built-in WKContentRuleList that strips common ad/tracker scripts
 /// *before* creating offline WebArchives — keeping archives smaller, cleaner, and 100% private.
 public enum ContentBlockerRules {
-    public static let rulesJSON = """
+    public static let rulesJSON = #"""
     [
       {
         "trigger": { "url-filter": "google-analytics\\.com|googletagmanager\\.com|doubleclick\\.net|googlesyndication\\.com" },
@@ -23,7 +23,7 @@ public enum ContentBlockerRules {
         "action": { "type": "block" }
       }
     ]
-    """
+    """#
 
     @MainActor
     public static func compileRuleList() async -> WKContentRuleList? {
