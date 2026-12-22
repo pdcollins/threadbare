@@ -51,13 +51,52 @@ public actor ArchiveFileStore {
         return total
     }
 
+    /// Removes all cached offline article files and resets non-bookmarked or all archive records.
+    public func clearAllArchives(database: DatabaseManager, preserveBookmarked: Bool = false) async throws {
+        if preserveBookmarked {
+            let storyIDs: [Int] = try await database.dbPool.read { dbConn in
+                let sql = """
+                    SELECT a.storyID
+                    FROM archives a
+                    JOIN stories s ON s.id = a.storyID
+                    WHERE s.isBookmarked = 0
+                    """
+                return try Int.fetchAll(dbConn, sql: sql)
+            }
+            for storyID in storyIDs {
+                try removeArchive(for: storyID)
+            }
+            try await database.dbPool.write { dbConn in
+                try dbConn.execute(sql: """
+                    DELETE FROM archives
+                    WHERE storyID IN (SELECT id FROM stories WHERE isBookmarked = 0)
+                    """)
+                try dbConn.execute(sql: """
+                    UPDATE stories
+                    SET offlineStatus = 'notDownloaded'
+                    WHERE isBookmarked = 0
+                    """)
+            }
+            return
+        }
+
+        let children = (try? fileManager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)) ?? []
+        for item in children {
+            try fileManager.removeItem(at: item)
+        }
+        try await database.dbPool.write { dbConn in
+            try dbConn.execute(sql: "DELETE FROM archives")
+            try dbConn.execute(sql: "UPDATE stories SET offlineStatus = 'notDownloaded'")
+        }
+    }
+
     /// Enforces the user's configured storage cap by evicting least-recently-used
     /// non-bookmarked archives.
     public func enforceStorageBudget(maxBytes: Int64, database: DatabaseManager) async throws {
         var currentBytes = totalDiskUsageBytes()
         guard currentBytes > maxBytes else { return }
 
-        let candidates: [(storyID: Int, byteSize: Int64)] = try await database.dbPool.read { db in
+        let candidates: [(storyID: Int, byteSize: Int64)] = try await database.dbPool.read { dbConn in
             let sql = """
                 SELECT a.storyID, a.byteSize
                 FROM archives a
@@ -65,15 +104,15 @@ public actor ArchiveFileStore {
                 WHERE s.isBookmarked = 0
                 ORDER BY a.lastAccessedAt ASC
                 """
-            return try Row.fetchAll(db, sql: sql).map { ($0["storyID"], $0["byteSize"]) }
+            return try Row.fetchAll(dbConn, sql: sql).map { ($0["storyID"], $0["byteSize"]) }
         }
 
         for candidate in candidates {
             guard currentBytes > maxBytes else { break }
             try removeArchive(for: candidate.storyID)
-            try await database.dbPool.write { db in
-                try db.execute(sql: "DELETE FROM archives WHERE storyID = ?", arguments: [candidate.storyID])
-                try db.execute(
+            try await database.dbPool.write { dbConn in
+                try dbConn.execute(sql: "DELETE FROM archives WHERE storyID = ?", arguments: [candidate.storyID])
+                try dbConn.execute(
                     sql: "UPDATE stories SET offlineStatus = 'notDownloaded' WHERE id = ?",
                     arguments: [candidate.storyID]
                 )

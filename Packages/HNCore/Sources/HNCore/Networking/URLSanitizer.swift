@@ -4,7 +4,7 @@ public enum URLSanitizer {
     private static let trackingParams: Set<String> = [
         "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
         "utm_id", "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid",
-        "yclid", "_hsenc", "_hsmi", "igshid", "ref_src", "ref_url"
+        "yclid", "_hsenc", "_hsmi", "igshid", "ref", "ref_src", "ref_url"
     ]
 
     /// Strips known marketing and cross-site tracking parameters locally before fetching.

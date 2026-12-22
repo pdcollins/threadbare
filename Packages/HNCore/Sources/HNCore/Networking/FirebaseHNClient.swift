@@ -10,21 +10,39 @@ public actor FirebaseHNClient {
         self.maxConcurrentRequests = maxConcurrentRequests
     }
 
-    public func fetchStoryIDs(for feed: FeedType, limit: Int = 100) async throws -> [Int] {
+    public func fetchStoryIDs(
+        for feed: FeedType,
+        limit: Int = 100,
+        allowsExpensiveNetworkAccess: Bool = true,
+        allowsConstrainedNetworkAccess: Bool = true
+    ) async throws -> [Int] {
         let url = baseURL.appendingPathComponent("\(feed.firebaseEndpoint).json")
-        let (data, _) = try await session.data(from: url)
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
+        request.allowsConstrainedNetworkAccess = allowsConstrainedNetworkAccess
+        let (data, _) = try await session.data(for: request)
         let ids = try JSONDecoder().decode([Int].self, from: data)
         return Array(ids.prefix(limit))
     }
 
-    public func fetchStories(ids: [Int], feed: FeedType) async throws -> [Story] {
+    public func fetchStories(
+        ids: [Int],
+        feed: FeedType,
+        allowsExpensiveNetworkAccess: Bool = true,
+        allowsConstrainedNetworkAccess: Bool = true
+    ) async throws -> [Story] {
         var results: [Int: Story] = [:]
 
         for chunk in ids.chunked(into: maxConcurrentRequests) {
             try await withThrowingTaskGroup(of: Story?.self) { group in
                 for id in chunk {
                     group.addTask {
-                        try await self.fetchStory(id: id, feed: feed)
+                        try await self.fetchStory(
+                            id: id,
+                            feed: feed,
+                            allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
+                            allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
+                        )
                     }
                 }
                 for try await story in group {
@@ -37,9 +55,17 @@ public actor FirebaseHNClient {
         return ids.compactMap { results[$0] }
     }
 
-    public func fetchStory(id: Int, feed: FeedType) async throws -> Story? {
+    public func fetchStory(
+        id: Int,
+        feed: FeedType,
+        allowsExpensiveNetworkAccess: Bool = true,
+        allowsConstrainedNetworkAccess: Bool = true
+    ) async throws -> Story? {
         let url = baseURL.appendingPathComponent("item/\(id).json")
-        let (data, _) = try await session.data(from: url)
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
+        request.allowsConstrainedNetworkAccess = allowsConstrainedNetworkAccess
+        let (data, _) = try await session.data(for: request)
         // Firebase returns literal "null" for deleted/missing items
         if data == Data("null".utf8) { return nil }
         let raw = try JSONDecoder().decode(FirebaseItemDTO.self, from: data)
@@ -50,7 +76,7 @@ public actor FirebaseHNClient {
             title: title,
             url: sanitizedURL,
             textHTML: raw.text,
-            author: raw.by ?? "[unknown]",
+            author: raw.author ?? "[unknown]",
             score: raw.score ?? 0,
             commentCount: raw.descendants ?? 0,
             createdAt: Date(timeIntervalSince1970: TimeInterval(raw.time ?? 0)),
@@ -64,12 +90,17 @@ private struct FirebaseItemDTO: Decodable {
     let title: String?
     let url: String?
     let text: String?
-    let by: String?
+    let author: String?
     let score: Int?
     let descendants: Int?
     let time: Int?
     let deleted: Bool?
     let dead: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, url, text, score, descendants, time, deleted, dead
+        case author = "by"
+    }
 }
 
 private extension Array {

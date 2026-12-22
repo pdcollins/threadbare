@@ -13,9 +13,17 @@ public actor AlgoliaHNClient {
 
     /// Fetches the entire nested comment tree for a story in one HTTP request
     /// and flattens it in DFS display order with explicit `depth` values.
-    public func fetchCommentTree(storyID: Int, maxComments: Int = 500) async throws -> [Comment] {
+    public func fetchCommentTree(
+        storyID: Int,
+        maxComments: Int = 500,
+        allowsExpensiveNetworkAccess: Bool = true,
+        allowsConstrainedNetworkAccess: Bool = true
+    ) async throws -> [Comment] {
         let url = baseURL.appendingPathComponent("items/\(storyID)")
-        let (data, _) = try await session.data(from: url)
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
+        request.allowsConstrainedNetworkAccess = allowsConstrainedNetworkAccess
+        let (data, _) = try await session.data(for: request)
         let root = try JSONDecoder().decode(AlgoliaItemDTO.self, from: data)
 
         var flattened: [Comment] = []
@@ -23,20 +31,34 @@ public actor AlgoliaHNClient {
 
         func visit(_ node: AlgoliaItemDTO, depth: Int) {
             guard flattened.count < maxComments else { return }
+            let children = node.children ?? []
             if let text = node.text, !text.isEmpty {
                 let comment = Comment(
                     id: node.id,
                     storyID: storyID,
-                    parentID: node.parent_id,
+                    parentID: node.parentID,
                     author: node.author ?? "[deleted]",
                     textHTML: text,
-                    createdAt: Date(timeIntervalSince1970: TimeInterval(node.created_at_i ?? 0)),
+                    createdAt: Date(timeIntervalSince1970: TimeInterval(node.createdAtEpoch ?? 0)),
                     depth: depth,
                     sortOrder: flattened.count
                 )
                 flattened.append(comment)
+            } else if !children.isEmpty {
+                let placeholder = Comment(
+                    id: node.id,
+                    storyID: storyID,
+                    parentID: node.parentID,
+                    author: "[deleted]",
+                    textHTML: "[deleted]",
+                    createdAt: Date(timeIntervalSince1970: TimeInterval(node.createdAtEpoch ?? 0)),
+                    depth: depth,
+                    sortOrder: flattened.count,
+                    isDeleted: true
+                )
+                flattened.append(placeholder)
             }
-            for child in node.children ?? [] {
+            for child in children {
                 visit(child, depth: depth + 1)
             }
         }
@@ -70,11 +92,11 @@ public actor AlgoliaHNClient {
                 id: id,
                 title: title,
                 url: sanitizedURL,
-                textHTML: hit.story_text,
+                textHTML: hit.storyText,
                 author: hit.author ?? "[unknown]",
                 score: hit.points ?? 0,
-                commentCount: hit.num_comments ?? 0,
-                createdAt: Date(timeIntervalSince1970: TimeInterval(hit.created_at_i ?? 0))
+                commentCount: hit.numComments ?? 0,
+                createdAt: Date(timeIntervalSince1970: TimeInterval(hit.createdAtEpoch ?? 0))
             )
         }
     }
@@ -82,11 +104,17 @@ public actor AlgoliaHNClient {
 
 private struct AlgoliaItemDTO: Decodable {
     let id: Int
-    let parent_id: Int?
+    let parentID: Int?
     let author: String?
     let text: String?
-    let created_at_i: Int?
+    let createdAtEpoch: Int?
     let children: [AlgoliaItemDTO]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, author, text, children
+        case parentID = "parent_id"
+        case createdAtEpoch = "created_at_i"
+    }
 }
 
 private struct AlgoliaSearchResponseDTO: Decodable {
@@ -97,9 +125,16 @@ private struct AlgoliaHitDTO: Decodable {
     let objectID: String
     let title: String?
     let url: String?
-    let story_text: String?
+    let storyText: String?
     let author: String?
     let points: Int?
-    let num_comments: Int?
-    let created_at_i: Int?
+    let numComments: Int?
+    let createdAtEpoch: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case objectID, title, url, author, points
+        case storyText = "story_text"
+        case numComments = "num_comments"
+        case createdAtEpoch = "created_at_i"
+    }
 }

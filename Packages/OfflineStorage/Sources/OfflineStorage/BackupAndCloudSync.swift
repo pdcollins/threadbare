@@ -26,7 +26,9 @@ public struct LocalBackupBundle: Codable, Sendable {
 
 public struct CloudMetadataSnapshot: Sendable {
     public let bookmarkedIDs: [Int]
+    public let readStoryIDs: [Int]
     public let highlights: [ReadingHighlight]
+    public let mutedDomains: [String]
     public let updatedAt: Date
 }
 
@@ -47,9 +49,11 @@ public actor PrivateCloudSyncManager {
         self.isEnabled = enabled
     }
 
-    public func pushBookmarksAndHighlights(
+    public func pushMetadata(
         bookmarkedIDs: [Int],
-        highlights: [ReadingHighlight]
+        readStoryIDs: [Int] = [],
+        highlights: [ReadingHighlight],
+        mutedDomains: [String] = []
     ) async throws {
         guard isEnabled else { return }
         let container = CKContainer(identifier: containerIdentifier)
@@ -58,6 +62,8 @@ public actor PrivateCloudSyncManager {
         let recordID = CKRecord.ID(recordName: snapshotRecordName)
         let record = (try? await privateDB.record(for: recordID)) ?? CKRecord(recordType: "MetadataSnapshot", recordID: recordID)
         record["bookmarkedIDs"] = bookmarkedIDs as CKRecordValue
+        record["readStoryIDs"] = readStoryIDs as CKRecordValue
+        record["mutedDomains"] = mutedDomains as CKRecordValue
         record["highlightsJSON"] = try JSONEncoder().encode(highlights) as CKRecordValue
         record["updatedAt"] = Date.now as CKRecordValue
         _ = try await privateDB.save(record)
@@ -71,12 +77,16 @@ public actor PrivateCloudSyncManager {
 
         guard let record = try? await privateDB.record(for: recordID) else { return nil }
         let bookmarkedIDs = (record["bookmarkedIDs"] as? [Int]) ?? []
+        let readStoryIDs = (record["readStoryIDs"] as? [Int]) ?? []
+        let mutedDomains = (record["mutedDomains"] as? [String]) ?? []
         let highlightsData = (record["highlightsJSON"] as? Data) ?? Data()
         let highlights = (try? JSONDecoder().decode([ReadingHighlight].self, from: highlightsData)) ?? []
         let updatedAt = (record["updatedAt"] as? Date) ?? .distantPast
         return CloudMetadataSnapshot(
             bookmarkedIDs: bookmarkedIDs,
+            readStoryIDs: readStoryIDs,
             highlights: highlights,
+            mutedDomains: mutedDomains,
             updatedAt: updatedAt
         )
     }

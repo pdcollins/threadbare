@@ -18,6 +18,10 @@ let package = Package(
                 "HNCore",
                 .product(name: "GRDB", package: "GRDB.swift")
             ]
+        ),
+        .testTarget(
+            name: "OfflineStorageTests",
+            dependencies: ["OfflineStorage", "HNCore"]
         )
     ]
 )

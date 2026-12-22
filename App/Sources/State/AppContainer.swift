@@ -127,14 +127,19 @@ public final class AppContainer {
         if let remote = try await cloudSync.fetchMetadataSnapshot() {
             try await repository.applyRestoredMetadata(
                 bookmarkedStoryIDs: remote.bookmarkedIDs,
-                readStoryIDs: [],
+                readStoryIDs: remote.readStoryIDs,
                 highlights: remote.highlights
             )
+            for domain in remote.mutedDomains where !downloadSettings.mutedDomains.contains(domain) {
+                downloadSettings.mutedDomains.append(domain)
+            }
         }
         let localBundle = try await repository.buildBackupBundle(mutedDomains: downloadSettings.mutedDomains)
-        try await cloudSync.pushBookmarksAndHighlights(
+        try await cloudSync.pushMetadata(
             bookmarkedIDs: localBundle.bookmarkedStoryIDs,
-            highlights: localBundle.highlights
+            readStoryIDs: localBundle.readStoryIDs,
+            highlights: localBundle.highlights,
+            mutedDomains: localBundle.mutedDomains
         )
         lastCloudSyncDate = .now
     }
