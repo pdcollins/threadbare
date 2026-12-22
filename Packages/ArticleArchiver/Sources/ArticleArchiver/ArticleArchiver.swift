@@ -159,7 +159,11 @@ public actor ArticleArchiver {
         webView.navigationDelegate = delegate
         webView.load(URLRequest(url: url))
         try await delegate.waitForLoad(timeoutSeconds: 15)
-        return try await webView.createWebArchiveData()
+        return try await withCheckedThrowingContinuation { continuation in
+            webView.createWebArchiveData { result in
+                continuation.resume(with: result)
+            }
+        }
     }
 }
 

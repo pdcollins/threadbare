@@ -39,30 +39,34 @@ struct OfflineHNApp: App {
 
     private func registerBackgroundTasks() {
         let syncCoordinator = container.syncCoordinator
-        let settings = container.downloadSettings
         let bgSync = container.backgroundSync
+        let containerRef = container
 
         bgSync.registerTasks(
             onRefresh: { task in
-                let op = Task {
+                nonisolated(unsafe) let refreshTask = task
+                let operation = Task {
+                    let currentSettings = await containerRef.downloadSettings
                     _ = try? await syncCoordinator.refreshFeed(.top, limit: 30)
-                    bgSync.scheduleBackgroundTasks(settings: settings)
-                    task.setTaskCompleted(success: true)
+                    bgSync.scheduleBackgroundTasks(settings: currentSettings)
+                    refreshTask.setTaskCompleted(success: true)
                 }
-                task.expirationHandler = {
-                    op.cancel()
-                    task.setTaskCompleted(success: false)
+                refreshTask.expirationHandler = {
+                    operation.cancel()
+                    refreshTask.setTaskCompleted(success: false)
                 }
             },
             onArchive: { task in
-                let op = Task {
-                    _ = try? await syncCoordinator.syncTopStories(settings: settings)
-                    bgSync.scheduleBackgroundTasks(settings: settings)
-                    task.setTaskCompleted(success: true)
+                nonisolated(unsafe) let processingTask = task
+                let operation = Task {
+                    let currentSettings = await containerRef.downloadSettings
+                    _ = try? await syncCoordinator.syncTopStories(settings: currentSettings)
+                    bgSync.scheduleBackgroundTasks(settings: currentSettings)
+                    processingTask.setTaskCompleted(success: true)
                 }
-                task.expirationHandler = {
-                    op.cancel()
-                    task.setTaskCompleted(success: false)
+                processingTask.expirationHandler = {
+                    operation.cancel()
+                    processingTask.setTaskCompleted(success: false)
                 }
             }
         )

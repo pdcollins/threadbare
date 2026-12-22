@@ -17,13 +17,13 @@ struct TopStoriesProvider: TimelineProvider {
         completion(placeholder(in: context))
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<TopStoriesEntry>) -> Void) {
+    func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<TopStoriesEntry>) -> Void) {
         Task {
             var titles: [String] = []
             let mainBundleID = Bundle.main.bundleIdentifier?.replacingOccurrences(of: ".WidgetExtension", with: "") ?? "com.example.offlinehn"
             if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.\(mainBundleID)"),
-               let db = try? DatabaseManager(databaseURL: groupURL.appendingPathComponent("offlinehn.sqlite")) {
-                let repo = StoryRepository(database: db)
+               let database = try? DatabaseManager(databaseURL: groupURL.appendingPathComponent("offlinehn.sqlite")) {
+                let repo = StoryRepository(database: database)
                 let stories = (try? await repo.fetchStories(feed: .top, onlyOfflineReady: true, limit: 5)) ?? []
                 titles = stories.map(\.title)
             }
@@ -56,16 +56,21 @@ struct TopStoriesWidgetView: View {
     }
 }
 
-@main
-struct OfflineHNWidgets: WidgetBundle {
-    var body: some Widget {
+struct TopStoriesWidget: Widget {
+    var body: some WidgetConfiguration {
         StaticConfiguration(kind: "TopStoriesWidget", provider: TopStoriesProvider()) { entry in
             TopStoriesWidgetView(entry: entry)
         }
         .configurationDisplayName("Offline HN Top Stories")
         .description("Glance at your cached offline Hacker News headlines.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
+    }
+}
 
+@main
+struct OfflineHNWidgets: WidgetBundle {
+    var body: some Widget {
+        TopStoriesWidget()
         FlightPackLiveActivityWidget()
     }
 }

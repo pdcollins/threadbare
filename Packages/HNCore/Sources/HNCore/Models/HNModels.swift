@@ -79,7 +79,7 @@ public struct Story: Identifiable, Codable, Sendable, Hashable {
     public var offlineStatus: OfflineStatus
 
     public var domain: String? {
-        url?.host?.replacingOccurrences(of: "^www\.", with: "", options: .regularExpression)
+        url?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
     }
 
     public var hackerNewsWebURL: URL {

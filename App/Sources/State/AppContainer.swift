@@ -1,4 +1,4 @@
-import ActivityKit
+@preconcurrency import ActivityKit
 import ArticleArchiver
 import AudioReader
 import Foundation
@@ -36,6 +36,7 @@ public final class AppContainer {
 
     public var activeSyncProgress: SyncProgress?
     public var lastCloudSyncDate: Date?
+    private var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
 
     public init() {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.example.offlinehn"
@@ -94,7 +95,7 @@ public final class AppContainer {
                 totalStories: downloadSettings.storiesPerSync,
                 currentTitle: "Starting download..."
             )
-            let activity = try? Activity.request(
+            activeFlightPackActivity = try? Activity.request(
                 attributes: FlightPackActivityAttributes(),
                 content: .init(state: initialState, staleDate: nil)
             )
@@ -103,16 +104,21 @@ public final class AppContainer {
                 await MainActor.run {
                     self.activeSyncProgress = progress.completed >= progress.total ? nil : progress
                 }
-                let updated = FlightPackActivityAttributes.ContentState(
-                    completedStories: progress.completed,
-                    totalStories: max(1, progress.total),
-                    currentTitle: progress.currentTitle
-                )
-                await activity?.update(.init(state: updated, staleDate: nil))
+                await self.updateFlightPackActivity(progress: progress)
             }
 
-            await activity?.end(nil, dismissalPolicy: .default)
+            await activeFlightPackActivity?.end(nil, dismissalPolicy: .default)
+            activeFlightPackActivity = nil
         }
+    }
+
+    private func updateFlightPackActivity(progress: SyncProgress) async {
+        let updated = FlightPackActivityAttributes.ContentState(
+            completedStories: progress.completed,
+            totalStories: max(1, progress.total),
+            currentTitle: progress.currentTitle
+        )
+        await activeFlightPackActivity?.update(.init(state: updated, staleDate: nil))
     }
 
     /// Two-way opt-in CloudKit Private DB merge (fetch remote -> merge locally -> push combined).

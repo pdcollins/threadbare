@@ -16,17 +16,18 @@ final class ShareViewController: SLComposeServiceViewController {
 
         let noteTitle = contentText
         provider.loadItem(forTypeIdentifier: UTType.url.identifier) { [weak self] data, _ in
-            if let url = data as? URL {
-                Task {
+            let sharedURL = data as? URL
+            Task { @MainActor [weak self] in
+                if let url = sharedURL {
                     let mainBundleID = Bundle.main.bundleIdentifier?.replacingOccurrences(of: ".ShareExtension", with: "") ?? "com.example.offlinehn"
                     if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.\(mainBundleID)"),
-                       let db = try? DatabaseManager(databaseURL: groupURL.appendingPathComponent("offlinehn.sqlite")) {
-                        let repo = StoryRepository(database: db)
+                       let database = try? DatabaseManager(databaseURL: groupURL.appendingPathComponent("offlinehn.sqlite")) {
+                        let repo = StoryRepository(database: database)
                         try? await repo.enqueueSharedURL(url, title: noteTitle?.isEmpty == true ? nil : noteTitle)
                     }
                 }
+                self?.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
             }
-            self?.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
         }
     }
 }

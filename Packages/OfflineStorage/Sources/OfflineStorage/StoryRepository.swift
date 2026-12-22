@@ -74,16 +74,17 @@ public actor StoryRepository {
         mutedDomains: [String] = [],
         limit: Int = 100
     ) async throws -> [Story] {
-        let rows = try await database.dbPool.read { db in
-            try Row.fetchAll(
+        let fetchedStories = try await database.dbPool.read { db in
+            let rows = try Row.fetchAll(
                 db,
                 sql: "SELECT * FROM stories ORDER BY createdAt DESC LIMIT ?",
                 arguments: [limit * 2]
             )
+            return rows.compactMap(Self.storyFromRow)
         }
 
         let mutedSet = Set(mutedDomains.map { $0.lowercased() })
-        return rows.compactMap(Self.storyFromRow)
+        return fetchedStories
             .filter { story in
                 if let feed, !story.feedTypes.contains(feed) { return false }
                 if onlyOfflineReady && !story.offlineStatus.isAvailableOffline { return false }
