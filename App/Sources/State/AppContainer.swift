@@ -1,3 +1,4 @@
+import ActivityKit
 import ArticleArchiver
 import AudioReader
 import Foundation
@@ -34,6 +35,7 @@ public final class AppContainer {
     }
 
     public var activeSyncProgress: SyncProgress?
+    public var lastCloudSyncDate: Date?
 
     public init() {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.example.offlinehn"
@@ -56,7 +58,10 @@ public final class AppContainer {
             archiver: archiver,
             repository: repository,
             fileStore: fileStore,
-            database: database
+            database: database,
+            onStoryArchived: { story, archive in
+                try? await SpotlightIndexer.index(story: story, archive: archive)
+            }
         )
         self.backgroundSync = BackgroundSyncManager(bundleIdentifier: bundleID)
         let iCloudFlag = UserDefaults.standard.bool(forKey: "iCloudSyncEnabled")
@@ -84,11 +89,62 @@ public final class AppContainer {
 
     public func triggerFlightPackDownload() {
         Task {
+            let initialState = FlightPackActivityAttributes.ContentState(
+                completedStories: 0,
+                totalStories: downloadSettings.storiesPerSync,
+                currentTitle: "Starting download..."
+            )
+            let activity = try? Activity.request(
+                attributes: FlightPackActivityAttributes(),
+                content: .init(state: initialState, staleDate: nil)
+            )
+
             _ = try? await syncCoordinator.syncTopStories(settings: downloadSettings) { progress in
                 await MainActor.run {
                     self.activeSyncProgress = progress.completed >= progress.total ? nil : progress
                 }
+                let updated = FlightPackActivityAttributes.ContentState(
+                    completedStories: progress.completed,
+                    totalStories: max(1, progress.total),
+                    currentTitle: progress.currentTitle
+                )
+                await activity?.update(.init(state: updated, staleDate: nil))
             }
+
+            await activity?.end(nil, dismissalPolicy: .default)
+        }
+    }
+
+    /// Two-way opt-in CloudKit Private DB merge (fetch remote -> merge locally -> push combined).
+    public func syncWithPrivateCloud() async throws {
+        guard iCloudSyncEnabled else { return }
+        if let remote = try await cloudSync.fetchMetadataSnapshot() {
+            try await repository.applyRestoredMetadata(
+                bookmarkedStoryIDs: remote.bookmarkedIDs,
+                readStoryIDs: [],
+                highlights: remote.highlights
+            )
+        }
+        let localBundle = try await repository.buildBackupBundle(mutedDomains: downloadSettings.mutedDomains)
+        try await cloudSync.pushBookmarksAndHighlights(
+            bookmarkedIDs: localBundle.bookmarkedStoryIDs,
+            highlights: localBundle.highlights
+        )
+        lastCloudSyncDate = .now
+    }
+
+    public func restoreJSONBackup(from url: URL) async throws {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        let bundle = try await cloudSync.importJSONBackup(from: data)
+        try await repository.applyRestoredMetadata(
+            bookmarkedStoryIDs: bundle.bookmarkedStoryIDs,
+            readStoryIDs: bundle.readStoryIDs,
+            highlights: bundle.highlights
+        )
+        for domain in bundle.mutedDomains where !downloadSettings.mutedDomains.contains(domain) {
+            downloadSettings.mutedDomains.append(domain)
         }
     }
 

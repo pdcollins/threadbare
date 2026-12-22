@@ -11,11 +11,19 @@ struct SettingsView: View {
     @State private var newMutedDomain = ""
     @State private var backupDocument: JSONBackupDocument?
     @State private var showExporter = false
+    @State private var showImporter = false
+    @State private var statusBanner: String?
 
     var body: some View {
         @Bindable var bindable = container
         NavigationStack {
             Form {
+                if let statusBanner {
+                    Section {
+                        Text(statusBanner).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Offline Background Downloads") {
                     Picker("Cadence", selection: $bindable.downloadSettings.cadence) {
                         ForEach(BackgroundCadence.allCases) { cadence in
@@ -50,6 +58,18 @@ struct SettingsView: View {
 
                 Section("Optional iCloud & Local Backups") {
                     Toggle("Opt-In iCloud Private Sync (Metadata Only)", isOn: $bindable.iCloudSyncEnabled)
+                    if bindable.iCloudSyncEnabled {
+                        Button("Sync with Private iCloud Now") {
+                            Task {
+                                do {
+                                    try await container.syncWithPrivateCloud()
+                                    statusBanner = "Private iCloud sync completed."
+                                } catch {
+                                    statusBanner = "iCloud sync failed: \(error.localizedDescription)"
+                                }
+                            }
+                        }
+                    }
                     Button("Export JSON Backup to Files / iCloud Drive") {
                         Task {
                             if let bundle = try? await container.repository.buildBackupBundle(mutedDomains: container.downloadSettings.mutedDomains),
@@ -58,6 +78,9 @@ struct SettingsView: View {
                                 showExporter = true
                             }
                         }
+                    }
+                    Button("Restore from JSON Backup") {
+                        showImporter = true
                     }
                 }
 
@@ -99,6 +122,21 @@ struct SettingsView: View {
                 contentType: .json,
                 defaultFilename: "OfflineHN-Backup.json"
             ) { _ in }
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [.json]
+            ) { result in
+                if case let .success(url) = result {
+                    Task {
+                        do {
+                            try await container.restoreJSONBackup(from: url)
+                            statusBanner = "Backup restored successfully."
+                        } catch {
+                            statusBanner = "Restore failed: \(error.localizedDescription)"
+                        }
+                    }
+                }
+            }
             .task {
                 diskUsageBytes = await container.fileStore.totalDiskUsageBytes()
             }

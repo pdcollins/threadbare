@@ -65,5 +65,7 @@ struct OfflineHNWidgets: WidgetBundle {
         .configurationDisplayName("Offline HN Top Stories")
         .description("Glance at your cached offline Hacker News headlines.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
+
+        FlightPackLiveActivityWidget()
     }
 }

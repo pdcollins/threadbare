@@ -351,4 +351,10 @@ public actor StoryRepository {
             offlineStatus: OfflineStatus(rawValue: row["offlineStatus"]) ?? .notDownloaded
         )
     }
+
+    public func updateBookmarkFlag(storyID: Int, isBookmarked: Bool) async throws {
+        try await database.dbPool.write { db in
+            try db.execute(sql: "UPDATE stories SET isBookmarked = ? WHERE id = ?", arguments: [isBookmarked, storyID])
+        }
+    }
 }

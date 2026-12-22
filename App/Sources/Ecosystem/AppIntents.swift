@@ -1,5 +1,8 @@
 import AppIntents
+import ArticleArchiver
 import Foundation
+import HNCore
+import OfflineStorage
 
 /// Enables users to attach an exact-time Apple Shortcuts Automation
 /// (e.g., "Download HN Top 25 every morning at 7:00 AM on Wi-Fi").
@@ -11,8 +14,30 @@ struct PrefetchTopStoriesIntent: AppIntent {
     var count: Int
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        // Wire to ArticleArchiver + DatabaseManager
-        return .result(dialog: "Started archiving the top \(count) Hacker News stories for offline reading.")
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.example.offlinehn"
+        let appGroupID = "group.\(bundleID)"
+        let baseDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+
+        let db = try DatabaseManager(databaseURL: baseDir.appendingPathComponent("offlinehn.sqlite"))
+        let fileStore = try ArchiveFileStore(baseDirectory: baseDir)
+        let repo = StoryRepository(database: db)
+        let coordinator = OfflineSyncCoordinator(
+            firebase: FirebaseHNClient(),
+            algolia: AlgoliaHNClient(),
+            archiver: ArticleArchiver(fileStore: fileStore),
+            repository: repo,
+            fileStore: fileStore,
+            database: db,
+            onStoryArchived: { story, archive in
+                try? await SpotlightIndexer.index(story: story, archive: archive)
+            }
+        )
+
+        var settings = DownloadSettings()
+        settings.storiesPerSync = max(5, min(count, 100))
+        let archived = try await coordinator.syncTopStories(settings: settings)
+        return .result(dialog: "Archived \(archived) Hacker News stories for offline reading.")
     }
 }
 

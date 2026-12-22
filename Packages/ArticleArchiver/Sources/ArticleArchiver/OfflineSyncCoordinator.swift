@@ -10,7 +10,7 @@ public struct SyncProgress: Sendable {
 }
 
 /// End-to-end offline sync engine connecting Firebase + Algolia + ArticleArchiver + GRDB + LRU Storage.
-/// Saves progress incrementally after every story so iOS background task expirations never lose work.
+/// Fires `onStoryArchived` after each archive so CoreSpotlight indexes offline articles automatically.
 public actor OfflineSyncCoordinator {
     private let firebase: FirebaseHNClient
     private let algolia: AlgoliaHNClient
@@ -18,6 +18,7 @@ public actor OfflineSyncCoordinator {
     private let repository: StoryRepository
     private let fileStore: ArchiveFileStore
     private let database: DatabaseManager
+    private let onStoryArchived: (@Sendable (Story, ArchivedArticle) async -> Void)?
 
     public init(
         firebase: FirebaseHNClient,
@@ -25,7 +26,8 @@ public actor OfflineSyncCoordinator {
         archiver: ArticleArchiver,
         repository: StoryRepository,
         fileStore: ArchiveFileStore,
-        database: DatabaseManager
+        database: DatabaseManager,
+        onStoryArchived: (@Sendable (Story, ArchivedArticle) async -> Void)? = nil
     ) {
         self.firebase = firebase
         self.algolia = algolia
@@ -33,6 +35,7 @@ public actor OfflineSyncCoordinator {
         self.repository = repository
         self.fileStore = fileStore
         self.database = database
+        self.onStoryArchived = onStoryArchived
     }
 
     public func refreshFeed(_ feed: FeedType, limit: Int = 50) async throws -> [Story] {
@@ -58,6 +61,7 @@ public actor OfflineSyncCoordinator {
             let (archive, status) = try await archiver.archive(story: story, settings: settings)
             if let archive {
                 try await repository.saveArchive(archive, status: status)
+                await onStoryArchived?(story, archive)
             } else {
                 try await repository.updateOfflineStatus(storyID: story.id, status: status)
             }
@@ -69,7 +73,6 @@ public actor OfflineSyncCoordinator {
         }
     }
 
-    /// Resumable batch sync used by BGProcessingTask, BGContinuedProcessingTask ("Flight Pack"), and Shortcuts.
     public func syncTopStories(
         settings: DownloadSettings,
         onProgress: (@Sendable (SyncProgress) async -> Void)? = nil
@@ -84,7 +87,6 @@ public actor OfflineSyncCoordinator {
             targets.append(contentsOf: fetched)
         }
 
-        // Deduplicate & skip stories already archived offline
         var seen = Set<Int>()
         let pending = targets.filter { story in
             guard seen.insert(story.id).inserted else { return false }
