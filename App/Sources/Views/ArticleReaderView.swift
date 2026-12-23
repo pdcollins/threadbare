@@ -165,7 +165,7 @@ struct ArticleReaderView: View {
                     )
                     OfflineHTMLWebView(
                         content: .readerHTML(html: styled, baseDirectory: dir),
-                        onLinkTapped: { tappedLinkURL = $0 },
+                        onLinkTapped: { handleReaderLinkTap($0) },
                         onImageTapped: { expandedImage = $0 }
                     )
                 }
@@ -278,6 +278,18 @@ private extension ArticleReaderView {
         defer { isPolishingOffline = false }
         if let polished = await container.polishCachedArticleOffline(storyID: story.id) {
             archive = polished
+        }
+    }
+
+    func handleReaderLinkTap(_ url: URL) {
+        let host = url.host?.lowercased() ?? ""
+        let openDirectlyInSafari = url == story.url
+            || ["youtube.com", "youtu.be", "vimeo.com", "x.com", "twitter.com", "codepen.io", "observablehq.com", "figma.com"]
+                .contains { host.contains($0) }
+        if openDirectlyInSafari {
+            safariSheetURL = url
+        } else {
+            tappedLinkURL = url
         }
     }
 

@@ -12,6 +12,22 @@ public struct RawArticleManifest: Codable, Sendable {
     public let imageFilesByCanonicalKey: [String: String]
     public let downloadedBytes: Int64
     public let fetchedAt: Date
+    public let presetByline: String?
+    public let presetExcerpt: String?
+    public let skipReadability: Bool?
+
+    public init(
+        storyID: Int, sourceURL: URL, fallbackTitle: String, rawHTMLFilename: String,
+        heroImageFilename: String?, imageFilesByCanonicalKey: [String: String],
+        downloadedBytes: Int64, fetchedAt: Date,
+        presetByline: String? = nil, presetExcerpt: String? = nil, skipReadability: Bool? = nil
+    ) {
+        self.storyID = storyID; self.sourceURL = sourceURL; self.fallbackTitle = fallbackTitle
+        self.rawHTMLFilename = rawHTMLFilename; self.heroImageFilename = heroImageFilename
+        self.imageFilesByCanonicalKey = imageFilesByCanonicalKey; self.downloadedBytes = downloadedBytes
+        self.fetchedAt = fetchedAt; self.presetByline = presetByline
+        self.presetExcerpt = presetExcerpt; self.skipReadability = skipReadability
+    }
 }
 
 public enum RawFetchOutcome: Sendable {
@@ -46,6 +62,12 @@ extension ArticleArchiver {
         settings: DownloadSettings
     ) async throws -> RawFetchOutcome {
         let url = URLSanitizer.sanitize(rawURL)
+        if let repoTarget = GitHubReadmeArchiver.parseRepositoryTarget(from: url),
+           let readme = await GitHubReadmeArchiver.fetchReadmePayload(
+               for: repoTarget, session: session, settings: settings
+           ) {
+            return try await stageGitHubReadmePayload(readme, originalURL: url, storyID: storyID, settings: settings)
+        }
         if let pdfAbort = try await preflightPDFSizeIfNeeded(url: url, settings: settings), pdfAbort {
             return .unavailable(.commentsOnlyPaywalled)
         }
@@ -81,11 +103,16 @@ extension ArticleArchiver {
             return (nil, .failed)
         }
         let html = String(bytes: rawData, encoding: .utf8) ?? String(bytes: rawData, encoding: .isoLatin1) ?? ""
-        let readabilityResult = try? await extractWithReadability(html: html, baseURL: manifest.sourceURL)
+        let readabilityResult: ReadabilityExtraction? = manifest.skipReadability == true
+            ? nil
+            : (try? await extractWithReadability(html: html, baseURL: manifest.sourceURL))
         let resolvedTitle = readabilityResult?.title?.isEmpty == false ? readabilityResult!.title! : manifest.fallbackTitle
+        let baseHTML = manifest.skipReadability == true
+            ? html
+            : (readabilityResult?.contentHTML ?? ArticleHTMLPreprocessor.prepareForReadability(html: html, baseURL: manifest.sourceURL))
 
         let finalized = try await Self.finalizeOfflineDOM(
-            contentHTML: readabilityResult?.contentHTML ?? html,
+            contentHTML: baseHTML,
             manifest: manifest,
             articleTitle: resolvedTitle,
             directory: dir,
@@ -99,12 +126,14 @@ extension ArticleArchiver {
             ? readabilityResult!.textContent
             : finalized.bodyText
 
-        let capture = allowOnlineWebArchive
+        let capture = allowOnlineWebArchive && manifest.skipReadability != true
             ? await captureWebArchiveIfNeeded(url: manifest.sourceURL, storyID: storyID, plainText: plainText, settings: settings)
             : WebArchiveCaptureResult(filename: nil, bytes: 0, status: .readerCached)
-        let header = await resolveFinalHeader(
-            rawTitle: resolvedTitle, readability: readabilityResult, plainText: plainText, settings: settings
-        )
+        let header = manifest.skipReadability == true
+            ? NormalizedEditorialHeader(title: resolvedTitle, subtitle: manifest.presetExcerpt, author: manifest.presetByline)
+            : await resolveFinalHeader(
+                rawTitle: resolvedTitle, readability: readabilityResult, plainText: plainText, settings: settings
+            )
 
         let archived = ArchivedArticle(
             storyID: storyID,
@@ -142,6 +171,35 @@ private struct StagedImageTask: Sendable {
 }
 
 private extension ArticleArchiver {
+    func stageGitHubReadmePayload(
+        _ payload: GitHubReadmePayload,
+        originalURL: URL,
+        storyID: Int,
+        settings: DownloadSettings
+    ) async throws -> RawFetchOutcome {
+        let data = Data(payload.html.utf8)
+        _ = try await fileStore.writeFile(data, storyID: storyID, filename: Self.rawHTMLFilename)
+        let stagedImages = await downloadStagedImages(
+            from: payload.html, baseURL: payload.baseURL, storyID: storyID, settings: settings
+        )
+        let manifest = RawArticleManifest(
+            storyID: storyID,
+            sourceURL: originalURL,
+            fallbackTitle: payload.title,
+            rawHTMLFilename: Self.rawHTMLFilename,
+            heroImageFilename: nil,
+            imageFilesByCanonicalKey: stagedImages.filesByKey,
+            downloadedBytes: Int64(data.count) + stagedImages.totalBytes,
+            fetchedAt: .now,
+            presetByline: payload.byline,
+            presetExcerpt: payload.excerpt,
+            skipReadability: true
+        )
+        let manifestData = try JSONEncoder().encode(manifest)
+        _ = try await fileStore.writeFile(manifestData, storyID: storyID, filename: Self.rawManifestFilename)
+        return .stagedHTML(manifest)
+    }
+
     func stageRawHTMLPayload(
         data: Data,
         url: URL,

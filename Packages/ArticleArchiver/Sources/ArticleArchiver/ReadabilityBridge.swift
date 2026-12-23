@@ -37,6 +37,7 @@ public final class ReadabilityBridge {
 
     public func extract(html: String, baseURL: URL) async throws -> ReadabilityExtraction? {
         guard let readabilityJS else { return nil }
+        let preparedHTML = ArticleHTMLPreprocessor.prepareForReadability(html: html, baseURL: baseURL)
         let webView = try await ensureReadyWebView(with: readabilityJS)
 
         let script = """
@@ -50,7 +51,10 @@ public final class ReadabilityBridge {
         if (typeof Readability === "undefined") {
             return null;
         }
-        const article = new Readability(parsedDoc, { charThreshold: 200 }).parse();
+        const article = new Readability(parsedDoc, {
+            charThreshold: 200,
+            classesToPreserve: preservedClasses
+        }).parse();
         if (!article || !article.content) {
             return null;
         }
@@ -65,7 +69,11 @@ public final class ReadabilityBridge {
 
         let raw = try await webView.callAsyncJavaScript(
             script,
-            arguments: ["rawHTML": html, "baseHref": baseURL.absoluteString],
+            arguments: [
+                "rawHTML": preparedHTML,
+                "baseHref": baseURL.absoluteString,
+                "preservedClasses": ArticleHTMLPreprocessor.preservedClasses
+            ],
             in: nil,
             contentWorld: .defaultClient
         )

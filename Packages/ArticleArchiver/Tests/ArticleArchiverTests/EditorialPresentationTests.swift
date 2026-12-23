@@ -1,0 +1,94 @@
+@testable import ArticleArchiver
+import Foundation
+import SwiftSoup
+import Testing
+
+@Test func preprocessorReplacesYouTubeAndInteractiveWidgetsWithPlaceholderCards() throws {
+    let html = """
+    <html><body><article>
+      <p>Intro paragraph about scientific discovery.</p>
+      <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" title="Starship Launch Replay" width="640" height="360"></iframe>
+      <iframe src="https://magnonatlas.mistral.ai/embed" title="Magnonatlas Interactive Explorer" width="800" height="500"></iframe>
+      <iframe src="https://doubleclick.net/ad" width="300" height="250"></iframe>
+    </article></body></html>
+    """
+    let prepared = ArticleHTMLPreprocessor.prepareForReadability(
+        html: html,
+        baseURL: URL(string: "https://mistral.ai/news/mistral-discovery/")!
+    )
+    #expect(prepared.contains("tb-embed-video"))
+    #expect(prepared.contains("Starship Launch Replay"))
+    #expect(prepared.contains("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+    #expect(prepared.contains("tb-embed-interactive"))
+    #expect(prepared.contains("Magnonatlas Interactive Explorer"))
+    #expect(!prepared.contains("doubleclick.net"))
+}
+
+@Test func sanitizerWrapsLiveBlogTimestampsAndTweetsInThemedCards() throws {
+    let html = """
+    <div>
+      <p>2026-12-22T19:49:00.000Z</p>
+      <h3>Starship Catch Complete</h3>
+      <p>With Ship 43's successful landing, our coverage comes to a close.</p>
+      <p>2026-12-22T19:40:09.193Z</p>
+      <h3>Starship nears landing catch attempt</h3>
+      <blockquote class="twitter-tweet"><p>Tower arms closing!</p>— SpaceX (@SpaceX) <a href="https://x.com/SpaceX/status/12345">Dec 22</a></blockquote>
+    </div>
+    """
+    let doc = try SwiftSoup.parse(html)
+    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Starship Flight 16")
+    let cleaned = try doc.body()?.html() ?? ""
+
+    #expect(try doc.select("section.tb-card.tb-live-entry").size() == 2)
+    #expect(try doc.select(".tb-entry-time").size() == 2)
+    #expect(try doc.select("blockquote.tb-card.tb-social").size() == 1)
+    #expect(cleaned.contains("Starship Catch Complete"))
+}
+
+@Test func sanitizerNormalizesGluedNYTimesDatesAndStripsEFFRelatedArticles() throws {
+    let html = """
+    <div>
+      <p>Dec. 22, 2026Updated 9:59 p.m. ET</p>
+      <p>Victory! Governor Hochul vetoed the bill threatening the open web.</p>
+      <section>
+        <h2>Related Articles</h2>
+        <ul>
+          <li><a href="https://www.eff.org/other1">Another EFF Post</a></li>
+          <li><a href="https://www.eff.org/other2">More Open Web Coverage</a></li>
+        </ul>
+      </section>
+      <h3>Share this</h3>
+      <ul><li><a href="https://x.com/share">Share on X</a></li></ul>
+    </div>
+    """
+    let doc = try SwiftSoup.parse(html)
+    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Victory! NY Gov. Hochul Vetoes Threat to Open Web")
+    let cleaned = try doc.body()?.html() ?? ""
+
+    #expect(cleaned.contains("Dec. 22, 2026 · Updated 9:59 p.m. ET"))
+    #expect(cleaned.contains("Governor Hochul vetoed"))
+    #expect(!cleaned.contains("Related Articles"))
+    #expect(!cleaned.contains("Another EFF Post"))
+    #expect(!cleaned.contains("Share on X"))
+}
+
+@Test func gitHubReadmeArchiverParsesRepoURLsAndNormalizesRelativeImages() throws {
+    let repoURL = URL(string: "https://github.com/apple/swift-collections")!
+    let target = GitHubReadmeArchiver.parseRepositoryTarget(from: repoURL)
+    #expect(target == GitHubRepoTarget(owner: "apple", repo: "swift-collections", branch: nil))
+
+    let issueURL = URL(string: "https://github.com/apple/swift-collections/issues/42")!
+    #expect(GitHubReadmeArchiver.parseRepositoryTarget(from: issueURL) == nil)
+
+    let branchURL = URL(string: "https://github.com/apple/swift-collections/tree/main")!
+    #expect(GitHubReadmeArchiver.parseRepositoryTarget(from: branchURL)?.branch == "main")
+
+    let normalized = GitHubReadmeArchiver.normalizeGitHubReadmeHTML(
+        "<h1>Title<a class=\"anchor\"><svg></svg></a></h1><img src=\"docs/arch.png\" /><a href=\"LICENSE\">License</a>",
+        target: GitHubRepoTarget(owner: "apple", repo: "swift-collections", branch: "main"),
+        branch: "main"
+    )
+    #expect(normalized.contains("https://raw.githubusercontent.com/apple/swift-collections/main/docs/arch.png"))
+    #expect(normalized.contains("https://github.com/apple/swift-collections/blob/main/LICENSE"))
+    #expect(!normalized.contains("<svg"))
+}

@@ -106,5 +106,97 @@ enum ReaderStylesheet {
       th, td { border-bottom: 1px solid var(--hairline); padding: 8px 10px; text-align: left; }
       hr { border: 0; border-top: 1px solid var(--hairline); margin: 1.8em 0; }
       a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; word-break: break-word; }
+
+      /* Themed visual bounding cards for sections, live-blog updates, and social/X posts */
+      .tb-card {
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        border-radius: 16px;
+        padding: 16px 18px;
+        margin: 1.35em 0;
+      }
+      .tb-card > :first-child { margin-top: 0; }
+      .tb-card > :last-child { margin-bottom: 0; }
+      .tb-card h2, .tb-card h3, .tb-card h4 { margin-top: 0.35em; }
+      .tb-card figure { margin: 0.9em 0; }
+
+      .tb-live-entry {
+        border-left: 3px solid var(--accent);
+      }
+      .tb-entry-time {
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        color: var(--accent);
+        margin-bottom: 8px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      blockquote.tb-social, .tb-social {
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        border-left: 3px solid var(--accent);
+        border-radius: 16px;
+        padding: 16px 18px;
+        margin: 1.35em 0;
+        color: var(--text);
+      }
+      .tb-social::before {
+        content: "SOCIAL POST";
+        display: block;
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.09em;
+        color: var(--muted);
+        margin-bottom: 8px;
+      }
+
+      /* Themed placeholder cards for stripped videos (YouTube/Vimeo) and interactive widgets (e.g. Magnonatlas) */
+      .tb-embed {
+        background: var(--surface);
+        border: 1.5px dashed var(--hairline);
+        border-radius: 16px;
+        margin: 1.4em 0;
+        min-height: 112px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        overflow: hidden;
+      }
+      .tb-embed-link {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 100%;
+        padding: 20px 18px;
+        text-decoration: none;
+        color: var(--text);
+      }
+      .tb-embed-badge {
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        color: var(--accent);
+      }
+      .tb-embed-title {
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
+        font-size: 1.02em;
+        font-weight: 600;
+        line-height: 1.3;
+        color: var(--text);
+        margin: 0 !important;
+      }
+      .tb-embed-sub {
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+        font-size: 12px;
+        line-height: 1.4;
+        color: var(--muted);
+      }
     """
 }

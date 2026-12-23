@@ -134,6 +134,13 @@ public actor ArticleArchiver {
     ) async throws -> (ArchivedArticle?, OfflineStatus) {
         let url = URLSanitizer.sanitize(rawURL)
 
+        if let repoTarget = GitHubReadmeArchiver.parseRepositoryTarget(from: url),
+           let readme = await GitHubReadmeArchiver.fetchReadmePayload(
+               for: repoTarget, session: session, settings: settings
+           ) {
+            return try await archiveGitHubReadme(readme, originalURL: url, storyID: storyID, settings: settings)
+        }
+
         if let pdfAbort = try await preflightPDFSizeIfNeeded(url: url, settings: settings), pdfAbort {
             return (nil, .commentsOnlyPaywalled)
         }
@@ -235,7 +242,9 @@ public actor ArticleArchiver {
             heroImageURL: heroMetaURL,
             settings: settings
         )
-        let localized = try await localizeHTML(html: readabilityResult?.contentHTML ?? html, context: context)
+        let fallbackPreparedHTML = readabilityResult?.contentHTML
+            ?? ArticleHTMLPreprocessor.prepareForReadability(html: html, baseURL: url)
+        let localized = try await localizeHTML(html: fallbackPreparedHTML, context: context)
 
         let readerData = Data(localized.cleanHTML.utf8)
         let readerURL = try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")
@@ -273,6 +282,40 @@ public actor ArticleArchiver {
             byteSize: Int64(readerData.count) + localized.imageBytes + capture.bytes
         )
         return (archived, capture.status)
+    }
+}
+
+extension ArticleArchiver {
+    func archiveGitHubReadme(
+        _ payload: GitHubReadmePayload,
+        originalURL: URL,
+        storyID: Int,
+        settings: DownloadSettings
+    ) async throws -> (ArchivedArticle?, OfflineStatus) {
+        let context = LocalizationContext(
+            baseURL: payload.baseURL,
+            storyID: storyID,
+            articleTitle: payload.title,
+            heroImageURL: nil,
+            settings: settings
+        )
+        let localized = try await localizeHTML(html: payload.html, context: context)
+        let readerData = Data(localized.cleanHTML.utf8)
+        let readerURL = try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")
+        let wordCount = localized.plainText.split(whereSeparator: \.isWhitespace).count
+        let archived = ArchivedArticle(
+            storyID: storyID,
+            sourceURL: originalURL,
+            extractedTitle: payload.title,
+            byline: payload.byline,
+            excerpt: payload.excerpt,
+            readerHTMLPath: readerURL.lastPathComponent,
+            webArchivePath: nil,
+            plainText: localized.plainText,
+            estimatedReadingMinutes: max(1, wordCount / 220),
+            byteSize: Int64(readerData.count) + localized.imageBytes
+        )
+        return (archived, .readerCached)
     }
 
     func captureWebArchiveIfNeeded(

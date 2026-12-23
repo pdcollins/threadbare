@@ -15,7 +15,8 @@ public enum ArticleHTMLSanitizer {
         "svg", "canvas",
         "[hidden]", "[aria-hidden=true]",
         "[role=navigation]", "[role=banner]", "[role=complementary]", "[role=button]", "[role=menu]", "[role=dialog]",
-        "[class*=toc]", "[class*=table-of-contents]", "[class*=share]", "[class*=social]",
+        "[class*=toc]", "[class*=table-of-contents]", "[class*=share-]", "[class*=social-share]",
+        "[class*=social-links]", "[class*=social-bar]", "[class*=social-buttons]",
         "[class*=newsletter]", "[class*=subscribe]", "[class*=related]", "[class*=breadcrumb]",
         "[class*=cookie]", "[class*=modal]", "[class*=popup]", "[class*=sidebar]", "[class*=toolbar]",
         "[class*=sr-only]", "[class*=visually-hidden]",
@@ -44,6 +45,9 @@ public enum ArticleHTMLSanitizer {
         }
         try stripAllNoiseAttributes(in: doc)
         try formatRawISOTimestamps(in: doc)
+        try normalizeEditorialTimestamps(in: doc)
+        try stripTrailingJunkSections(in: doc)
+        try structureCardsAndSocialPosts(in: doc)
         try removeDuplicateTitleHeading(in: doc, articleTitle: articleTitle)
         try removeEmptyContainers(in: doc)
     }
@@ -98,6 +102,7 @@ public enum ArticleHTMLSanitizer {
 
     private static func stripAllNoiseAttributes(in doc: Document) throws {
         guard let body = doc.body() else { return }
+        let preserved = Set(ArticleHTMLPreprocessor.preservedClasses)
         let allElements = try body.getAllElements()
         for element in allElements.array() {
             let tag = element.tagName().lowercased()
@@ -105,7 +110,16 @@ public enum ArticleHTMLSanitizer {
             guard let attrs = element.getAttributes() else { continue }
             for attr in attrs.asList() {
                 let key = attr.getKey().lowercased()
-                if key == "class", tag == "figure", attr.getValue() == "tb-hero" {
+                if key == "class" {
+                    let kept = attr.getValue()
+                        .split(whereSeparator: \.isWhitespace)
+                        .map(String.init)
+                        .filter { preserved.contains($0) || (tag == "code" && $0.hasPrefix("language-")) }
+                    if kept.isEmpty {
+                        try element.removeAttr(attr.getKey())
+                    } else {
+                        try element.attr("class", kept.joined(separator: " "))
+                    }
                     continue
                 }
                 if !allowed.contains(key) {
