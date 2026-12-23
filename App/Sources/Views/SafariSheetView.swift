@@ -27,6 +27,7 @@ struct LinkedArticleReaderSheet: View {
     @State private var isLoading = true
     @State private var fallbackToSafari = false
     @State private var nestedLinkURL: URL?
+    @State private var expandedImage: ExpandedImageItem?
 
     private var syntheticStoryID: Int {
         URLSanitizer.stableSyntheticID(for: url)
@@ -68,7 +69,8 @@ struct LinkedArticleReaderSheet: View {
                         )
                         OfflineHTMLWebView(
                             content: .readerHTML(html: styled, baseDirectory: dir),
-                            onLinkTapped: { tapped in nestedLinkURL = tapped }
+                            onLinkTapped: { tapped in nestedLinkURL = tapped },
+                            onImageTapped: { item in expandedImage = item }
                         )
                     } else {
                         SafariSheetView(url: url)
@@ -104,6 +106,9 @@ struct LinkedArticleReaderSheet: View {
             }
             .sheet(item: $nestedLinkURL) { nextURL in
                 LinkedArticleReaderSheet(url: nextURL)
+            }
+            .fullScreenCover(item: $expandedImage) { imageItem in
+                ImageLightboxView(item: imageItem)
             }
             .task(id: url) {
                 await loadOrFetchLinkedArticle()

@@ -32,6 +32,7 @@ struct ArticleReaderView: View {
     @State private var showHighlightSheet = false
     @State private var tappedLinkURL: URL?
     @State private var safariSheetURL: URL?
+    @State private var expandedImage: ExpandedImageItem?
     @State private var embeddedLinks: [URL] = []
     @State private var embeddedArchives: [URL: ArchivedArticle] = [:]
 
@@ -77,6 +78,7 @@ struct ArticleReaderView: View {
         }
         .sheet(item: $tappedLinkURL) { linkURL in LinkedArticleReaderSheet(url: linkURL) }
         .sheet(item: $safariSheetURL) { url in SafariSheetView(url: url).ignoresSafeArea() }
+        .fullScreenCover(item: $expandedImage) { imageItem in ImageLightboxView(item: imageItem) }
         .task(id: story.id) { await loadOrDownloadOnTheFly() }
     }
 
@@ -113,18 +115,7 @@ struct ArticleReaderView: View {
     }
 
     private var paywallBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "lock.doc").foregroundStyle(.orange)
-            Text("Site blocked offline extraction. Comments are cached offline.")
-                .font(.caption).lineLimit(2)
-            Spacer()
-            if let articleURL = story.url {
-                Button("Safari") { safariSheetURL = articleURL }
-                    .font(.caption.bold()).buttonStyle(.bordered).controlSize(.mini)
-            }
-        }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(.orange.opacity(0.14))
+        ArticlePaywallBanner(articleURL: story.url) { safariSheetURL = $0 }
     }
 
     @ViewBuilder
@@ -157,7 +148,11 @@ struct ArticleReaderView: View {
                         ),
                         bodyHTML: rawHTML
                     )
-                    OfflineHTMLWebView(content: .readerHTML(html: styled, baseDirectory: dir), onLinkTapped: { tappedLinkURL = $0 })
+                    OfflineHTMLWebView(
+                        content: .readerHTML(html: styled, baseDirectory: dir),
+                        onLinkTapped: { tappedLinkURL = $0 },
+                        onImageTapped: { expandedImage = $0 }
+                    )
                 }
             }
         } else if isDownloading {

@@ -63,6 +63,25 @@ struct SettingsView: View {
                     Text("iOS schedules background downloads opportunistically based on battery, thermal state, and usage. For exact times (e.g. 7:00 AM daily), attach the Threadbare Reader Shortcut in the Apple Shortcuts app.")
                 }
 
+                Section {
+                    LabeledContent("On-Device Model", value: ArticleIntelligenceCleaner.availability.statusLabel)
+                    Toggle(
+                        "Apple Intelligence Article Cleanup",
+                        isOn: $bindable.downloadSettings.enableOnDeviceIntelligenceCleaning
+                    )
+                    .disabled(!ArticleIntelligenceCleaner.availability.isAvailable)
+                    if bindable.downloadSettings.enableOnDeviceIntelligenceCleaning {
+                        Toggle(
+                            "Filter Promo Images & Generate Alt-Text",
+                            isOn: $bindable.downloadSettings.enableIntelligenceImageFiltering
+                        )
+                    }
+                } header: {
+                    Text("On-Device Apple Intelligence")
+                } footer: {
+                    Text("Runs 100% locally via Apple Foundation Models with zero cloud calls. Never rewrites article prose — only prunes newsletter/promo junk blocks, normalizes editorial headers, and classifies images for clean reading & VoiceOver.")
+                }
+
                 Section("Feeds to Prefetch") {
                     ForEach(FeedType.allCases) { feed in
                         Toggle(feed.displayName, isOn: Binding(

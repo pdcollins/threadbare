@@ -1,6 +1,26 @@
 import HNCore
 import SwiftUI
 
+struct ArticlePaywallBanner: View {
+    let articleURL: URL?
+    let onOpenSafari: (URL) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lock.doc").foregroundStyle(.orange)
+            Text("Site blocked offline extraction. Comments are cached offline.")
+                .font(.caption).lineLimit(2)
+            Spacer()
+            if let articleURL {
+                Button("Safari") { onOpenSafari(articleURL) }
+                    .font(.caption.bold()).buttonStyle(.bordered).controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(.orange.opacity(0.14))
+    }
+}
+
 struct EmbeddedLinksStripView: View {
     let links: [URL]
     let cachedArchives: [URL: ArchivedArticle]
