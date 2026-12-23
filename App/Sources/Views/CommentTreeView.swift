@@ -14,6 +14,7 @@ struct CommentTreeView: View {
     var commentsSide: CommentsPaneSide = .trailing
     var onSwapSide: (() -> Void)?
     var onClose: (() -> Void)?
+    var headerDragGesture: AnyGesture<Void>?
 
     @Environment(AppContainer.self) private var container
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -54,8 +55,10 @@ struct CommentTreeView: View {
                         }
                     }
                     .padding(.horizontal, 14)
-                    .padding(.top, 10)
-                    .padding(.bottom, 4)
+                    .padding(.top, 12)
+                    .padding(.bottom, 6)
+                    .contentShape(Rectangle())
+                    .modifier(OptionalGestureModifier(gesture: headerDragGesture))
                 }
 
                 if !comments.isEmpty {
@@ -105,6 +108,7 @@ struct CommentTreeView: View {
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
                 .contentMargins(.bottom, 76, for: .scrollContent)
                 .overlay {
                     if comments.isEmpty {
@@ -205,6 +209,18 @@ struct CommentTreeView: View {
             let snapshot = collapsedIDs
             Task { try? await container.repository.saveCollapsedCommentIDs(snapshot, for: story.id) }
             return
+        }
+    }
+}
+
+private struct OptionalGestureModifier: ViewModifier {
+    let gesture: AnyGesture<Void>?
+
+    func body(content: Content) -> some View {
+        if let gesture {
+            content.gesture(gesture)
+        } else {
+            content
         }
     }
 }

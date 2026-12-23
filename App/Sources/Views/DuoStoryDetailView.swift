@@ -19,12 +19,12 @@ enum CommentsPaneSide: String, CaseIterable, Identifiable {
     }
 }
 
-/// Article-first detail view with unified smooth slide-out Comments across all orientations:
-/// - Default (all screens & orientations): 100% full-screen Article Reader (never torn down when comments open).
-/// - Landscape wide screens (iPhone Duo unfolded landscape / iPad): Comments smoothly slide in/out from
-///   either the Left or Right side, with side-swap button and horizontal swipe-to-dismiss.
-/// - Portrait screens (both folded 5.4" and unfolded 7.6" portrait): Comments smoothly slide up as a
-///   floating bottom sheet (top-to-bottom reading, resizable detents, swipe-down to dismiss, no Left/Right button).
+/// Article-first detail view with silky-smooth 120Hz floating slide-out Comments across all orientations:
+/// - `ArticleReaderView` stays mounted at fixed full width so `WKWebView` NEVER resizes, reflows, or jumps scroll.
+/// - Landscape wide screens (iPhone Duo unfolded landscape / iPad): a single fixed-width floating drawer slides
+///   smoothly in/out from Left or Right via GPU `.offset(x:)` (zero squished list cells, zero double-drawer glitch,
+///   tap outside scrim or swipe header to dismiss, and clear of iPhone Duo's right-edge floating toolbar rail).
+/// - Portrait screens (folded 5.4" and unfolded 7.6" portrait): native floating bottom sheet with detents.
 /// - Comments are always cached locally alongside the article in SQLite.
 struct DuoStoryDetailView: View {
     let story: Story
@@ -35,8 +35,9 @@ struct DuoStoryDetailView: View {
     @AppStorage("commentsPaneSide") private var commentsSideRaw: String = CommentsPaneSide.trailing.rawValue
     @State private var isShowingComments = false
     @State private var isLandscapeWide = false
+    @State private var isSwappingSide = false
     @State private var portraitSheetDetent: PresentationDetent = .fraction(0.68)
-    @State private var drawerDragOffset: CGFloat = 0
+    @GestureState private var headerDragOffset: CGFloat = 0
     @State private var comments: [Comment] = []
 
     private var commentsSide: CommentsPaneSide {
@@ -59,33 +60,32 @@ struct DuoStoryDetailView: View {
         )
     }
 
+    private var drawerSpring: Animation {
+        .spring(response: 0.32, dampingFraction: 0.88, blendDuration: 0.08)
+    }
+
     var body: some View {
         GeometryReader { proxy in
             let landscapeWide = proxy.size.width > proxy.size.height && proxy.size.width >= 640
-            let drawerWidth = min(430, max(320, proxy.size.width * 0.43))
+            let drawerWidth = min(430, max(320, proxy.size.width * 0.45))
 
-            HStack(spacing: 0) {
-                if landscapeWide && isShowingComments && commentsSide == .leading {
-                    landscapeDrawer(width: drawerWidth, edge: .leading)
-                        .transition(.move(edge: .leading))
-                }
-
+            ZStack(alignment: commentsSide == .leading ? .leading : .trailing) {
                 ArticleReaderView(story: story, comments: comments)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if landscapeWide && isShowingComments && commentsSide == .trailing {
-                    landscapeDrawer(width: drawerWidth, edge: .trailing)
-                        .transition(.move(edge: .trailing))
+                if landscapeWide {
+                    // Tap-outside dimming scrim
+                    Color.black
+                        .opacity(isShowingComments ? 0.30 : 0)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(isShowingComments)
+                        .onTapGesture { dismissComments() }
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isShowingComments)
+
+                    landscapeFloatingDrawer(width: drawerWidth, containerWidth: proxy.size.width)
                 }
             }
-            .animation(
-                reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86),
-                value: isShowingComments
-            )
-            .animation(
-                reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86),
-                value: commentsSide
-            )
+            .clipped()
             .onAppear { isLandscapeWide = landscapeWide }
             .onChange(of: landscapeWide) { _, newValue in
                 isLandscapeWide = newValue
@@ -121,59 +121,91 @@ struct DuoStoryDetailView: View {
         }
     }
 
-    private func landscapeDrawer(width: CGFloat, edge: Edge) -> some View {
-        HStack(spacing: 0) {
-            if edge == .trailing {
-                Divider()
-            }
-            CommentTreeView(
-                story: story,
-                comments: comments,
-                canSwapSide: true,
-                commentsSide: commentsSide,
-                onSwapSide: {
-                    performAnimated {
-                        commentsSide = commentsSide.toggled
-                    }
-                },
-                onClose: {
-                    performAnimated {
-                        isShowingComments = false
-                    }
-                }
-            )
-            .frame(width: width)
-            .background(Color(.secondarySystemBackground))
-            .offset(x: drawerDragOffset)
-            .gesture(drawerDismissGesture(edge: edge))
-            if edge == .leading {
-                Divider()
-            }
-        }
-        .zIndex(1)
+    private func landscapeFloatingDrawer(width: CGFloat, containerWidth: CGFloat) -> some View {
+        let trailingClearance: CGFloat = commentsSide == .trailing ? 72 : 12
+        let leadingClearance: CGFloat = commentsSide == .leading ? 12 : 12
+        let hiddenOffset: CGFloat = commentsSide == .leading
+            ? -(width + leadingClearance + 24)
+            : (width + trailingClearance + 24)
+        let effectiveWidth = min(width, max(280, containerWidth - leadingClearance - trailingClearance))
+        let activeOffset = isShowingComments ? headerDragOffset : hiddenOffset
+
+        return CommentTreeView(
+            story: story,
+            comments: comments,
+            canSwapSide: true,
+            commentsSide: commentsSide,
+            onSwapSide: { swapCommentsSide() },
+            onClose: { dismissComments() },
+            headerDragGesture: AnyGesture(headerSwipeDismissGesture.map { _ in () })
+        )
+        .frame(width: effectiveWidth)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(isShowingComments ? 0.38 : 0), radius: 22, x: 0, y: 8)
+        .padding(.vertical, 10)
+        .padding(.leading, commentsSide == .leading ? leadingClearance : 0)
+        .padding(.trailing, commentsSide == .trailing ? trailingClearance : 0)
+        .offset(x: activeOffset)
+        .allowsHitTesting(isShowingComments)
+        .accessibilityHidden(!isShowingComments)
+        .animation(reduceMotion ? nil : drawerSpring, value: isShowingComments)
+        .animation(reduceMotion ? nil : .interactiveSpring(), value: headerDragOffset)
     }
 
-    private func drawerDismissGesture(edge: Edge) -> some Gesture {
-        DragGesture(minimumDistance: 24)
-            .onChanged { value in
-                let horizontal = value.translation.width
-                guard abs(horizontal) > abs(value.translation.height) * 1.4 else { return }
-                if edge == .leading && horizontal < 0 {
-                    drawerDragOffset = horizontal
-                } else if edge == .trailing && horizontal > 0 {
-                    drawerDragOffset = horizontal
+    private var headerSwipeDismissGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .updating($headerDragOffset) { value, state, _ in
+                let delta = value.translation.width
+                if commentsSide == .leading && delta < 0 {
+                    state = delta
+                } else if commentsSide == .trailing && delta > 0 {
+                    state = delta
                 }
             }
             .onEnded { value in
-                let shouldDismiss = (edge == .leading && value.translation.width < -90)
-                    || (edge == .trailing && value.translation.width > 90)
-                performAnimated {
-                    drawerDragOffset = 0
-                    if shouldDismiss {
-                        isShowingComments = false
-                    }
+                let delta = value.translation.width
+                let predicted = value.predictedEndTranslation.width
+                let shouldDismiss = (commentsSide == .leading && (delta < -80 || predicted < -140))
+                    || (commentsSide == .trailing && (delta > 80 || predicted > 140))
+                if shouldDismiss {
+                    dismissComments()
                 }
             }
+    }
+
+    private func dismissComments() {
+        performAnimated {
+            isShowingComments = false
+        }
+    }
+
+    private func swapCommentsSide() {
+        guard !isSwappingSide else { return }
+        if reduceMotion {
+            commentsSide = commentsSide.toggled
+            return
+        }
+        isSwappingSide = true
+        withAnimation(.easeIn(duration: 0.16)) {
+            isShowingComments = false
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(175))
+            var noAnimation = Transaction()
+            noAnimation.disablesAnimations = true
+            withTransaction(noAnimation) {
+                commentsSide = commentsSide.toggled
+            }
+            withAnimation(drawerSpring) {
+                isShowingComments = true
+            }
+            isSwappingSide = false
+        }
     }
 
     @ToolbarContentBuilder
@@ -203,23 +235,28 @@ struct DuoStoryDetailView: View {
         }
         .contextMenu {
             if isLandscapeWide {
-                Button {
-                    performAnimated {
-                        commentsSide = .leading
-                        isShowingComments = true
-                    }
-                } label: {
+                Button { openComments(on: .leading) } label: {
                     Label("Open Comments on Left", systemImage: "sidebar.left")
                 }
-                Button {
-                    performAnimated {
-                        commentsSide = .trailing
-                        isShowingComments = true
-                    }
-                } label: {
+                Button { openComments(on: .trailing) } label: {
                     Label("Open Comments on Right", systemImage: "sidebar.right")
                 }
             }
+        }
+    }
+
+    private func openComments(on side: CommentsPaneSide) {
+        if isShowingComments && commentsSide != side {
+            swapCommentsSide()
+            return
+        }
+        var noAnimation = Transaction()
+        noAnimation.disablesAnimations = true
+        withTransaction(noAnimation) {
+            commentsSide = side
+        }
+        performAnimated {
+            isShowingComments = true
         }
     }
 
@@ -227,19 +264,17 @@ struct DuoStoryDetailView: View {
         if reduceMotion {
             updates()
         } else {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.86), updates)
+            withAnimation(drawerSpring, updates)
         }
     }
 
     private func loadAndCacheCommentsOfflineFirst() async {
-        // 1. Instantly show offline-cached comments (works in Airplane Mode)
         if let cached = try? await container.repository.fetchComments(for: story.id), !cached.isEmpty {
             comments = cached
         } else {
             comments = []
         }
 
-        // 2. Refresh in background when online and always cache back to SQLite alongside the article
         if let fresh = try? await container.algolia.fetchCommentTree(
             storyID: story.id,
             maxComments: container.downloadSettings.maxCommentsPerStory
