@@ -48,11 +48,13 @@ targets:
         CODE_SIGN_STYLE: Automatic
         INFOPLIST_KEY_CFBundleDisplayName: $(APP_DISPLAY_NAME)
         PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SUPPORTS_LIVE_ACTIVITIES: YES
     info:
       path: App/Resources/Info.plist
       properties:
         CFBundleDisplayName: $(APP_DISPLAY_NAME)
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -150,3 +152,15 @@ targets:
     dependencies:
       - package: HNCore
       - package: OfflineStorage
+
+schemes:
+  Threadbare:
+    build:
+      targets:
+        Threadbare: all
+        ThreadbareShareExtension: all
+        ThreadbareWidgetExtension: all
+    run:
+      config: Debug
+    archive:
+      config: Release
