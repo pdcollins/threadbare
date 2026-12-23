@@ -136,3 +136,49 @@ private func makeTempStore() throws -> TempStore {
     #expect(await fileStore.totalDiskUsageBytes() == 0)
     #expect(try await repo.fetchArchive(storyID: 100) == nil)
 }
+
+@Test func evictionPrefersOffFeedAndReadStoriesCleansOrphansAndPrunesComments() async throws {
+    let store = try makeTempStore()
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let fileStore = store.fileStore
+    let repo = store.repository
+
+    let offFeedStory = Story(id: 301, title: "Yesterday Off-Feed", url: URL(string: "https://example.com/old"), author: "a", score: 10, commentCount: 1, createdAt: .now)
+    let readTodayStory = Story(id: 302, title: "Read Today On-Feed", url: URL(string: "https://example.com/read"), author: "b", score: 20, commentCount: 1, createdAt: .now)
+    let unreadTodayStory = Story(id: 303, title: "Unread Today On-Feed", url: URL(string: "https://example.com/unread"), author: "c", score: 30, commentCount: 1, createdAt: .now)
+
+    // Initially all 3 in feed, then refresh feed so 301 falls off the front page
+    try await repo.upsertStories([offFeedStory, readTodayStory, unreadTodayStory], for: .top)
+    try await repo.upsertStories([readTodayStory, unreadTodayStory], for: .top)
+    try await repo.markRead(storyID: 302, isRead: true)
+
+    let chunk = Data(repeating: 0x42, count: 4_096)
+    for story in [offFeedStory, readTodayStory, unreadTodayStory] {
+        _ = try await fileStore.writeFile(chunk, storyID: story.id, filename: "reader.html")
+        _ = try await fileStore.writeFile(chunk, storyID: story.id, filename: "reader_rendered.html")
+        try await repo.saveArchive(
+            ArchivedArticle(
+                storyID: story.id, sourceURL: story.url!, extractedTitle: story.title,
+                readerHTMLPath: "reader.html", plainText: "body", estimatedReadingMinutes: 1,
+                byteSize: 4_096, archivedAt: .now, lastAccessedAt: .now
+            ),
+            status: .readerCached
+        )
+        try await repo.saveComments([
+            Comment(id: story.id * 10, storyID: story.id, parentID: nil, author: "u", textHTML: "hi", createdAt: .now, depth: 0, sortOrder: 0)
+        ], for: story.id)
+    }
+    // Create an orphaned partial folder (no `archives` row)
+    _ = try await fileStore.writeFile(chunk, storyID: 999_999, filename: "partial.bin")
+
+    // Budget fits only 1 story (~8,192 bytes per story on disk) -> orphan 999_999, off-feed 301, and read 302 evicted; unread 303 kept!
+    try await fileStore.enforceStorageBudget(maxBytes: 10_000, database: store.database)
+
+    #expect(try await repo.fetchArchive(storyID: 301) == nil)
+    #expect(try await repo.fetchComments(for: 301).isEmpty)
+    #expect(try await repo.fetchArchive(storyID: 302) == nil)
+    #expect(try await repo.fetchComments(for: 302).isEmpty)
+    #expect(try await repo.fetchArchive(storyID: 303) != nil)
+    #expect(try await repo.fetchComments(for: 303).count == 1)
+    #expect(await fileStore.totalDiskUsageBytes() <= 10_000)
+}

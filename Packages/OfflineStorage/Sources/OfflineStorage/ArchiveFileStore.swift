@@ -106,34 +106,84 @@ public actor ArchiveFileStore {
         }
     }
 
-    /// Enforces the user's configured storage cap by evicting least-recently-used
-    /// non-bookmarked archives.
+    /// Enforces the user's configured storage cap cleanly for daily readers:
+    /// 1. Purges orphaned/incomplete folders on disk that have no `archives` row.
+    /// 2. Evicts non-bookmarked archives in smart priority order:
+    ///    off-feed & read → off-feed & unread → on-feed & read → on-feed & unread (oldest first).
+    /// 3. Measures actual folder bytes on disk (including rendered HTML/images/WebArchives).
+    /// 4. Prunes evicted stories' `comments` rows in SQLite so database size stays bounded.
     public func enforceStorageBudget(maxBytes: Int64, database: DatabaseManager) async throws {
+        try await purgeOrphanedDirectories(database: database)
+
         var currentBytes = totalDiskUsageBytes()
         guard currentBytes > maxBytes else { return }
 
-        let candidates: [(storyID: Int, byteSize: Int64)] = try await database.dbPool.read { dbConn in
+        let candidateIDs: [Int] = try await database.dbPool.read { dbConn in
             let sql = """
-                SELECT a.storyID, a.byteSize
+                SELECT a.storyID
                 FROM archives a
                 JOIN stories s ON s.id = a.storyID
                 WHERE s.isBookmarked = 0
-                ORDER BY a.lastAccessedAt ASC
+                ORDER BY
+                    CASE WHEN EXISTS (SELECT 1 FROM feed_entries fe WHERE fe.storyID = a.storyID) THEN 1 ELSE 0 END ASC,
+                    s.isRead DESC,
+                    a.lastAccessedAt ASC
                 """
-            return try Row.fetchAll(dbConn, sql: sql).map { ($0["storyID"], $0["byteSize"]) }
+            return try Int.fetchAll(dbConn, sql: sql)
         }
 
-        for candidate in candidates {
+        for storyID in candidateIDs {
             guard currentBytes > maxBytes else { break }
-            try removeArchive(for: candidate.storyID)
+            let reclaimedBytes = directorySizeBytes(for: storyID)
+            try removeArchive(for: storyID)
             try await database.dbPool.write { dbConn in
-                try dbConn.execute(sql: "DELETE FROM archives WHERE storyID = ?", arguments: [candidate.storyID])
+                try dbConn.execute(sql: "DELETE FROM archives WHERE storyID = ?", arguments: [storyID])
+                try dbConn.execute(sql: "DELETE FROM comments WHERE storyID = ?", arguments: [storyID])
                 try dbConn.execute(
                     sql: "UPDATE stories SET offlineStatus = 'notDownloaded' WHERE id = ?",
-                    arguments: [candidate.storyID]
+                    arguments: [storyID]
                 )
             }
-            currentBytes -= candidate.byteSize
+            currentBytes = max(0, currentBytes - reclaimedBytes)
         }
+    }
+
+    private func purgeOrphanedDirectories(database: DatabaseManager) async throws {
+        guard let folders = try? fileManager.contentsOfDirectory(
+            at: rootURL,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        let archivedIDs: Set<Int> = try await database.dbPool.read { dbConn in
+            Set(try Int.fetchAll(dbConn, sql: "SELECT storyID FROM archives"))
+        }
+
+        let staleCutoff = Date(timeIntervalSinceNow: -3_600)
+        for folder in folders {
+            guard let storyID = Int(folder.lastPathComponent), !archivedIDs.contains(storyID) else { continue }
+            let manifestURL = folder.appendingPathComponent("raw_manifest.json")
+            if fileManager.fileExists(atPath: manifestURL.path) {
+                let modified = (try? manifestURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                if let modified, modified > staleCutoff {
+                    continue
+                }
+            }
+            try? fileManager.removeItem(at: folder)
+        }
+    }
+
+    private func directorySizeBytes(for storyID: Int) -> Int64 {
+        let dir = rootURL.appendingPathComponent(String(storyID), isDirectory: true)
+        guard let enumerator = fileManager.enumerator(
+            at: dir,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            total += Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return total
     }
 }
