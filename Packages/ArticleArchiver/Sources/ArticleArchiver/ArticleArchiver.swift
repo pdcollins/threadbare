@@ -13,6 +13,12 @@ struct LocalizationContext: Sendable {
     let settings: DownloadSettings
 }
 
+private struct WebArchiveCaptureResult: Sendable {
+    let filename: String?
+    let bytes: Int64
+    let status: OfflineStatus
+}
+
 struct DownloadedImageAsset: Sendable {
     let sourceURL: URL
     let fileURL: URL
@@ -171,22 +177,12 @@ public actor ArticleArchiver {
             ? readabilityResult!.textContent
             : localized.plainText
 
-        var webArchiveFilename: String?
-        var webArchiveBytes: Int64 = 0
-        var finalStatus: OfflineStatus = .readerCached
-
-        let needsSPAFallback = effectivePlainText.trimmingCharacters(in: .whitespacesAndNewlines).count < 120
-        if settings.archiveMode == .fullWebArchive || needsSPAFallback {
-            if let archiveData = try? await captureWebArchive(
-                url: url,
-                stripTrackers: settings.stripTrackersBeforeArchive
-            ) {
-                let waURL = try await fileStore.writeFile(archiveData, storyID: storyID, filename: "page.webarchive")
-                webArchiveFilename = waURL.lastPathComponent
-                webArchiveBytes = Int64(archiveData.count)
-                finalStatus = .webArchiveCached
-            }
-        }
+        let capture = await captureWebArchiveIfNeeded(
+            url: url,
+            storyID: storyID,
+            plainText: effectivePlainText,
+            settings: settings
+        )
 
         let wordCount = effectivePlainText.split(whereSeparator: \.isWhitespace).count
         let readingMinutes = max(1, wordCount / 220)
@@ -204,12 +200,31 @@ public actor ArticleArchiver {
             byline: header.author,
             excerpt: header.subtitle,
             readerHTMLPath: readerURL.lastPathComponent,
-            webArchivePath: webArchiveFilename,
+            webArchivePath: capture.filename,
             plainText: effectivePlainText,
             estimatedReadingMinutes: readingMinutes,
-            byteSize: Int64(readerData.count) + localized.imageBytes + webArchiveBytes
+            byteSize: Int64(readerData.count) + localized.imageBytes + capture.bytes
         )
-        return (archived, finalStatus)
+        return (archived, capture.status)
+    }
+
+    private func captureWebArchiveIfNeeded(
+        url: URL,
+        storyID: Int,
+        plainText: String,
+        settings: DownloadSettings
+    ) async -> WebArchiveCaptureResult {
+        let needsSPAFallback = plainText.trimmingCharacters(in: .whitespacesAndNewlines).count < 120
+        guard settings.archiveMode == .fullWebArchive || needsSPAFallback else {
+            return WebArchiveCaptureResult(filename: nil, bytes: 0, status: .readerCached)
+        }
+        guard let archiveData = try? await captureWebArchive(
+            url: url,
+            stripTrackers: settings.stripTrackersBeforeArchive
+        ), let waURL = try? await fileStore.writeFile(archiveData, storyID: storyID, filename: "page.webarchive") else {
+            return WebArchiveCaptureResult(filename: nil, bytes: 0, status: .readerCached)
+        }
+        return WebArchiveCaptureResult(filename: waURL.lastPathComponent, bytes: Int64(archiveData.count), status: .webArchiveCached)
     }
 
     private func resolveFinalHeader(
