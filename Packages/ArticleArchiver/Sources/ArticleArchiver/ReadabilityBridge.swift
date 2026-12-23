@@ -9,11 +9,15 @@ public struct ReadabilityExtraction: Sendable {
     public let textContent: String
 }
 
-/// Executes bundled `@mozilla/readability` (`Readability.js`) locally inside an isolated
-/// offscreen WKWebView using `DOMParser` on `about:blank` — zero external network requests.
+/// Executes bundled `@mozilla/readability` (`Readability.js`) locally inside a single
+/// reusable offscreen WKWebView using `DOMParser` on `about:blank` — zero external network
+/// requests and no per-article WebContent XPC process churn.
 @MainActor
 public final class ReadabilityBridge {
+    public static let shared = ReadabilityBridge()
+
     private let readabilityJS: String?
+    private var reusableWebView: WKWebView?
 
     public init(bundle: Bundle? = nil) {
         let resolvedBundle = bundle ?? Bundle.module
@@ -31,14 +35,9 @@ public final class ReadabilityBridge {
 
     public func extract(html: String, baseURL: URL) async throws -> ReadabilityExtraction? {
         guard let readabilityJS else { return nil }
-
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
+        let webView = ensureWebView(with: readabilityJS)
 
         let script = """
-        \(readabilityJS)
         const parser = new DOMParser();
         const parsedDoc = parser.parseFromString(rawHTML, "text/html");
         if (baseHref) {
@@ -73,5 +72,23 @@ public final class ReadabilityBridge {
             contentHTML: content,
             textContent: dict["textContent"] ?? ""
         )
+    }
+
+    private func ensureWebView(with readabilityJS: String) -> WKWebView {
+        if let existing = reusableWebView {
+            return existing
+        }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let script = WKUserScript(
+            source: readabilityJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(script)
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
+        reusableWebView = webView
+        return webView
     }
 }

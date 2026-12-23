@@ -196,7 +196,7 @@ public actor ArticleArchiver {
 
     @MainActor
     private func extractWithReadability(html: String, baseURL: URL) async throws -> ReadabilityExtraction? {
-        let bridge = ReadabilityBridge()
+        let bridge = ReadabilityBridge.shared
         guard bridge.isAvailable else { return nil }
         return try await bridge.extract(html: html, baseURL: baseURL)
     }
