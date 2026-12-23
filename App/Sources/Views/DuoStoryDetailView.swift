@@ -256,9 +256,19 @@ private extension DuoStoryDetailView {
     }
 
     var listenToolbarButton: some View {
-        Button {
-            let text = resolvedArchive?.plainText ?? story.textHTML ?? story.title
-            audioReader.openOrToggle(storyID: story.id, storyTitle: story.title, plainText: text)
+        let text = resolvedArchive?.plainText ?? story.textHTML ?? story.title
+        let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
+        return Menu {
+            Button {
+                audioReader.open(storyID: story.id, storyTitle: story.title, plainText: text, sourceDomain: story.domain, artworkDirectory: dir)
+            } label: {
+                Label("Listen Now", systemImage: "play.circle")
+            }
+            Button {
+                audioReader.enqueue(storyID: story.id, storyTitle: story.title, plainText: text, sourceDomain: story.domain, artworkDirectory: dir)
+            } label: {
+                Label("Add to Queue", systemImage: "text.badge.plus")
+            }
         } label: {
             Label("Listen", systemImage: "headphones")
         }
@@ -276,13 +286,6 @@ private extension DuoStoryDetailView {
 
     @ViewBuilder
     var secondaryArticleMenuItems: some View {
-        Button {
-            let text = resolvedArchive?.plainText ?? story.textHTML ?? story.title
-            audioReader.enqueue(storyID: story.id, storyTitle: story.title, plainText: text)
-        } label: { Label("Add to Audio Queue", systemImage: "text.badge.plus") }
-
-        Divider()
-
         Button { showThemeSheet = true } label: { Label("Typography & Theme", systemImage: "textformat.size") }
         Button { showHighlightSheet = true } label: { Label("Highlight", systemImage: "highlighter") }
 

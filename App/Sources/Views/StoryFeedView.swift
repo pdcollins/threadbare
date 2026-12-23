@@ -214,7 +214,14 @@ struct StoryFeedView: View {
     private func listenToStory(_ story: Story) async {
         let archive = try? await container.repository.fetchArchive(storyID: story.id)
         let text = archive?.plainText ?? story.textHTML ?? story.title
-        audioReader.openOrToggle(storyID: story.id, storyTitle: story.title, plainText: text)
+        let dir = container.fileStore.storyDirectoryURL(for: story.id)
+        audioReader.open(
+            storyID: story.id,
+            storyTitle: story.title,
+            plainText: text,
+            sourceDomain: story.domain,
+            artworkDirectory: dir
+        )
     }
 
     private func reloadLocal() async {

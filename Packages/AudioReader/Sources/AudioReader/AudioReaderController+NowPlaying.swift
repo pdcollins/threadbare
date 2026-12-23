@@ -1,4 +1,3 @@
-import AVFAudio
 import Foundation
 import MediaPlayer
 
@@ -47,7 +46,7 @@ extension AudioReaderController {
         }
 
         let wasPlaying = isPlaying
-        stopCurrentUtteranceOnly()
+        stopCurrentUtteranceOnly(deactivateSession: false)
         currentParagraphIndex = targetIndex
         currentParagraphText = paragraphs[targetIndex]
 
@@ -57,39 +56,64 @@ extension AudioReaderController {
         saveCurrentPosition()
 
         if wasPlaying {
-            speakCurrentParagraph(fromUTF16Offset: targetOffset)
+            speakCurrentParagraph(fromUTF16Offset: targetOffset, showPreparingIndicator: false)
         } else {
             updateNowPlayingInfo()
         }
     }
 
-    internal func configureAudioSession() {
-        let session = AVAudioSession.sharedInstance()
-        // Note: `.allowBluetoothA2DP` is invalid for `.playback` and throws OSStatus -50;
-        // `.playback` automatically routes to Bluetooth A2DP & AirPlay without extra options.
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [])
-        try? session.setActive(true)
+    internal func handleDidStart(token: UUID) {
+        guard token == activeToken else { return }
+        isPreparingPlayback = false
+        isPlaying = true
+        updateNowPlayingInfo()
     }
 
-    /// Runs a zero-amplitude looping WAV on `.playback` while speech is active so iOS MediaRemote
-    /// grants Threadbare true Now Playing ownership (enabling Lock Screen Play/Pause, scrubbing, & live timer).
-    internal func startSilentKeepAlive() {
-        if let existing = silentKeepAlivePlayer {
-            if !existing.isPlaying { existing.play() }
-            return
+    internal func handleWillSpeakRange(token: UUID, range: NSRange) {
+        guard token == activeToken else { return }
+        if isPreparingPlayback {
+            isPreparingPlayback = false
         }
-        let wavData = Self.makeSilentWAVData(durationSeconds: 1.0, sampleRate: 8_000)
-        guard let player = try? AVAudioPlayer(data: wavData, fileTypeHint: AVFileType.wav.rawValue) else { return }
-        player.numberOfLoops = -1
-        player.volume = 0.0
-        player.prepareToPlay()
-        player.play()
-        silentKeepAlivePlayer = player
+        let absoluteLocation = activeUtteranceBaseOffset + range.location
+        spokenRange = NSRange(location: absoluteLocation, length: range.length)
+        resumeCharacterOffset = absoluteLocation
     }
 
-    internal func stopSilentKeepAlive() {
-        silentKeepAlivePlayer?.stop()
-        silentKeepAlivePlayer = nil
+    internal func handleDidFinish(token: UUID) {
+        guard token == activeToken, isPlaying else { return }
+        activeToken = nil
+        resumeCharacterOffset = 0
+        if currentParagraphIndex + 1 < paragraphs.count {
+            currentParagraphIndex += 1
+            speakCurrentParagraph(fromUTF16Offset: 0, showPreparingIndicator: false)
+        } else if !queue.isEmpty {
+            playNextQueued()
+        } else {
+            if let storyID = currentStoryID {
+                savedPositions.removeValue(forKey: storyID)
+                persistSavedPositions()
+            }
+            isPlaying = false
+            isPreparingPlayback = false
+            engine.stop(deactivateSession: false)
+            updateNowPlayingInfo()
+        }
+    }
+
+    internal func refreshLockScreenArtwork(storyID: Int, directory: URL?, domain: String?) {
+        artworkTask?.cancel()
+        currentArtwork = nil
+        artworkTask = Task.detached(priority: .utility) { [weak self] in
+            let artwork = LockScreenArtworkBuilder.buildArtwork(artworkDirectory: directory, sourceDomain: domain)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.currentStoryID == storyID else { return }
+                self.currentArtwork = artwork
+                if self.isPlaying || MPNowPlayingInfoCenter.default().nowPlayingInfo != nil {
+                    self.updateNowPlayingInfo()
+                }
+            }
+        }
     }
 
     internal func configureRemoteCommands() {
@@ -148,64 +172,26 @@ extension AudioReaderController {
             clearNowPlayingInfo()
             return
         }
-        let infoCenter = MPNowPlayingInfoCenter.default()
-        infoCenter.nowPlayingInfo = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
-            MPMediaItemPropertyArtist: "Threadbare Reader",
+            MPMediaItemPropertyArtist: currentSourceDomain ?? "Threadbare Reader",
             MPMediaItemPropertyPlaybackDuration: totalDurationSeconds,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsedDurationSeconds,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackSpeedMultiplier) : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: (isPlaying && !isPreparingPlayback) ? Double(playbackSpeedMultiplier) : 0.0
         ]
-        infoCenter.playbackState = isPlaying ? .playing : .paused
+        if let currentArtwork {
+            info[MPMediaItemPropertyArtwork] = currentArtwork
+        }
+        let infoCenter = MPNowPlayingInfoCenter.default()
+        infoCenter.nowPlayingInfo = info
+        infoCenter.playbackState = (isPlaying && !isPreparingPlayback) ? .playing : .paused
     }
 
     internal func clearNowPlayingInfo() {
         let infoCenter = MPNowPlayingInfoCenter.default()
         infoCenter.playbackState = .stopped
         infoCenter.nowPlayingInfo = nil
-    }
-
-    private func snappedWordOffset(in text: String, fraction: Double) -> Int {
-        guard fraction > 0.05, !text.isEmpty else { return 0 }
-        let approx = Int(Double(text.utf16.count) * fraction)
-        guard let utf16Idx = text.utf16.index(text.utf16.startIndex, offsetBy: approx, limitedBy: text.utf16.endIndex),
-              let strIdx = utf16Idx.samePosition(in: text) else {
-            return 0
-        }
-        if let spaceIdx = text[strIdx...].firstIndex(where: \.isWhitespace) {
-            let nextIdx = text.index(after: spaceIdx)
-            if nextIdx < text.endIndex {
-                return text.utf16.distance(from: text.utf16.startIndex, to: nextIdx.samePosition(in: text.utf16) ?? text.utf16.startIndex)
-            }
-        }
-        return 0
-    }
-
-    private static func makeSilentWAVData(durationSeconds: Double, sampleRate: Int) -> Data {
-        let numSamples = Int(durationSeconds * Double(sampleRate))
-        let dataSize = UInt32(numSamples * 2) // 16-bit mono PCM
-        let chunkSize = UInt32(36 + dataSize)
-        var data = Data(capacity: 44 + Int(dataSize))
-        func appendLE<T: FixedWidthInteger>(_ value: T) {
-            var littleEndianValue = value.littleEndian
-            withUnsafeBytes(of: &littleEndianValue) { data.append(contentsOf: $0) }
-        }
-        data.append(contentsOf: "RIFF".utf8)
-        appendLE(chunkSize)
-        data.append(contentsOf: "WAVE".utf8)
-        data.append(contentsOf: "fmt ".utf8)
-        appendLE(UInt32(16))
-        appendLE(UInt16(1)) // PCM
-        appendLE(UInt16(1)) // Mono
-        appendLE(UInt32(sampleRate))
-        appendLE(UInt32(sampleRate * 2))
-        appendLE(UInt16(2))
-        appendLE(UInt16(16))
-        data.append(contentsOf: "data".utf8)
-        appendLE(dataSize)
-        data.append(Data(count: Int(dataSize)))
-        return data
     }
 
     internal func saveCurrentPosition() {
@@ -232,21 +218,20 @@ extension AudioReaderController {
         let encoded = Dictionary(uniqueKeysWithValues: trimmed.map { (String($0.key), $0.value) })
         UserDefaults.standard.set(encoded, forKey: savedPositionsKey)
     }
-}
 
-internal final class SpeechDelegateProxy: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
-    var onWillSpeakRange: ((AVSpeechUtterance, NSRange) -> Void)?
-    var onDidFinish: ((AVSpeechUtterance) -> Void)?
-
-    func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        willSpeakRangeOfSpeechString characterRange: NSRange,
-        utterance: AVSpeechUtterance
-    ) {
-        onWillSpeakRange?(utterance, characterRange)
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        onDidFinish?(utterance)
+    private func snappedWordOffset(in text: String, fraction: Double) -> Int {
+        guard fraction > 0.05, !text.isEmpty else { return 0 }
+        let approx = Int(Double(text.utf16.count) * fraction)
+        guard let utf16Idx = text.utf16.index(text.utf16.startIndex, offsetBy: approx, limitedBy: text.utf16.endIndex),
+              let strIdx = utf16Idx.samePosition(in: text) else {
+            return 0
+        }
+        if let spaceIdx = text[strIdx...].firstIndex(where: \.isWhitespace) {
+            let nextIdx = text.index(after: spaceIdx)
+            if nextIdx < text.endIndex {
+                return text.utf16.distance(from: text.utf16.startIndex, to: nextIdx.samePosition(in: text.utf16) ?? text.utf16.startIndex)
+            }
+        }
+        return 0
     }
 }

@@ -149,10 +149,16 @@ struct AudioMiniPlayerBar: View {
                         .rotationEffect(.degrees(isQueueExpanded ? 180 : 0))
                 }
                 HStack(spacing: 6) {
-                    Text("Paragraph \(audioReader.currentParagraphIndex + 1) of \(max(1, audioReader.totalParagraphs))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                    if audioReader.isPreparingPlayback {
+                        Text("Preparing voice...")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("Paragraph \(audioReader.currentParagraphIndex + 1) of \(max(1, audioReader.totalParagraphs))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                     if !audioReader.queue.isEmpty {
                         Text("· \(audioReader.queue.count) queued")
                             .font(.caption.weight(.medium))
@@ -210,16 +216,26 @@ struct AudioMiniPlayerBar: View {
             .accessibilityLabel("Previous paragraph")
 
             Button { audioReader.togglePlayPause() } label: {
-                Image(systemName: audioReader.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(.white)
-                    .offset(x: audioReader.isPlaying ? 0 : 1.5)
-                    .frame(width: 46, height: 46)
-                    .background(Color.orange, in: Circle())
-                    .contentShape(Circle())
+                if audioReader.isPreparingPlayback {
+                    AudioPreparingPlayRing()
+                        .frame(width: 46, height: 46)
+                        .contentShape(Circle())
+                } else {
+                    Image(systemName: audioReader.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.white)
+                        .offset(x: audioReader.isPlaying ? 0 : 1.5)
+                        .frame(width: 46, height: 46)
+                        .background(Color.orange, in: Circle())
+                        .contentShape(Circle())
+                }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(audioReader.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(
+                audioReader.isPreparingPlayback
+                    ? "Preparing audio playback, tap to cancel"
+                    : (audioReader.isPlaying ? "Pause" : "Play")
+            )
 
             Button { audioReader.skipForwardParagraph() } label: {
                 Image(systemName: "forward.fill")
@@ -246,6 +262,36 @@ struct AudioMiniPlayerBar: View {
         withAnimation(reduceMotion ? nil : glideAnimation) {
             isQueueExpanded = false
             queueEditMode = .inactive
+        }
+    }
+}
+
+/// Smoothly filling orange progress ring shown in place of the Play button while the neural voice
+/// warms up on the background audio queue (keeps the rest of the app 100% responsive).
+private struct AudioPreparingPlayRing: View {
+    @State private var fillProgress: CGFloat = 0.08
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.orange.opacity(0.14))
+            Circle()
+                .stroke(Color.orange.opacity(0.28), lineWidth: 3)
+                .padding(2)
+            Circle()
+                .trim(from: 0, to: fillProgress)
+                .stroke(Color.orange, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .padding(2)
+            Image(systemName: "waveform")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.orange)
+        }
+        .onAppear {
+            fillProgress = 0.08
+            withAnimation(.easeOut(duration: 3.0)) {
+                fillProgress = 0.92
+            }
         }
     }
 }

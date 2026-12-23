@@ -60,7 +60,7 @@ struct AudioQueueDrawerSection: View {
             Text("Queue is empty")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
-            Text("Use Add to Audio Queue from any article's menu.")
+            Text("Use Listen → Add to Queue on any article.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
@@ -134,7 +134,7 @@ struct VoicePickerSheet: View {
     @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    @State private var voices: [AVSpeechSynthesisVoice] = AudioReaderController.availableVoices()
+    @State private var voices: [AVSpeechSynthesisVoice] = []
 
     private var activeVoiceID: String? {
         audioReader.selectedVoiceIdentifier ?? voices.first?.identifier
@@ -174,10 +174,14 @@ struct VoicePickerSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .onAppear { voices = AudioReaderController.availableVoices() }
+            .task {
+                voices = await AudioReaderController.loadAvailableVoices()
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
-                    voices = AudioReaderController.availableVoices()
+                    Task {
+                        voices = await AudioReaderController.loadAvailableVoices()
+                    }
                 }
             }
         }
