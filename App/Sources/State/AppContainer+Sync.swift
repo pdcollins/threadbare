@@ -1,9 +1,79 @@
 import ArticleArchiver
+import AudioReader
 import Foundation
 import HNCore
 import OfflineStorage
 
 public extension AppContainer {
+    /// Plays an article immediately if cached (or self-text), otherwise opens the audio player
+    /// with a loading ring, downloads & processes the full article, and autoplays once ready.
+    func startListening(to story: Story) {
+        let dir = fileStore.storyDirectoryURL(for: story.id)
+        if let cached = repository.fetchArchiveSync(storyID: story.id) {
+            audioReader.playNow(
+                storyID: story.id,
+                storyTitle: story.title,
+                plainText: cached.plainText,
+                sourceDomain: story.domain,
+                artworkDirectory: dir
+            )
+            return
+        }
+        if let selfText = story.textHTML, !selfText.isEmpty, story.url == nil {
+            audioReader.playNow(
+                storyID: story.id,
+                storyTitle: story.title,
+                plainText: selfText,
+                sourceDomain: story.domain,
+                artworkDirectory: dir
+            )
+            return
+        }
+        let statusText = storySyncStages[story.id] != nil ? "Processing article..." : "Downloading article..."
+        audioReader.prepareAndPlay(
+            storyID: story.id,
+            storyTitle: story.title,
+            sourceDomain: story.domain,
+            artworkDirectory: dir,
+            statusText: statusText
+        ) { [weak self] in
+            guard let self else { return nil }
+            await self.archiveStoryImmediately(story)
+            let fetched = try? await self.repository.fetchArchive(storyID: story.id)
+            return fetched?.plainText ?? story.textHTML ?? story.title
+        }
+    }
+
+    /// Enqueues an article for listening, downloading and processing it first if not yet cached.
+    func enqueueForListening(_ story: Story) {
+        let dir = fileStore.storyDirectoryURL(for: story.id)
+        if let cached = repository.fetchArchiveSync(storyID: story.id) {
+            audioReader.enqueue(
+                storyID: story.id,
+                storyTitle: story.title,
+                plainText: cached.plainText,
+                sourceDomain: story.domain,
+                artworkDirectory: dir
+            )
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            if story.url != nil {
+                await self.archiveStoryImmediately(story)
+            }
+            let fetched = try? await self.repository.fetchArchive(storyID: story.id)
+            let text = fetched?.plainText ?? story.textHTML ?? story.title
+            self.audioReader.enqueue(
+                storyID: story.id,
+                storyTitle: story.title,
+                plainText: text,
+                sourceDomain: story.domain,
+                artworkDirectory: dir
+            )
+        }
+    }
+
     /// Predictively queues the next uncached unread story (e.g. #11 when reading #1 of Top 10)
     /// whenever the user is actively reading and no other downloads are running.
     func schedulePredictivePrefetch(afterReading story: Story) {

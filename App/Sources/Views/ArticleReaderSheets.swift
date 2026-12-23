@@ -136,6 +136,7 @@ struct EmbeddedLinksStripView: View {
 
 struct ArticleEditorialLoadingView: View {
     let story: Story
+    var statusText: String = "Fetching clean article & images..."
 
     var body: some View {
         ScrollView {
@@ -154,7 +155,7 @@ struct ArticleEditorialLoadingView: View {
                 Divider()
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Fetching clean article & images...")
+                    Text(statusText)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }

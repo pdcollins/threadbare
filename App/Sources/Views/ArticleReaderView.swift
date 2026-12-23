@@ -53,6 +53,17 @@ struct ArticleReaderView: View {
         return .systemBackground
     }
 
+    private var loadingStatusText: String {
+        switch container.storySyncStages[story.id] {
+        case .downloadedPendingProcessing, .processing:
+            return "Processing clean article & images..."
+        case .downloading:
+            return "Downloading article & images..."
+        case nil:
+            return "Fetching clean article & images..."
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             if currentStatus == .commentsOnlyPaywalled && story.url != nil && activeArchive == nil {
@@ -72,6 +83,14 @@ struct ArticleReaderView: View {
         .sheet(item: $tappedLinkURL) { linkURL in LinkedArticleReaderSheet(url: linkURL) }
         .fullScreenCover(item: $expandedImage) { imageItem in ImageLightboxView(item: imageItem) }
         .task(id: story.id) { await loadOrDownloadOnTheFly() }
+        .onChange(of: container.libraryRevision) { _, _ in
+            reloadCachedArchiveIfAvailable()
+        }
+        .onChange(of: container.storySyncStages[story.id]) { _, newStage in
+            if newStage == nil {
+                reloadCachedArchiveIfAvailable()
+            }
+        }
     }
 
     @ViewBuilder
@@ -132,8 +151,8 @@ struct ArticleReaderView: View {
                 backgroundColor: themeBackgroundUIColor,
                 onLinkTapped: { tappedLinkURL = $0 }
             )
-        } else if isDownloading {
-            ArticleEditorialLoadingView(story: story)
+        } else if isDownloading || container.storySyncStages[story.id] != nil || (checkedStoryID != story.id && story.url != nil) {
+            ArticleEditorialLoadingView(story: story, statusText: loadingStatusText)
         } else if checkedStoryID == story.id {
             ArticleOfflineFallbackView(
                 story: story,
@@ -180,12 +199,28 @@ private extension ArticleReaderView {
             container.notifyLibraryChanged()
         }
 
+        // Re-check SQLite in case a concurrent background job just finished archiving this story
+        if archive == nil, let freshlyCached = container.repository.fetchArchiveSync(storyID: story.id) {
+            archive = freshlyCached
+            selectDefaultViewMode(for: freshlyCached)
+        }
+
         if archive == nil, story.url != nil {
             await downloadOnDemand()
         } else if !embeddedLinks.isEmpty {
             await prefetchMissingEmbeddedLinks()
         }
         checkedStoryID = story.id
+    }
+
+    func reloadCachedArchiveIfAvailable() {
+        guard archive?.storyID != story.id else { return }
+        if let freshlyCached = container.repository.fetchArchiveSync(storyID: story.id) {
+            archive = freshlyCached
+            storyDirectory = container.fileStore.storyDirectoryURL(for: story.id)
+            selectDefaultViewMode(for: freshlyCached)
+            checkedStoryID = story.id
+        }
     }
 
     func refreshEmbeddedArchives() async {

@@ -201,23 +201,34 @@ internal enum LockScreenArtworkBuilder {
 
     private static func loadArticleHeroImage(from directory: URL?) -> UIImage? {
         guard let directory else { return nil }
-        let mediaDir = directory.appendingPathComponent("media", isDirectory: true)
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: mediaDir,
-            includingPropertiesForKeys: [.fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) else { return nil }
-
         let rasterExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "heic", "heif"]
-        let candidates = files
-            .filter { rasterExtensions.contains($0.pathExtension.lowercased()) }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        let searchDirectories = [
+            directory,
+            directory.appendingPathComponent("media", isDirectory: true)
+        ]
 
-        for fileURL in candidates.prefix(8) {
-            guard let data = try? Data(contentsOf: fileURL),
-                  let image = UIImage(data: data),
-                  image.size.width >= 160, image.size.height >= 120 else { continue }
-            return squareCropped(image, targetDimension: 512)
+        for dir in searchDirectories {
+            guard let files = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.fileSizeKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            let candidates = files
+                .filter { rasterExtensions.contains($0.pathExtension.lowercased()) }
+                .sorted { lhs, rhs in
+                    let leftIsHero = lhs.deletingPathExtension().lastPathComponent.lowercased().hasPrefix("hero")
+                    let rightIsHero = rhs.deletingPathExtension().lastPathComponent.lowercased().hasPrefix("hero")
+                    if leftIsHero != rightIsHero { return leftIsHero }
+                    return lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
+                }
+
+            for fileURL in candidates.prefix(12) {
+                guard let data = try? Data(contentsOf: fileURL),
+                      let image = UIImage(data: data),
+                      image.size.width >= 120, image.size.height >= 100 else { continue }
+                return squareCropped(image, targetDimension: 512)
+            }
         }
         return nil
     }

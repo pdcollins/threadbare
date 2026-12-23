@@ -21,6 +21,7 @@ struct DuoStoryDetailView: View {
     @GestureState private var headerDragOffset: CGFloat = 0
     @State private var comments: [Comment] = []
     @State private var isRefreshingComments = false
+    @State private var commentsRefreshTask: Task<Void, Never>?
     @State private var readerMode: ReaderDisplayMode = .reader
     @State private var hasWebArchive = false
     @State private var archive: ArchivedArticle?
@@ -45,11 +46,7 @@ struct DuoStoryDetailView: View {
     private var portraitSheetBinding: Binding<Bool> {
         Binding(
             get: { isShowingComments && !isLandscapeWide },
-            set: { newValue in
-                if !newValue && !isLandscapeWide {
-                    isShowingComments = false
-                }
-            }
+            set: { if !$0 && !isLandscapeWide { isShowingComments = false } }
         )
     }
 
@@ -92,7 +89,9 @@ struct DuoStoryDetailView: View {
                 canSwapSide: false,
                 commentsSide: commentsSide,
                 isRefreshing: isRefreshingComments,
-                onRefresh: { Task { await refreshCommentsFromNetwork() } },
+                onRefresh: { triggerManualCommentsRefresh() },
+                onListenNow: { listenToCommentsNow() },
+                onAddToQueue: { enqueueCommentsForListening() },
                 onSwapSide: nil,
                 onClose: { isShowingComments = false }
             )
@@ -137,7 +136,15 @@ struct DuoStoryDetailView: View {
             sharePayload = nil
             await loadAndCacheCommentsOfflineFirst()
         }
+        .onChange(of: container.libraryRevision) { _, _ in
+            reloadCachedCommentsIfNewer()
+        }
+        .onChange(of: archive?.storyID) { _, _ in
+            reloadCachedCommentsIfNewer()
+        }
         .onChange(of: story.id) { _, _ in
+            commentsRefreshTask?.cancel()
+            isRefreshingComments = false
             sharePayload = nil
             let cached = container.repository.fetchArchiveSync(storyID: story.id)
             archive = cached
@@ -163,7 +170,9 @@ struct DuoStoryDetailView: View {
             canSwapSide: true,
             commentsSide: commentsSide,
             isRefreshing: isRefreshingComments,
-            onRefresh: { Task { await refreshCommentsFromNetwork() } },
+            onRefresh: { triggerManualCommentsRefresh() },
+            onListenNow: { listenToCommentsNow() },
+            onAddToQueue: { enqueueCommentsForListening() },
             onSwapSide: { swapCommentsSide() },
             onClose: { dismissComments() },
             headerDragGesture: AnyGesture(headerSwipeDismissGesture.map { _ in () })
@@ -229,9 +238,7 @@ private extension DuoStoryDetailView {
 
     var commentsToggleControl: some View {
         Button {
-            performAnimated {
-                isShowingComments.toggle()
-            }
+            performAnimated { isShowingComments.toggle() }
         } label: {
             Label(
                 isShowingComments ? "Hide Comments" : "Comments (\(displayedCommentCount))",
@@ -240,12 +247,8 @@ private extension DuoStoryDetailView {
         }
         .contextMenu {
             if isLandscapeWide {
-                Button { openComments(on: .leading) } label: {
-                    Label("Open Comments on Left", systemImage: "sidebar.left")
-                }
-                Button { openComments(on: .trailing) } label: {
-                    Label("Open Comments on Right", systemImage: "sidebar.right")
-                }
+                Button { openComments(on: .leading) } label: { Label("Open Comments on Left", systemImage: "sidebar.left") }
+                Button { openComments(on: .trailing) } label: { Label("Open Comments on Right", systemImage: "sidebar.right") }
             }
         }
     }
@@ -256,19 +259,9 @@ private extension DuoStoryDetailView {
     }
 
     var listenToolbarButton: some View {
-        let text = resolvedArchive?.plainText ?? story.textHTML ?? story.title
-        let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
-        return Menu {
-            Button {
-                audioReader.open(storyID: story.id, storyTitle: story.title, plainText: text, sourceDomain: story.domain, artworkDirectory: dir)
-            } label: {
-                Label("Listen Now", systemImage: "play.circle")
-            }
-            Button {
-                audioReader.enqueue(storyID: story.id, storyTitle: story.title, plainText: text, sourceDomain: story.domain, artworkDirectory: dir)
-            } label: {
-                Label("Add to Queue", systemImage: "text.badge.plus")
-            }
+        Menu {
+            Button { container.startListening(to: story) } label: { Label("Listen Now", systemImage: "play.circle") }
+            Button { container.enqueueForListening(story) } label: { Label("Add to Queue", systemImage: "text.badge.plus") }
         } label: {
             Label("Listen", systemImage: "headphones")
         }
@@ -306,19 +299,12 @@ private extension DuoStoryDetailView {
             sharePayload = ShareSheetPayload(items: [dir.appendingPathComponent(pdfPath)])
             return
         }
-        let html: String
-        if let activeArch, let path = activeArch.readerHTMLPath,
-           let cached = try? String(contentsOf: dir.appendingPathComponent(path), encoding: .utf8) {
-            html = cached
-        } else {
-            html = story.textHTML ?? "<p>Offline article</p>"
-        }
+        let html = activeArch?.readerHTMLPath.flatMap { try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) }
+            ?? story.textHTML
+            ?? "<p>Offline article</p>"
         if let epubURL = try? EPUBBuilder().buildEPUB(
-            story: story,
-            articleHTML: html,
-            comments: comments,
-            mediaDirectory: dir,
-            outputDirectory: FileManager.default.temporaryDirectory
+            story: story, articleHTML: html, comments: comments,
+            mediaDirectory: dir, outputDirectory: FileManager.default.temporaryDirectory
         ) {
             sharePayload = ShareSheetPayload(items: [epubURL])
         }
@@ -361,27 +347,46 @@ private extension DuoStoryDetailView {
         if reduceMotion { updates() } else { withAnimation(drawerSpring, updates) }
     }
 
+    func listenToCommentsNow() {
+        let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
+        audioReader.playCommentsNow(storyID: story.id, storyTitle: story.title, storyAuthor: story.author, comments: comments, sourceDomain: story.domain, artworkDirectory: dir)
+    }
+
+    func enqueueCommentsForListening() {
+        let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
+        audioReader.enqueueComments(storyID: story.id, storyTitle: story.title, storyAuthor: story.author, comments: comments, sourceDomain: story.domain, artworkDirectory: dir)
+    }
+
     func loadAndCacheCommentsOfflineFirst() async {
+        comments = container.repository.fetchCommentsSync(for: story.id)
+        if container.isOnline { triggerManualCommentsRefresh() }
+    }
+
+    func reloadCachedCommentsIfNewer() {
         let cached = container.repository.fetchCommentsSync(for: story.id)
-        comments = cached
-        if container.isOnline {
-            await refreshCommentsFromNetwork()
+        if !cached.isEmpty && (comments.isEmpty || cached.count != comments.count) {
+            comments = cached
         }
     }
 
-    func refreshCommentsFromNetwork() async {
-        guard container.isOnline, !isRefreshingComments else { return }
-        isRefreshingComments = true
-        defer { isRefreshingComments = false }
+    func triggerManualCommentsRefresh() {
+        guard container.isOnline else { return }
+        commentsRefreshTask?.cancel()
         let targetStoryID = story.id
-        if let fresh = try? await container.algolia.fetchCommentTree(
-            storyID: targetStoryID,
-            maxComments: container.downloadSettings.maxCommentsPerStory
-        ), !fresh.isEmpty {
-            if story.id == targetStoryID {
-                comments = fresh
+        isRefreshingComments = true
+        commentsRefreshTask = Task {
+            defer { if story.id == targetStoryID { isRefreshingComments = false } }
+            if let fresh = try? await container.algolia.fetchCommentTree(
+                storyID: targetStoryID,
+                maxComments: container.downloadSettings.maxCommentsPerStory
+            ), !fresh.isEmpty {
+                guard !Task.isCancelled else { return }
+                if story.id == targetStoryID { comments = fresh }
+                try? await container.repository.saveComments(fresh, for: targetStoryID)
+            } else {
+                let cached = container.repository.fetchCommentsSync(for: targetStoryID)
+                if story.id == targetStoryID && !cached.isEmpty { comments = cached }
             }
-            try? await container.repository.saveComments(fresh, for: targetStoryID)
         }
     }
 }

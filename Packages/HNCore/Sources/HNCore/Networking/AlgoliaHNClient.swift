@@ -31,7 +31,12 @@ public actor AlgoliaHNClient {
             allowsConstrained: allowsConstrainedNetworkAccess
         )
 
-        var root = try await algoliaRoot
+        var root: AlgoliaItemDTO
+        if let algoliaFetched = try? await algoliaRoot {
+            root = algoliaFetched
+        } else {
+            root = AlgoliaItemDTO(id: storyID, parentID: nil, author: nil, text: nil, createdAtEpoch: nil, children: [])
+        }
         var kidsByParentID: [Int: [Int]] = [:]
         if let rootKids = await rootKidsOrder, !rootKids.isEmpty {
             kidsByParentID[storyID] = rootKids
@@ -46,7 +51,7 @@ public actor AlgoliaHNClient {
         let branchParentIDs = Self.collectRankedBranchParentIDs(
             root: root,
             rootKidsOrder: kidsByParentID[storyID],
-            limit: 150
+            limit: 40
         )
         if !branchParentIDs.isEmpty {
             let branchOrders = await fetchFirebaseKidsOrdersBatch(
@@ -240,7 +245,7 @@ private extension AlgoliaHNClient {
         allowsConstrained: Bool
     ) async -> [Int]? {
         let url = firebaseBaseURL.appendingPathComponent("item/\(itemID).json")
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.allowsExpensiveNetworkAccess = allowsExpensive
         request.allowsConstrainedNetworkAccess = allowsConstrained
         guard let (data, _) = try? await session.data(for: request),

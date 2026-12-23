@@ -120,7 +120,7 @@ struct StoryFeedView: View {
                 Task { await toggleBookmark(story) }
             }
             .accessibilityAction(named: "Listen") {
-                Task { await listenToStory(story) }
+                container.startListening(to: story)
             }
     }
 
@@ -155,7 +155,10 @@ struct StoryFeedView: View {
         Button { Task { await toggleBookmark(story) } } label: {
             Label(story.isBookmarked ? "Remove Bookmark" : "Bookmark", systemImage: story.isBookmarked ? "bookmark.slash" : "bookmark")
         }
-        Button { Task { await listenToStory(story) } } label: {
+        Menu {
+            Button { container.startListening(to: story) } label: { Label("Listen Now", systemImage: "play.circle") }
+            Button { container.enqueueForListening(story) } label: { Label("Add to Queue", systemImage: "text.badge.plus") }
+        } label: {
             Label("Listen", systemImage: "headphones")
         }
         Divider()
@@ -209,19 +212,6 @@ struct StoryFeedView: View {
     private func toggleBookmark(_ story: Story) async {
         _ = try? await container.repository.toggleBookmark(storyID: story.id)
         await reloadLocal()
-    }
-
-    private func listenToStory(_ story: Story) async {
-        let archive = try? await container.repository.fetchArchive(storyID: story.id)
-        let text = archive?.plainText ?? story.textHTML ?? story.title
-        let dir = container.fileStore.storyDirectoryURL(for: story.id)
-        audioReader.open(
-            storyID: story.id,
-            storyTitle: story.title,
-            plainText: text,
-            sourceDomain: story.domain,
-            artworkDirectory: dir
-        )
     }
 
     private func reloadLocal() async {

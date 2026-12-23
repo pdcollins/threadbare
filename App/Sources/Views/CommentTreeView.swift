@@ -2,21 +2,10 @@ import HNCore
 import SwiftUI
 
 enum CommentsPaneSide: String, CaseIterable, Identifiable {
-    case leading
-    case trailing
-
+    case leading, trailing
     var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .leading: "Left Side"
-        case .trailing: "Right Side"
-        }
-    }
-
-    var toggled: CommentsPaneSide {
-        self == .leading ? .trailing : .leading
-    }
+    var label: String { self == .leading ? "Left Side" : "Right Side" }
+    var toggled: CommentsPaneSide { self == .leading ? .trailing : .leading }
 }
 
 /// Collapsible Hacker News discussion view with:
@@ -32,6 +21,8 @@ struct CommentTreeView: View {
     var commentsSide: CommentsPaneSide = .trailing
     var isRefreshing: Bool = false
     var onRefresh: (() -> Void)?
+    var onListenNow: (() -> Void)?
+    var onAddToQueue: (() -> Void)?
     var onSwapSide: (() -> Void)?
     var onClose: (() -> Void)?
     var headerDragGesture: AnyGesture<Void>?
@@ -80,11 +71,21 @@ struct CommentTreeView: View {
             .contentMargins(.bottom, 24, for: .scrollContent)
             .overlay {
                 if comments.isEmpty {
-                    ContentUnavailableView(
-                        "No Comments Yet",
-                        systemImage: "bubble.left.and.bubble.right",
-                        description: Text("Comments will appear here once loaded or archived offline.")
-                    )
+                    if isRefreshing {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                                .controlSize(.regular)
+                            Text("Loading comments...")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        ContentUnavailableView(
+                            "No Comments Yet",
+                            systemImage: "bubble.left.and.bubble.right",
+                            description: Text("Comments will appear here once loaded or archived offline.")
+                        )
+                    }
                 }
             }
             .accessibilityRotor("Top-Level Comments") {
@@ -114,6 +115,25 @@ struct CommentTreeView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+            }
+            if let onListenNow, let onAddToQueue {
+                Menu {
+                    Button(action: onListenNow) {
+                        Label("Listen Now", systemImage: "play.circle")
+                    }
+                    Button(action: onAddToQueue) {
+                        Label("Add to Queue", systemImage: "text.badge.plus")
+                    }
+                } label: {
+                    Image(systemName: "headphones")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(comments.isEmpty ? .tertiary : .primary)
+                        .frame(width: 40, height: 40)
+                        .background(Color(.tertiarySystemFill), in: Circle())
+                        .contentShape(Circle())
+                }
+                .disabled(comments.isEmpty)
+                .accessibilityLabel("Listen to comments")
             }
             if let onRefresh {
                 Button(action: onRefresh) {
@@ -242,7 +262,7 @@ private struct OptionalGestureModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if let gesture {
-            content.gesture(gesture)
+            content.simultaneousGesture(gesture)
         } else {
             content
         }

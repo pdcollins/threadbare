@@ -17,8 +17,8 @@ struct AudioMiniPlayerBar: View {
     }
 
     private var progressFraction: Double {
-        let total = max(1, audioReader.totalParagraphs)
-        return min(1, max(0, Double(audioReader.currentParagraphIndex + 1) / Double(total)))
+        guard audioReader.totalParagraphs > 0 else { return 0 }
+        return min(1, max(0, Double(audioReader.currentParagraphIndex + 1) / Double(audioReader.totalParagraphs)))
     }
 
     private var glideAnimation: Animation {
@@ -150,11 +150,11 @@ struct AudioMiniPlayerBar: View {
                 }
                 HStack(spacing: 6) {
                     if audioReader.isPreparingPlayback {
-                        Text("Preparing voice...")
+                        Text(audioReader.preparingStatusText)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.orange)
                     } else {
-                        Text("Paragraph \(audioReader.currentParagraphIndex + 1) of \(max(1, audioReader.totalParagraphs))")
+                        Text("\(audioReader.currentUnitLabel) \(audioReader.currentUnitNumber) of \(max(1, audioReader.totalUnits))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()

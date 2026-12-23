@@ -1,5 +1,6 @@
 @testable import AudioReader
 import AVFAudio
+import HNCore
 import Testing
 
 @Test func skipsCodeLinesAndCleansURLs() {
@@ -38,6 +39,40 @@ import Testing
     let chunks = ArticleTextPreprocessor.paragraphsForSpeech(from: longLine)
     #expect(chunks.count >= 3)
     #expect(chunks.allSatisfy { !$0.isEmpty })
+}
+
+@Test func formatsCommentChainsAndSkipsByTopLevelThread() async {
+    let comments = [
+        Comment(id: 1, storyID: 50, parentID: 50, author: "alice", textHTML: "<p>Root one.</p>", createdAt: .now, depth: 0, sortOrder: 0),
+        Comment(id: 2, storyID: 50, parentID: 1, author: "bob", textHTML: "<p>Reply to Alice.</p>", createdAt: .now, depth: 1, sortOrder: 1),
+        Comment(id: 3, storyID: 50, parentID: 2, author: "carol", textHTML: "<p>Nested reply.</p>", createdAt: .now, depth: 2, sortOrder: 2),
+        Comment(id: 4, storyID: 50, parentID: 1, author: "dave", textHTML: "<p>Also replying to root.</p>", createdAt: .now, depth: 1, sortOrder: 3),
+        Comment(id: 5, storyID: 50, parentID: 50, author: "eve", textHTML: "<p>Second thread.</p>", createdAt: .now, depth: 0, sortOrder: 4)
+    ]
+
+    let segments = CommentSpeechFormatter.segments(from: comments, storyAuthor: "op")
+    #expect(segments.count == 5)
+    #expect(segments[0].text.hasPrefix("alice commented:"))
+    #expect(segments[1].text.hasPrefix("bob replied:"))
+    #expect(segments[3].text.hasPrefix("Replying to alice, dave wrote:"))
+    #expect(segments[0].chainIndex == 0)
+    #expect(segments[3].chainIndex == 0)
+    #expect(segments[4].chainIndex == 1)
+
+    await MainActor.run {
+        let controller = AudioReaderController()
+        let storyID = Int.random(in: 100_000_000...900_000_000)
+        controller.playCommentsNow(storyID: storyID, storyTitle: "Demo", storyAuthor: "op", comments: comments)
+        controller.pause()
+        #expect(controller.currentUnitLabel == "Thread")
+        #expect(controller.totalUnits == 2)
+        #expect(controller.currentUnitNumber == 1)
+        controller.skipForwardParagraph()
+        #expect(controller.currentUnitNumber == 2)
+        controller.skipBackwardParagraph()
+        #expect(controller.currentUnitNumber == 1)
+        controller.stop()
+    }
 }
 
 @Test func estimatesPositiveDurationsAndQueueReordering() async {
