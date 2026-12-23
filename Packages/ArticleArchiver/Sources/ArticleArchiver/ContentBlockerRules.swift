@@ -28,7 +28,7 @@ public enum ContentBlockerRules {
     @MainActor
     public static func compileRuleList() async -> WKContentRuleList? {
         try? await WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "OfflineHN.TrackerBlocker.v1",
+            forIdentifier: "Threadbare.TrackerBlocker.v1",
             encodedContentRuleList: rulesJSON
         )
     }

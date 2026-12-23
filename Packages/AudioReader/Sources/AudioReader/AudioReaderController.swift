@@ -221,7 +221,7 @@ public final class AudioReaderController: NSObject, AVSpeechSynthesizerDelegate 
     private func updateNowPlayingInfo() {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: currentStoryTitle ?? "Hacker News Article",
-            MPMediaItemPropertyArtist: "OfflineHN Audio Reader",
+            MPMediaItemPropertyArtist: "Threadbare Reader",
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackSpeedMultiplier) : 0.0
         ]
     }

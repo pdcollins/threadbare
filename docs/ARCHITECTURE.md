@@ -1,4 +1,4 @@
-# OfflineHN Architecture Overview
+# Threadbare Architecture Overview
 
 ## Module Graph
 - **`HNCore`**: Pure Swift `Sendable` models, `FirebaseHNClient`, `AlgoliaHNClient`, and `URLSanitizer`. Zero UI or storage dependencies.

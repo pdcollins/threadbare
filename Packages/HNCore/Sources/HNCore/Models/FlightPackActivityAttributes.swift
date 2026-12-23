@@ -2,7 +2,7 @@
 import ActivityKit
 import Foundation
 
-/// Single shared ActivityAttributes definition used by both OfflineHN and OfflineHNWidgetExtension
+/// Single shared ActivityAttributes definition used by both Threadbare and ThreadbareWidgetExtension
 /// so ActivityKit resolves an identical module-qualified type across processes.
 public struct FlightPackActivityAttributes: ActivityAttributes {
     public struct ContentState: Codable, Hashable, Sendable {

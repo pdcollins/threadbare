@@ -60,7 +60,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Offline Background Downloads")
                 } footer: {
-                    Text("iOS schedules background downloads opportunistically based on battery, thermal state, and usage. For exact times (e.g. 7:00 AM daily), attach the OfflineHN Shortcut in the Apple Shortcuts app.")
+                    Text("iOS schedules background downloads opportunistically based on battery, thermal state, and usage. For exact times (e.g. 7:00 AM daily), attach the Threadbare Reader Shortcut in the Apple Shortcuts app.")
                 }
 
                 Section("Feeds to Prefetch") {
@@ -188,7 +188,7 @@ struct SettingsView: View {
                 isPresented: $showExporter,
                 document: backupDocument,
                 contentType: .json,
-                defaultFilename: "OfflineHN-Backup.json"
+                defaultFilename: "Threadbare-Backup.json"
             ) { _ in }
             .fileImporter(
                 isPresented: $showImporter,

@@ -7,13 +7,13 @@ import OfflineStorage
 import SwiftUI
 
 @main
-struct OfflineHNApp: App {
+struct ThreadbareApp: App {
     @State private var container = AppContainer()
     @State private var selectedStory: Story?
     @Environment(\.scenePhase) private var scenePhase
 
     private var handoffActivityType: String {
-        "\(Bundle.main.bundleIdentifier ?? "com.example.offlinehn").viewStory"
+        "\(Bundle.main.bundleIdentifier ?? "com.example.threadbare").viewStory"
     }
 
     var body: some Scene {
@@ -44,8 +44,8 @@ struct OfflineHNApp: App {
                     }
                 }
                 .onOpenURL { url in
-                    // Deep links from Home/Lock Screen Widgets: offlinehn://story/<id>
-                    if url.scheme == "offlinehn", url.host == "story",
+                    // Deep links from Home/Lock Screen Widgets: threadbare://story/<id>
+                    if url.scheme == "threadbare", url.host == "story",
                        let storyID = Int(url.lastPathComponent) {
                         openStory(id: storyID)
                     }

@@ -29,7 +29,7 @@ struct DuoStoryDetailView: View {
         }
         .navigationTitle(story.domain ?? "Hacker News")
         .navigationBarTitleDisplayMode(.inline)
-        .userActivity("\(Bundle.main.bundleIdentifier ?? "com.example.offlinehn").viewStory") { activity in
+        .userActivity("\(Bundle.main.bundleIdentifier ?? "com.example.threadbare").viewStory") { activity in
             activity.title = story.title
             activity.webpageURL = story.url ?? story.hackerNewsWebURL
             activity.userInfo = ["storyID": story.id]

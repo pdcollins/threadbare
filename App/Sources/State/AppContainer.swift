@@ -41,7 +41,7 @@ public final class AppContainer {
     private var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
 
     public init() {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.example.offlinehn"
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.example.threadbare"
         let appGroupID = "group.\(bundleID)"
         let preferredDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -89,11 +89,12 @@ public final class AppContainer {
     }
 
     private static func openStorage(preferredDirectory: URL) -> (DatabaseManager, ArchiveFileStore) {
-        let fallbackDir = FileManager.default.temporaryDirectory.appendingPathComponent("OfflineHN", isDirectory: true)
+        let fallbackDir = FileManager.default.temporaryDirectory.appendingPathComponent("Threadbare", isDirectory: true)
         for directory in [preferredDirectory, fallbackDir] {
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let dbURL = directory.appendingPathComponent("offlinehn.sqlite")
+                let dbURL = directory.appendingPathComponent("threadbare.sqlite")
+                migrateLegacyDatabaseIfNeeded(in: directory, destination: dbURL)
                 let database = try DatabaseManager(databaseURL: dbURL)
                 let fileStore = try ArchiveFileStore(baseDirectory: directory)
                 return (database, fileStore)
@@ -101,7 +102,21 @@ public final class AppContainer {
                 continue
             }
         }
-        fatalError("Unable to initialize OfflineHN SQLite storage in Application Support or temporary directory.")
+        fatalError("Unable to initialize Threadbare SQLite storage in Application Support or temporary directory.")
+    }
+
+    private static func migrateLegacyDatabaseIfNeeded(in directory: URL, destination: URL) {
+        let fileManager = FileManager.default
+        let legacyDB = directory.appendingPathComponent("offlinehn.sqlite")
+        guard !fileManager.fileExists(atPath: destination.path),
+              fileManager.fileExists(atPath: legacyDB.path) else { return }
+        for suffix in ["", "-wal", "-shm"] {
+            let source = directory.appendingPathComponent("offlinehn.sqlite\(suffix)")
+            let target = directory.appendingPathComponent("threadbare.sqlite\(suffix)")
+            if fileManager.fileExists(atPath: source.path) {
+                try? fileManager.moveItem(at: source, to: target)
+            }
+        }
     }
 
     public func notifyLibraryChanged() {

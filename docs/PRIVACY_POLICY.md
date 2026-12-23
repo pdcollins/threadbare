@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**OfflineHN** is designed from the ground up with zero tracking, zero ads, and zero data collection.
+**Threadbare Reader** is designed from the ground up with zero tracking, zero ads, and zero data collection.
 
 - **No Analytics or Telemetry:** We do not embed any analytics, advertising, or third-party crash-reporting SDKs.
 - **No Developer Backend:** The app connects directly from your device to the public Hacker News Firebase API (`hacker-news.firebaseio.com`), the Algolia HN Search API (`hn.algolia.com`), and the external article URLs you choose to view or archive offline.

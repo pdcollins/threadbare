@@ -1,4 +1,4 @@
-# OfflineHN (Working Title) — Privacy-First Offline Hacker News Reader for iOS & iPhone Duo
+# Threadbare Reader — Privacy-First Offline Hacker News Reader for iOS & iPhone Duo
 
 A native **Swift 6.4 / SwiftUI** Hacker News reader built for offline reading on flights, subways, and low-connectivity commutes—with zero tracking, zero ads, no login required, and first-class **iPhone Duo** support.
 
@@ -23,7 +23,7 @@ A native **Swift 6.4 / SwiftUI** Hacker News reader built for offline reading on
 5. Generate the Xcode project and open it:
    ```bash
    xcodegen generate
-   open OfflineHN.xcodeproj
+   open Threadbare.xcodeproj
    ```
 6. Push this pre-initialized Git repository to GitHub when ready:
    ```bash

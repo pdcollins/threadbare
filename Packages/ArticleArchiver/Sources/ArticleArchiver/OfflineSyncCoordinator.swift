@@ -145,7 +145,7 @@ public actor OfflineSyncCoordinator {
     private func currentNetworkSnapshot() async -> NetworkSnapshot {
         await withCheckedContinuation { continuation in
             let monitor = NWPathMonitor()
-            let queue = DispatchQueue(label: "OfflineHN.NetworkPreflight")
+            let queue = DispatchQueue(label: "Threadbare.NetworkPreflight")
             final class ResumeGate: @unchecked Sendable {
                 private let lock = NSLock()
                 private var didResume = false

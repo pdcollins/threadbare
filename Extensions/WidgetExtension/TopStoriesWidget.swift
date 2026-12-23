@@ -8,7 +8,7 @@ struct WidgetStoryItem: Identifiable, Sendable {
     let title: String
 
     var deepLinkURL: URL {
-        URL(string: "offlinehn://story/\(id)")!
+        URL(string: "threadbare://story/\(id)")!
     }
 }
 
@@ -32,9 +32,9 @@ struct TopStoriesProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<TopStoriesEntry>) -> Void) {
         Task {
             var items: [WidgetStoryItem] = []
-            let mainBundleID = Bundle.main.bundleIdentifier?.replacingOccurrences(of: ".WidgetExtension", with: "") ?? "com.example.offlinehn"
+            let mainBundleID = Bundle.main.bundleIdentifier?.replacingOccurrences(of: ".WidgetExtension", with: "") ?? "com.example.threadbare"
             if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.\(mainBundleID)"),
-               let database = try? DatabaseManager(databaseURL: groupURL.appendingPathComponent("offlinehn.sqlite")) {
+               let database = try? DatabaseManager(databaseURL: groupURL.appendingPathComponent("threadbare.sqlite")) {
                 let repo = StoryRepository(database: database)
                 let stories = (try? await repo.fetchStories(feed: .top, onlyOfflineReady: true, limit: 5)) ?? []
                 items = stories.map { WidgetStoryItem(id: $0.id, title: $0.title) }
@@ -42,7 +42,7 @@ struct TopStoriesProvider: TimelineProvider {
             let entry = TopStoriesEntry(
                 date: .now,
                 items: items.isEmpty
-                    ? [WidgetStoryItem(id: 0, title: "Open OfflineHN to download top stories")]
+                    ? [WidgetStoryItem(id: 0, title: "Open Threadbare Reader to download top stories")]
                     : items
             )
             let nextUpdate = Calendar.current.date(byAdding: .hour, value: 1, to: .now) ?? .now
@@ -56,7 +56,7 @@ struct TopStoriesWidgetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Offline HN", systemImage: "newspaper.fill")
+            Label("Threadbare", systemImage: "newspaper.fill")
                 .font(.caption.bold())
                 .foregroundStyle(.orange)
             ForEach(entry.items.prefix(3)) { item in
@@ -85,14 +85,14 @@ struct TopStoriesWidget: Widget {
         StaticConfiguration(kind: "TopStoriesWidget", provider: TopStoriesProvider()) { entry in
             TopStoriesWidgetView(entry: entry)
         }
-        .configurationDisplayName("Offline HN Top Stories")
+        .configurationDisplayName("Threadbare Top Stories")
         .description("Glance at your cached offline Hacker News headlines.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
     }
 }
 
 @main
-struct OfflineHNWidgets: WidgetBundle {
+struct ThreadbareWidgets: WidgetBundle {
     var body: some Widget {
         TopStoriesWidget()
         FlightPackLiveActivityWidget()

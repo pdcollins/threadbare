@@ -14,12 +14,12 @@ struct PrefetchTopStoriesIntent: AppIntent {
     var count: Int
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.example.offlinehn"
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.example.threadbare"
         let appGroupID = "group.\(bundleID)"
         let baseDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 
-        let database = try DatabaseManager(databaseURL: baseDir.appendingPathComponent("offlinehn.sqlite"))
+        let database = try DatabaseManager(databaseURL: baseDir.appendingPathComponent("threadbare.sqlite"))
         let fileStore = try ArchiveFileStore(baseDirectory: baseDir)
         let repo = StoryRepository(database: database)
         let coordinator = OfflineSyncCoordinator(
@@ -48,7 +48,7 @@ struct PrefetchTopStoriesIntent: AppIntent {
     }
 }
 
-struct OfflineHNShortcuts: AppShortcutsProvider {
+struct ThreadbareShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: PrefetchTopStoriesIntent(),

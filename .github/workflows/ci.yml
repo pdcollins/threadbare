@@ -22,8 +22,8 @@ jobs:
       - name: Build App & Extensions (iOS Simulator)
         run: |
           xcodebuild build \
-            -project OfflineHN.xcodeproj \
-            -scheme OfflineHN \
+            -project Threadbare.xcodeproj \
+            -scheme Threadbare \
             -destination 'platform=iOS Simulator,name=iPhone Duo' \
             CODE_SIGNING_ALLOWED=NO
       - name: Run Swift Package Unit Tests

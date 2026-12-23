@@ -1,4 +1,4 @@
-name: OfflineHN
+name: Threadbare
 options:
   bundleIdPrefix: com.example
   deploymentTarget:
@@ -35,7 +35,7 @@ packages:
     from: 0.9.19
 
 targets:
-  OfflineHN:
+  Threadbare:
     type: application
     platform: iOS
     sources:
@@ -68,9 +68,9 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleURLSchemes:
-              - offlinehn
+              - threadbare
     entitlements:
-      path: App/Resources/OfflineHN.entitlements
+      path: App/Resources/Threadbare.entitlements
       properties:
         com.apple.security.application-groups:
           - $(APP_GROUP_IDENTIFIER)
@@ -84,10 +84,10 @@ targets:
       - package: ArticleArchiver
       - package: ExportKit
       - package: AudioReader
-      - target: OfflineHNShareExtension
-      - target: OfflineHNWidgetExtension
+      - target: ThreadbareShareExtension
+      - target: ThreadbareWidgetExtension
 
-  OfflineHNShareExtension:
+  ThreadbareShareExtension:
     type: app-extension
     platform: iOS
     sources:
@@ -116,7 +116,7 @@ targets:
       - package: HNCore
       - package: OfflineStorage
 
-  OfflineHNWidgetExtension:
+  ThreadbareWidgetExtension:
     type: app-extension
     platform: iOS
     sources:
