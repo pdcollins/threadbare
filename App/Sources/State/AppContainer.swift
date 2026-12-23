@@ -51,6 +51,7 @@ public final class AppContainer {
 
     public var activeSyncProgress: SyncProgress?
     public let stageAnimator = StoryStageAnimator()
+    public var intelligenceAvailability: IntelligenceAvailability = .unsupportedOS
     public var activeFeed: FeedType = .top
     public var isOnline: Bool = true
     public var cachedFeedStories: [FeedType: [Story]] = [:]
@@ -58,10 +59,11 @@ public final class AppContainer {
     public var pendingNavigationTarget: StoryNavigationTarget?
     public var lastCloudSyncDate: Date?
     public var libraryRevision: Int = 0
-    private var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
-    private var lastActivityKey: String = ""
-    private var activeFlightPackTask: Task<Void, Never>?
-    private var libraryNotifyDebounceTask: Task<Void, Never>?
+    var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
+    var lastActivityKey: String = ""
+    var activeFlightPackTask: Task<Void, Never>?
+    var libraryNotifyDebounceTask: Task<Void, Never>?
+    var settingsPersistDebounceTask: Task<Void, Never>?
     var predictivePrefetchTask: Task<Void, Never>?
     private let pathMonitor = NWPathMonitor()
 
@@ -107,6 +109,12 @@ public final class AppContainer {
     }
 
     private func warmUpBackgroundAssets() {
+        Task.detached(priority: .utility) { [weak self] in
+            let availability = ArticleIntelligenceCleaner.availability
+            await MainActor.run {
+                self?.intelligenceAvailability = availability
+            }
+        }
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(1.2))
             // Pre-warm haptic engine so the first context menu long-press never stalls XPC / audio.
@@ -163,7 +171,7 @@ public final class AppContainer {
     }
 
     public var processingSymbolName: String {
-        let useAI = downloadSettings.enableOnDeviceIntelligenceCleaning && ArticleIntelligenceCleaner.availability.isAvailable
+        let useAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
         return useAI ? "sparkles" : "doc.plaintext"
     }
 
@@ -187,10 +195,32 @@ public final class AppContainer {
         pendingNavigationTarget = StoryNavigationTarget(storyID: storyID, openComments: openComments)
     }
 
-    /// Immediately starts downloading, sanitizing, and processing Top N stories while the app is open
+    private func persistDownloadSettings() {
+        let snapshot = downloadSettings
+        let bgSync = backgroundSync
+        settingsPersistDebounceTask?.cancel()
+        settingsPersistDebounceTask = Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            if let data = try? JSONEncoder().encode(snapshot) {
+                UserDefaults.standard.set(data, forKey: "downloadSettings")
+            }
+            bgSync.scheduleBackgroundTasks(settings: snapshot)
+        }
+    }
+
+    private func persistTypography() {
+        if let data = try? JSONEncoder().encode(typography) {
+            UserDefaults.standard.set(data, forKey: "readerTypography")
+        }
+    }
+}
+
+public extension AppContainer {
+    /// Immediately starts downloading, sanitizing, and processing stories while the app is open
     /// (works on cellular regardless of background Wi-Fi Only preference).
-    public func triggerFlightPackDownload(count: Int? = nil) {
-        guard activeSyncProgress == nil && stageAnimator.bulkStage == nil else { return }
+    func triggerFlightPackDownload(count: Int? = nil) {
+        guard activeSyncProgress == nil && !stageAnimator.isBulkCheckingOrBusy else { return }
         predictivePrefetchTask?.cancel()
         predictivePrefetchTask = nil
         let targetCount = count ?? downloadSettings.storiesPerSync
@@ -198,16 +228,16 @@ public final class AppContainer {
             phase: .downloading,
             completed: 0,
             total: targetCount,
-            currentTitle: "Fetching top \(targetCount) stories..."
+            currentTitle: "Checking articles..."
         )
-        stageAnimator.reportStage(.downloading(progress: 0.12), for: StoryStageAnimator.bulkTrackID)
+        stageAnimator.beginBulkChecking()
 
         activeFlightPackTask = Task.detached(priority: .utility) { [weak self] in
             await self?.runFlightPackDownload(interactive: true, storyCountOverride: targetCount, onSystemProgress: nil)
         }
     }
 
-    public func cancelFlightPackDownload() {
+    func cancelFlightPackDownload() {
         activeFlightPackTask?.cancel()
         activeFlightPackTask = nil
         activeSyncProgress = nil
@@ -221,8 +251,8 @@ public final class AppContainer {
     }
 
     /// Immediately downloads, extracts, sanitizes, and processes a single story + comments + companion links.
-    /// Does not re-download already-cached stories unless `force` is true (e.g. explicit context menu action).
-    public func archiveStoryImmediately(_ story: Story, force: Bool = false) async {
+    /// Does not re-download already-saved stories unless `force` is true (e.g. explicit context menu action).
+    func archiveStoryImmediately(_ story: Story, force: Bool = false) async {
         if !force && story.offlineStatus.isAvailableOffline { return }
         guard stageAnimator.currentStage(for: story.id) == nil else { return }
         stageAnimator.reportStage(.downloading(progress: 0.20), for: story.id)
@@ -242,7 +272,7 @@ public final class AppContainer {
         }
     }
 
-    public func runFlightPackDownload(
+    func runFlightPackDownload(
         interactive: Bool = false,
         storyCountOverride: Int? = nil,
         onSystemProgress: (@Sendable (SyncProgress) -> Void)?
@@ -258,139 +288,38 @@ public final class AppContainer {
             effectiveSettings.respectLowPowerMode = false
         }
 
-        let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && ArticleIntelligenceCleaner.availability.isAvailable
-        startFlightPackActivity(totalStories: effectiveSettings.storiesPerSync, usesAI: usesAI)
+        let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
+        var didDownloadAny = false
 
         let syncedCount = (try? await syncCoordinator.syncTopStories(settings: effectiveSettings) { progress in
             onSystemProgress?(progress)
+            if progress.phase != .complete && progress.total > 0 {
+                await MainActor.run {
+                    didDownloadAny = true
+                    if self.activeFlightPackActivity == nil {
+                        self.startFlightPackActivity(totalStories: progress.total, usesAI: usesAI)
+                    }
+                }
+            }
             await MainActor.run { self.applySyncProgress(progress) }
-            await self.updateFlightPackActivity(progress: progress)
+            if await MainActor.run(body: { self.activeFlightPackActivity != nil }) {
+                await self.updateFlightPackActivity(progress: progress)
+            }
         }) ?? 0
 
         try? await repository.resetStaleDownloadingStatuses()
-        await finishFlightPackActivity(syncedCount: syncedCount, usesAI: usesAI)
+        if activeFlightPackActivity != nil {
+            await finishFlightPackActivity(syncedCount: syncedCount, usesAI: usesAI)
+        }
         activeFlightPackTask = nil
         activeSyncProgress = nil
-        for storyID in stageAnimator.activeStoryIDs {
-            stageAnimator.reportCompleted(for: storyID)
+        if didDownloadAny {
+            for storyID in stageAnimator.activeStoryIDs {
+                stageAnimator.reportCompleted(for: storyID)
+            }
+        } else if interactive {
+            stageAnimator.finishBulkAlreadyUpToDate()
         }
         notifyLibraryChanged()
-    }
-
-    private func persistDownloadSettings() {
-        if let data = try? JSONEncoder().encode(downloadSettings) {
-            UserDefaults.standard.set(data, forKey: "downloadSettings")
-        }
-        backgroundSync.scheduleBackgroundTasks(settings: downloadSettings)
-    }
-
-    private func persistTypography() {
-        if let data = try? JSONEncoder().encode(typography) {
-            UserDefaults.standard.set(data, forKey: "readerTypography")
-        }
-    }
-}
-
-private extension AppContainer {
-    func startFlightPackActivity(totalStories: Int, usesAI: Bool) {
-        let initialState = FlightPackActivityAttributes.ContentState(
-            phase: .downloading, completedStories: 0, totalStories: totalStories,
-            currentTitle: "Fetching top \(totalStories) stories...", usesIntelligence: usesAI
-        )
-        lastActivityKey = ""
-        activeFlightPackActivity = try? Activity.request(
-            attributes: FlightPackActivityAttributes(),
-            content: .init(state: initialState, staleDate: nil)
-        )
-    }
-
-    func finishFlightPackActivity(syncedCount: Int, usesAI: Bool) async {
-        let finalSummary = syncedCount > 0
-            ? "\(syncedCount) \(syncedCount == 1 ? "article" : "articles") & comments ready offline"
-            : "All top articles are already cached offline"
-        let finalState = FlightPackActivityAttributes.ContentState(
-            phase: .complete, completedStories: max(1, syncedCount), totalStories: max(1, syncedCount),
-            currentTitle: finalSummary, usesIntelligence: usesAI
-        )
-        await activeFlightPackActivity?.end(
-            .init(state: finalState, staleDate: nil),
-            dismissalPolicy: .after(.now.addingTimeInterval(15))
-        )
-        activeFlightPackActivity = nil
-    }
-
-    func updateFlightPackActivity(progress: SyncProgress) async {
-        let key = "\(progress.phase.rawValue):\(progress.completed):\(progress.total)"
-        guard key != lastActivityKey else { return }
-        lastActivityKey = key
-
-        let activityPhase: FlightPackActivityPhase
-        let subtitle: String
-        switch progress.phase {
-        case .downloading:
-            activityPhase = .downloading
-            subtitle = progress.currentTitle
-        case .processing:
-            activityPhase = .processing
-            subtitle = progress.currentTitle
-        case .complete:
-            activityPhase = .complete
-            subtitle = progress.total > 0
-                ? "\(progress.total) \(progress.total == 1 ? "article" : "articles") & comments ready offline"
-                : "All top articles are already cached offline"
-        }
-
-        let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && ArticleIntelligenceCleaner.availability.isAvailable
-        let updated = FlightPackActivityAttributes.ContentState(
-            phase: activityPhase,
-            completedStories: progress.completed,
-            totalStories: max(1, progress.total),
-            currentTitle: subtitle,
-            usesIntelligence: usesAI
-        )
-        await activeFlightPackActivity?.update(.init(state: updated, staleDate: nil))
-    }
-
-    func applySyncProgress(_ progress: SyncProgress) {
-        if progress.phase == .complete {
-            activeSyncProgress = nil
-            if progress.total == 0 {
-                stageAnimator.resetAll()
-            } else {
-                for storyID in stageAnimator.activeStoryIDs {
-                    stageAnimator.reportCompleted(for: storyID)
-                }
-            }
-            scheduleLibraryRefresh()
-            return
-        }
-
-        if let queuedIDs = progress.queuedStoryIDs {
-            for storyID in queuedIDs where stageAnimator.currentStage(for: storyID) == nil {
-                stageAnimator.reportStage(.downloading(progress: 0.18), for: storyID)
-            }
-            return
-        }
-
-        if let sid = progress.storyID {
-            if let stage = progress.storyStage {
-                stageAnimator.reportStage(stage, for: sid)
-            } else {
-                stageAnimator.reportCompleted(for: sid)
-                scheduleLibraryRefresh()
-            }
-        }
-
-        let isNewPhase = activeSyncProgress?.phase != progress.phase
-        let isAdvancing = progress.completed >= (activeSyncProgress?.completed ?? 0)
-        if isNewPhase || isAdvancing {
-            activeSyncProgress = progress
-            let fraction = Double(progress.completed) / Double(max(1, progress.total))
-            if progress.phase == .processing {
-                stageAnimator.reportStage(.processing(progress: max(0.12, fraction)), for: StoryStageAnimator.bulkTrackID)
-            } else {
-                stageAnimator.reportStage(.downloading(progress: max(0.12, fraction)), for: StoryStageAnimator.bulkTrackID)
-            }
-        }
     }
 }

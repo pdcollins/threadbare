@@ -17,6 +17,7 @@ struct ArticleReaderView: View {
     @Binding var hasWebArchive: Bool
     @Binding var archive: ArchivedArticle?
     @Binding var storyDirectory: URL?
+    var onOpenComments: (() -> Void)?
 
     @Environment(AppContainer.self) private var container
     @Environment(\.openURL) private var openURL
@@ -38,13 +39,15 @@ struct ArticleReaderView: View {
         viewMode: Binding<ReaderDisplayMode>,
         hasWebArchive: Binding<Bool>,
         archive: Binding<ArchivedArticle?>,
-        storyDirectory: Binding<URL?>
+        storyDirectory: Binding<URL?>,
+        onOpenComments: (() -> Void)? = nil
     ) {
         self.story = story
         self._viewMode = viewMode
         self._hasWebArchive = hasWebArchive
         self._archive = archive
         self._storyDirectory = storyDirectory
+        self.onOpenComments = onOpenComments
         // Keep the same story immediately visible across iPhone Duo fold/unfold transitions;
         // every fresh open (including Return to Article from an empty screen) starts at 0 and fades in.
         let isSameStoryUnfold = ReaderWebViewPool.shared.activeVisibleStoryID == story.id
@@ -52,36 +55,23 @@ struct ArticleReaderView: View {
         self._paintedStoryID = State(initialValue: isSameStoryUnfold ? story.id : nil)
     }
 
-    /// Synchronously resolves cached archive on Frame 0 so switching cached articles or unfolding
-    /// iPhone Duo NEVER flashes a loading or fallback screen before `.task` runs.
     private var activeArchive: ArchivedArticle? {
-        if let archive, archive.storyID == story.id {
-            return archive
-        }
+        if let archive, archive.storyID == story.id { return archive }
         return container.repository.fetchArchiveSync(storyID: story.id)
     }
 
     private var activeDirectory: URL {
-        if let storyDirectory, archive?.storyID == story.id {
-            return storyDirectory
-        }
+        if let storyDirectory, archive?.storyID == story.id { return storyDirectory }
         return container.fileStore.storyDirectoryURL(for: story.id)
     }
 
     private var themeBackgroundUIColor: UIColor {
-        if let swiftUIColor = container.typography.theme.swiftUIBackgroundColor {
-            return UIColor(swiftUIColor)
-        }
-        return .systemBackground
+        container.typography.theme.swiftUIBackgroundColor.map { UIColor($0) } ?? .systemBackground
     }
 
-    private var stageBox: StoryStageBox {
-        container.stageAnimator.box(for: story.id)
-    }
-
-    private var isAwaitingFadeIn: Bool {
-        visibleArticleStoryID != story.id && viewMode != .pdf
-    }
+    private var stageBox: StoryStageBox { container.stageAnimator.box(for: story.id) }
+    private var isAwaitingFadeIn: Bool { visibleArticleStoryID != story.id && viewMode != .pdf }
+    private var fadeInWatchdogKey: String { "\(story.id)-\(viewMode.rawValue)-\(activeArchive?.archivedAt.timeIntervalSince1970 ?? 0)" }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -102,6 +92,14 @@ struct ArticleReaderView: View {
         .sheet(item: $tappedLinkURL) { linkURL in LinkedArticleReaderSheet(url: linkURL) }
         .fullScreenCover(item: $expandedImage) { imageItem in ImageLightboxView(item: imageItem) }
         .task(id: story.id) { await loadOrDownloadOnTheFly() }
+        .task(id: fadeInWatchdogKey) {
+            // Failsafe: never leave a loaded article invisible if WebKit drops a paint callback.
+            guard activeArchive != nil || story.url == nil else { return }
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled, visibleArticleStoryID != story.id else { return }
+            visibleArticleStoryID = story.id
+            ReaderWebViewPool.shared.activeVisibleStoryID = story.id
+        }
         .onChange(of: story.id) { _, _ in
             // Smoothly fade in whenever switching to a different article.
             if visibleArticleStoryID != story.id {
@@ -131,6 +129,9 @@ struct ArticleReaderView: View {
             } else if let selfText = story.textHTML, !selfText.isEmpty {
                 renderedSelfTextView(selfText)
                     .opacity(isAwaitingFadeIn ? 0 : 1)
+            } else if story.url == nil {
+                ArticleDiscussionOnlyPostView(story: story, onOpenComments: onOpenComments)
+                    .transition(.opacity)
             } else if !isStillLoading && checkedStoryID == story.id {
                 ArticleOfflineFallbackView(
                     story: story,
@@ -182,33 +183,68 @@ struct ArticleReaderView: View {
                 )
             }
         case .reader:
-            if let htmlPath = resolvedArchive.readerHTMLPath,
-               let rawHTML = try? String(contentsOf: dir.appendingPathComponent(htmlPath), encoding: .utf8) {
-                let styled = container.typography.wrapReaderHTML(
-                    metadata: ReaderArticleMetadata(
-                        title: resolvedArchive.extractedTitle,
-                        domain: story.domain,
-                        byline: resolvedArchive.byline ?? "by \(story.author)",
-                        excerpt: resolvedArchive.excerpt,
-                        readingMinutes: resolvedArchive.estimatedReadingMinutes,
-                        score: story.score,
-                        posterNoteHTML: story.textHTML
-                    ),
-                    bodyHTML: rawHTML
-                )
-                OfflineHTMLWebView(
-                    content: .readerHTML(html: styled, baseDirectory: dir),
-                    poolKey: story.id,
-                    backgroundColor: themeBackgroundUIColor,
-                    onLinkTapped: { handleReaderLinkTap($0) },
-                    onImageTapped: { expandedImage = $0 },
-                    onFirstPaint: { markPainted() }
-                )
-            }
+            renderedReaderArchive(resolvedArchive, dir: dir)
+        }
+    }
+}
+
+private extension ArticleReaderView {
+    @ViewBuilder
+    func renderedReaderArchive(_ resolvedArchive: ArchivedArticle, dir: URL) -> some View {
+        let diskHTML = resolvedArchive.readerHTMLPath.flatMap {
+            try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8)
+        }
+        if let rawHTML = diskHTML, !rawHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            styledReaderWebView(archive: resolvedArchive, bodyHTML: rawHTML, dir: dir)
+        } else if let waPath = resolvedArchive.webArchivePath {
+            OfflineHTMLWebView(
+                content: .webArchive(fileURL: dir.appendingPathComponent(waPath), originalURL: resolvedArchive.sourceURL),
+                poolKey: story.id,
+                backgroundColor: themeBackgroundUIColor,
+                onLinkTapped: { tappedLinkURL = $0 },
+                onFirstPaint: { markPainted() }
+            )
+        } else if !resolvedArchive.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let escaped = resolvedArchive.plainText
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+            let fallbackHTML = escaped.components(separatedBy: "\n\n").map { "<p>\($0)</p>" }.joined()
+            styledReaderWebView(archive: resolvedArchive, bodyHTML: fallbackHTML, dir: dir)
+        } else {
+            ArticleOfflineFallbackView(
+                story: story,
+                isOfflineError: downloadFailedOffline,
+                onRetry: { Task { await downloadOnDemand() } },
+                onOpenInBrowser: { openURL($0) }
+            )
         }
     }
 
-    private func renderedSelfTextView(_ selfText: String) -> some View {
+    func styledReaderWebView(archive resolvedArchive: ArchivedArticle, bodyHTML: String, dir: URL) -> some View {
+        let styled = container.typography.wrapReaderHTML(
+            metadata: ReaderArticleMetadata(
+                title: resolvedArchive.extractedTitle,
+                domain: story.domain,
+                byline: resolvedArchive.byline ?? "by \(story.author)",
+                excerpt: resolvedArchive.excerpt,
+                readingMinutes: resolvedArchive.estimatedReadingMinutes,
+                score: story.score,
+                posterNoteHTML: story.textHTML
+            ),
+            bodyHTML: bodyHTML
+        )
+        return OfflineHTMLWebView(
+            content: .readerHTML(html: styled, baseDirectory: dir),
+            poolKey: story.id,
+            backgroundColor: themeBackgroundUIColor,
+            onLinkTapped: { handleReaderLinkTap($0) },
+            onImageTapped: { expandedImage = $0 },
+            onFirstPaint: { markPainted() }
+        )
+    }
+
+    func renderedSelfTextView(_ selfText: String) -> some View {
         let styled = container.typography.wrapReaderHTML(
             metadata: ReaderArticleMetadata(
                 title: story.title,
@@ -227,7 +263,7 @@ struct ArticleReaderView: View {
         )
     }
 
-    private func markPainted() {
+    func markPainted() {
         let targetID = story.id
         paintedStoryID = targetID
         guard visibleArticleStoryID != targetID else {
@@ -235,16 +271,12 @@ struct ArticleReaderView: View {
             return
         }
         Task { @MainActor in
-            // Wait one frame so SwiftUI commits opacity 0 before animating the smooth fade-in.
             try? await Task.sleep(for: .milliseconds(20))
             guard story.id == targetID else { return }
             visibleArticleStoryID = targetID
             ReaderWebViewPool.shared.activeVisibleStoryID = targetID
         }
     }
-}
-
-private extension ArticleReaderView {
     func loadOrDownloadOnTheFly() async {
         currentStatus = story.offlineStatus
         downloadFailedOffline = false
@@ -359,14 +391,6 @@ private extension ArticleReaderView {
 
     func selectDefaultViewMode(for resolved: ArchivedArticle?) {
         hasWebArchive = resolved?.webArchivePath != nil
-        if resolved?.pdfPath != nil {
-            viewMode = .pdf
-        } else if resolved?.readerHTMLPath != nil {
-            viewMode = .reader
-        } else if resolved?.webArchivePath != nil {
-            viewMode = .webArchive
-        } else {
-            viewMode = .reader
-        }
+        if resolved?.pdfPath != nil { viewMode = .pdf } else if resolved?.readerHTMLPath != nil { viewMode = .reader } else if resolved?.webArchivePath != nil { viewMode = .webArchive } else { viewMode = .reader }
     }
 }

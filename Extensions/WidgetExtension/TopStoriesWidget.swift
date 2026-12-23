@@ -86,7 +86,7 @@ struct TopStoriesWidget: Widget {
             TopStoriesWidgetView(entry: entry)
         }
         .configurationDisplayName("Threadbare Top Stories")
-        .description("Glance at your cached offline Hacker News headlines.")
+        .description("Glance at your saved offline Hacker News headlines.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
     }
 }

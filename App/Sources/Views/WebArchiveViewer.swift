@@ -142,17 +142,26 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         coordinator.onFirstPaint = onFirstPaint
 
         if coordinator.lastContent == content {
-            if coordinator.hasCompletedInitialPaint, let onFirstPaint {
-                Task { @MainActor in onFirstPaint() }
+            if coordinator.hasCompletedInitialPaint {
+                if let onFirstPaint {
+                    Task { @MainActor in onFirstPaint() }
+                }
+                return
             }
-            return
+            // If a prior load was cancelled or never finished (e.g. user switched away mid-load),
+            // allow reload instead of stalling on a blank web view.
+            if entry.webView.isLoading {
+                return
+            }
         }
         coordinator.lastContent = content
         coordinator.hasCompletedInitialPaint = false
+        coordinator.fallbackHTML = nil
 
         switch content {
         case let .readerHTML(html, baseDirectory):
             coordinator.currentBaseDirectory = baseDirectory
+            coordinator.fallbackHTML = html
             let renderedURL = baseDirectory.appendingPathComponent("reader_rendered.html")
             let data = Data(html.utf8)
             let existing = try? Data(contentsOf: renderedURL)
@@ -170,6 +179,9 @@ struct OfflineHTMLWebView: UIViewRepresentable {
                     characterEncodingName: "utf-8",
                     baseURL: originalURL
                 )
+            } else if let onFirstPaint {
+                coordinator.hasCompletedInitialPaint = true
+                Task { @MainActor in onFirstPaint() }
             }
         }
     }
@@ -216,6 +228,8 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         var lastContent: Content?
         var hasCompletedInitialPaint = false
         var currentBaseDirectory: URL?
+        var fallbackHTML: String?
+        var didAttemptInlineFallback = false
         var unpooledEntry: ReaderWebViewPool.Entry?
         var onLinkTapped: ((URL) -> Void)?
         var onImageTapped: ((ExpandedImageItem) -> Void)?
@@ -244,6 +258,39 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            hasCompletedInitialPaint = true
+            didAttemptInlineFallback = false
+            onFirstPaint?()
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            recoverOrReveal(webView: webView, error: error)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            recoverOrReveal(webView: webView, error: error)
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            hasCompletedInitialPaint = false
+            lastContent = nil
+            if let html = fallbackHTML {
+                webView.loadHTMLString(html, baseURL: currentBaseDirectory)
+            } else {
+                onFirstPaint?()
+            }
+        }
+
+        private func recoverOrReveal(webView: WKWebView, error: Error) {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                return
+            }
+            if !didAttemptInlineFallback, let html = fallbackHTML {
+                didAttemptInlineFallback = true
+                webView.loadHTMLString(html, baseURL: currentBaseDirectory)
+                return
+            }
             hasCompletedInitialPaint = true
             onFirstPaint?()
         }

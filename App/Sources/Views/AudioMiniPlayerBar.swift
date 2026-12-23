@@ -8,6 +8,7 @@ struct AudioMiniPlayerBar: View {
     @State private var showVoicePicker = false
     @State private var isQueueExpanded = false
     @State private var queueEditMode: EditMode = .inactive
+    @State private var scrubFraction: Double?
 
     private var speedLabel: String {
         let rate = audioReader.playbackSpeedMultiplier
@@ -17,9 +18,32 @@ struct AudioMiniPlayerBar: View {
         return String(format: "%.2g×", rate)
     }
 
-    private var progressFraction: Double {
+    private var liveProgressFraction: Double {
+        let total = audioReader.totalDurationSeconds
+        if total > 0 {
+            return min(1, max(0, audioReader.elapsedDurationSeconds / total))
+        }
         guard audioReader.totalParagraphs > 0 else { return 0 }
         return min(1, max(0, Double(audioReader.currentParagraphIndex + 1) / Double(audioReader.totalParagraphs)))
+    }
+
+    private var displayedProgressFraction: Double {
+        scrubFraction ?? liveProgressFraction
+    }
+
+    private var displayedElapsedSeconds: TimeInterval {
+        let total = audioReader.totalDurationSeconds
+        if let scrubFraction, total > 0 {
+            return total * scrubFraction
+        }
+        return audioReader.elapsedDurationSeconds
+    }
+
+    private func formattedTime(_ seconds: TimeInterval) -> String {
+        let clamped = max(0, Int(seconds.rounded()))
+        let mins = clamped / 60
+        let secs = clamped % 60
+        return String(format: "%d:%02d", mins, secs)
     }
 
     private var glideAnimation: Animation {
@@ -70,9 +94,9 @@ struct AudioMiniPlayerBar: View {
                 )
                 Divider()
             }
-            progressBar
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 headerRow(title: title)
+                scrubbableTimeline
                 controlsRow
             }
             .padding(.horizontal, 14)
@@ -89,20 +113,6 @@ struct AudioMiniPlayerBar: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
-    }
-
-    private var progressBar: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                Rectangle()
-                    .fill(Color.orange)
-                    .frame(width: proxy.size.width * progressFraction)
-                    .animation(.easeInOut(duration: 0.2), value: progressFraction)
-            }
-        }
-        .frame(height: 3)
     }
 
     private func headerRow(title: String) -> some View {
@@ -216,6 +226,69 @@ struct AudioMiniPlayerBar: View {
 }
 
 private extension AudioMiniPlayerBar {
+    var scrubbableTimeline: some View {
+        let total = audioReader.totalDurationSeconds
+        let elapsed = displayedElapsedSeconds
+        let remaining = max(0, total - elapsed)
+        let isDragging = scrubFraction != nil
+
+        return VStack(spacing: 4) {
+            GeometryReader { proxy in
+                let width = max(1, proxy.size.width)
+                let fillWidth = width * displayedProgressFraction
+                let thumbSize: CGFloat = isDragging ? 14 : 10
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.14))
+                        .frame(height: isDragging ? 6 : 4)
+                    Capsule()
+                        .fill(Color.orange)
+                        .frame(width: max(4, fillWidth), height: isDragging ? 6 : 4)
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: thumbSize, height: thumbSize)
+                        .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+                        .offset(x: min(max(0, fillWidth - thumbSize / 2), width - thumbSize))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard total > 0, !audioReader.isPreparingPlayback else { return }
+                            scrubFraction = min(1, max(0, value.location.x / width))
+                        }
+                        .onEnded { value in
+                            defer { scrubFraction = nil }
+                            guard total > 0, !audioReader.isPreparingPlayback else { return }
+                            let fraction = min(1, max(0, value.location.x / width))
+                            audioReader.seek(toElapsedSeconds: total * fraction)
+                        }
+                )
+            }
+            .frame(height: 24)
+
+            HStack {
+                Text(formattedTime(elapsed))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(isDragging ? .orange : .secondary)
+                Spacer()
+                Text("-\(formattedTime(remaining))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Playback position")
+        .accessibilityValue("\(formattedTime(elapsed)) of \(formattedTime(total))")
+        .accessibilityAdjustableAction { direction in
+            guard total > 0 else { return }
+            let delta: TimeInterval = direction == .increment ? 15 : -15
+            audioReader.seek(toElapsedSeconds: elapsed + delta)
+        }
+    }
+
     var controlsRow: some View {
         HStack(spacing: 0) {
             Button { audioReader.cyclePlaybackSpeed() } label: {
@@ -306,36 +379,6 @@ private extension AudioMiniPlayerBar {
         withAnimation(reduceMotion ? nil : glideAnimation) {
             isQueueExpanded = false
             queueEditMode = .inactive
-        }
-    }
-}
-
-/// Smoothly filling orange progress ring shown in place of the Play button while the neural voice
-/// warms up on the background audio queue (keeps the rest of the app 100% responsive).
-private struct AudioPreparingPlayRing: View {
-    @State private var fillProgress: CGFloat = 0.08
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(Color.orange.opacity(0.14))
-            Circle()
-                .stroke(Color.orange.opacity(0.28), lineWidth: 3)
-                .padding(2)
-            Circle()
-                .trim(from: 0, to: fillProgress)
-                .stroke(Color.orange, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .padding(2)
-            Image(systemName: "waveform")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.orange)
-        }
-        .onAppear {
-            fillProgress = 0.08
-            withAnimation(.easeOut(duration: 3.0)) {
-                fillProgress = 0.92
-            }
         }
     }
 }

@@ -2,6 +2,31 @@ import AudioReader
 import AVFAudio
 import SwiftUI
 
+/// Smoothly filling orange progress ring shown in place of the Play button while the neural voice
+/// warms up on the background audio queue (keeps the rest of the app 100% responsive).
+struct AudioPreparingPlayRing: View {
+    @State private var fillProgress: CGFloat = 0.08
+
+    var body: some View {
+        ZStack {
+            Circle().fill(Color.orange.opacity(0.14))
+            Circle().stroke(Color.orange.opacity(0.28), lineWidth: 3).padding(2)
+            Circle()
+                .trim(from: 0, to: fillProgress)
+                .stroke(Color.orange, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .padding(2)
+            Image(systemName: "waveform")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.orange)
+        }
+        .onAppear {
+            fillProgress = 0.08
+            withAnimation(.easeOut(duration: 3.0)) { fillProgress = 0.92 }
+        }
+    }
+}
+
 struct AudioQueueDrawerSection: View {
     @Environment(AudioReaderController.self) private var audioReader
     @Binding var editMode: EditMode

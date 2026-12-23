@@ -228,3 +228,70 @@ import Testing
     #expect(normalized.contains("https://github.com/apple/swift-collections/blob/main/LICENSE"))
     #expect(!normalized.contains("<svg"))
 }
+
+@Test func sharedChatArchiverParsesClaudeShareAndRendersTranscript() throws {
+    let claudeURL = URL(string: "https://claude.ai/share/0d902ed2-54a7-4197-9558-4317fb8ca8b1")!
+    let target = SharedChatArchiver.parseTarget(from: claudeURL)
+    #expect(target?.provider == .claude)
+    #expect(target?.shareID == "0d902ed2-54a7-4197-9558-4317fb8ca8b1")
+
+    let chatGPTURL = URL(string: "https://chatgpt.com/share/abc-123")!
+    #expect(SharedChatArchiver.parseTarget(from: chatGPTURL)?.provider == .chatGPT)
+
+    let sampleJSON = """
+    {
+      "snapshot_name": "Tokenizer",
+      "created_by": "Umar",
+      "chat_messages": [
+        { "sender": "human", "content": [{ "type": "text", "text": "Write me a tokenizer." }] },
+        { "sender": "assistant", "content": [{ "type": "text", "text": "Here is a **BPE** tokenizer:\\n```python\\ndef train(): pass\\n```" }] }
+      ]
+    }
+    """
+    let payload = try #require(SharedChatArchiver.parseClaudeSnapshotJSON(
+        Data(sampleJSON.utf8),
+        fallbackTitle: "Shared Chat",
+        baseURL: claudeURL
+    ))
+    #expect(payload.title == "Tokenizer")
+    #expect(payload.byline?.contains("Claude") == true)
+    #expect(payload.html.contains("tb-chat-human"))
+    #expect(payload.html.contains("tb-chat-assistant"))
+    #expect(payload.html.contains("Write me a tokenizer."))
+    #expect(payload.html.contains("<pre><code>def train(): pass</code></pre>"))
+}
+
+@Test func distillerCustomArticleAndSubstackNewsletterPostSurviveCleaning() throws {
+    let distillHTML = """
+    <!doctype html><html><head><title>Research Debt</title></head><body>
+      <d-front-matter>{"title":"Research Debt"}</d-front-matter>
+      <d-article>
+        <h1>Research Debt</h1>
+        <p>Achieving a research-level understanding of most topics is like climbing a mountain.</p>
+        <p>Research distillation makes complex ideas accessible to everyone in the field.</p>
+      </d-article>
+      <d-appendix><p>Appendix boilerplate</p></d-appendix>
+    </body></html>
+    """
+    let prepared = ArticleHTMLPreprocessor.prepareForReadability(
+        html: distillHTML,
+        baseURL: URL(string: "https://distill.pub/2017/research-debt/")!
+    )
+    #expect(prepared.contains("<article>"))
+    #expect(!prepared.contains("Appendix boilerplate"))
+
+    let substackHTML = """
+    <html><body>
+      <div class="typography newsletter-post post">
+        <p>This year, I worked closely with 40 startups and hosted 25 workshops across 14 cohorts.</p>
+        <p>Product-market fit for AI startups requires solving durable workflow bottlenecks.</p>
+      </div>
+      <div class="newsletter-signup"><p>Subscribe to my newsletter</p></div>
+    </body></html>
+    """
+    let doc = try SwiftSoup.parse(substackHTML)
+    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "50 reflections on PMF")
+    let cleaned = try doc.body()?.html() ?? ""
+    #expect(cleaned.contains("worked closely with 40 startups"))
+    #expect(!cleaned.contains("Subscribe to my newsletter"))
+}

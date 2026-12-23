@@ -2,12 +2,19 @@ import ArticleArchiver
 import Foundation
 import Observation
 
+public enum BulkButtonFeedback: Equatable, Sendable {
+    case idle
+    case checking(progress: Double)
+    case upToDate
+}
+
 /// Isolated per-story observable wrapper so animating one row's progress ring ONLY invalidates
 /// that single 30x30pt badge view — never re-rendering `StoryFeedView`, other rows, or menus.
 @MainActor
 @Observable
 public final class StoryStageBox {
     public var stage: StorySyncStage?
+    public var bulkFeedback: BulkButtonFeedback = .idle
 
     public init(stage: StorySyncStage? = nil) {
         self.stage = stage
@@ -34,6 +41,8 @@ public final class StoryStageAnimator {
     private var boxes: [Int: StoryStageBox] = [:]
     private var tracks: [Int: StoryAnimationTrack] = [:]
     private var frameTask: Task<Void, Never>?
+    var bulkFeedbackTask: Task<Void, Never>?
+    var bulkCheckingStartedAt: Date?
     private var lastFrameDate: Date = .now
     private var onStoryVisuallyCompleted: (() -> Void)?
 
@@ -60,6 +69,10 @@ public final class StoryStageAnimator {
 
     public var bulkStage: StorySyncStage? {
         tracks[Self.bulkTrackID]?.displayedStage
+    }
+
+    public var isBulkCheckingOrBusy: Bool {
+        bulkStage != nil || bulkBox.bulkFeedback != .idle
     }
 
     public var hasActiveStages: Bool {
@@ -137,12 +150,16 @@ public final class StoryStageAnimator {
     public func resetAll() {
         frameTask?.cancel()
         frameTask = nil
+        bulkFeedbackTask?.cancel()
+        bulkFeedbackTask = nil
+        bulkCheckingStartedAt = nil
         let ids = Array(tracks.keys)
         tracks.removeAll()
         for id in ids {
             boxes[id]?.stage = nil
         }
         boxes[Self.bulkTrackID]?.stage = nil
+        boxes[Self.bulkTrackID]?.bulkFeedback = .idle
     }
 
     private func ensureDisplayLoopRunning() {
@@ -257,6 +274,73 @@ public final class StoryStageAnimator {
         case .downloading: return .downloading(progress: progress)
         case .processing: return .processing(progress: progress)
         case .downloadedPendingProcessing: return .downloadedPendingProcessing
+        }
+    }
+}
+
+public extension StoryStageAnimator {
+    /// Shows a smooth 2-second checking progress ring on the bulk download button while checking
+    /// whether any stories still need downloading.
+    func beginBulkChecking() {
+        bulkFeedbackTask?.cancel()
+        bulkCheckingStartedAt = .now
+        bulkBox.bulkFeedback = .checking(progress: 0.04)
+        bulkFeedbackTask = Task { @MainActor [weak self] in
+            let steps = 40
+            for idx in 1...steps {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self, !Task.isCancelled else { return }
+                if case .checking = self.bulkBox.bulkFeedback {
+                    self.bulkBox.bulkFeedback = .checking(progress: Double(idx) / Double(steps))
+                } else {
+                    return
+                }
+            }
+        }
+    }
+
+    /// Clears the checking state immediately when real downloads/processing begin.
+    func transitionBulkCheckingToActiveDownload() {
+        bulkFeedbackTask?.cancel()
+        bulkFeedbackTask = nil
+        bulkCheckingStartedAt = nil
+        bulkBox.bulkFeedback = .idle
+    }
+
+    /// When all requested articles are already saved offline: finishes the 2s checking fill,
+    /// smoothly transitions to a green checkmark for 2s, then returns smoothly to the download icon.
+    func finishBulkAlreadyUpToDate() {
+        let started = bulkCheckingStartedAt ?? .now
+        bulkCheckingStartedAt = nil
+        let remainingCheck = max(0, 2.0 - Date.now.timeIntervalSince(started))
+
+        bulkFeedbackTask?.cancel()
+        bulkFeedbackTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            if remainingCheck > 0.05 {
+                let startProgress: Double
+                if case let .checking(current) = self.bulkBox.bulkFeedback {
+                    startProgress = current
+                } else {
+                    startProgress = 0.08
+                }
+                let tickCount = max(1, Int((remainingCheck / 0.05).rounded()))
+                for step in 1...tickCount {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard !Task.isCancelled else { return }
+                    let frac = startProgress + (1.0 - startProgress) * (Double(step) / Double(tickCount))
+                    self.bulkBox.bulkFeedback = .checking(progress: min(1.0, frac))
+                }
+            } else {
+                self.bulkBox.bulkFeedback = .checking(progress: 1.0)
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+            guard !Task.isCancelled else { return }
+            self.bulkBox.bulkFeedback = .upToDate
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self.bulkBox.bulkFeedback = .idle
+            self.bulkFeedbackTask = nil
         }
     }
 }

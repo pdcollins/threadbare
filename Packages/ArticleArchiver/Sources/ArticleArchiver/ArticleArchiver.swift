@@ -141,6 +141,13 @@ public actor ArticleArchiver {
             return try await archiveGitHubReadme(readme, originalURL: url, storyID: storyID, settings: settings)
         }
 
+        if let chatTarget = SharedChatArchiver.parseTarget(from: url),
+           let chatPayload = await SharedChatArchiver.fetchPayload(
+               for: chatTarget, fallbackTitle: fallbackTitle, session: session, settings: settings
+           ) {
+            return try await archiveSharedChat(chatPayload, originalURL: url, storyID: storyID, settings: settings)
+        }
+
         if let pdfAbort = try await preflightPDFSizeIfNeeded(url: url, settings: settings), pdfAbort {
             return (nil, .commentsOnlyPaywalled)
         }
@@ -286,6 +293,38 @@ public actor ArticleArchiver {
 }
 
 extension ArticleArchiver {
+    func archiveSharedChat(
+        _ payload: SharedChatPayload,
+        originalURL: URL,
+        storyID: Int,
+        settings: DownloadSettings
+    ) async throws -> (ArchivedArticle?, OfflineStatus) {
+        let context = LocalizationContext(
+            baseURL: payload.baseURL,
+            storyID: storyID,
+            articleTitle: payload.title,
+            heroImageURL: nil,
+            settings: settings
+        )
+        let localized = try await localizeHTML(html: payload.html, context: context)
+        let readerData = Data(localized.cleanHTML.utf8)
+        let readerURL = try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")
+        let wordCount = payload.plainText.split(whereSeparator: \.isWhitespace).count
+        let archived = ArchivedArticle(
+            storyID: storyID,
+            sourceURL: originalURL,
+            extractedTitle: payload.title,
+            byline: payload.byline,
+            excerpt: payload.excerpt,
+            readerHTMLPath: readerURL.lastPathComponent,
+            webArchivePath: nil,
+            plainText: payload.plainText,
+            estimatedReadingMinutes: max(1, wordCount / 220),
+            byteSize: Int64(readerData.count) + localized.imageBytes
+        )
+        return (archived, .readerCached)
+    }
+
     func archiveGitHubReadme(
         _ payload: GitHubReadmePayload,
         originalURL: URL,

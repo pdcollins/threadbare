@@ -321,5 +321,60 @@ private extension ReaderStylesheet {
         line-height: 1.4;
         color: var(--muted);
       }
+
+      /* First-class shared AI conversation transcripts (Claude, ChatGPT, etc.) */
+      .tb-chat-thread {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        margin: 0.4em 0 1.4em;
+      }
+      .tb-chat-turn {
+        margin: 0 !important;
+        padding: 16px 18px;
+        border-radius: 16px;
+        border: 1px solid var(--hairline);
+        background: var(--surface);
+      }
+      .tb-chat-human {
+        background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+        border-color: color-mix(in srgb, var(--accent) 26%, var(--hairline));
+        border-left: 3px solid var(--accent);
+      }
+      .tb-chat-assistant {
+        background: var(--surface);
+        border-left: 3px solid color-mix(in srgb, var(--text) 28%, transparent);
+      }
+      .tb-chat-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .tb-chat-role {
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      .tb-chat-human .tb-chat-role {
+        color: var(--accent);
+      }
+      .tb-chat-thinking {
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+        font-size: 0.84em;
+        line-height: 1.45;
+        color: var(--muted);
+        background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+        border: 1px dashed var(--hairline);
+        border-radius: 10px;
+        padding: 10px 12px;
+        margin-bottom: 10px;
+        font-style: italic;
+      }
+      .tb-chat-body > :first-child { margin-top: 0; }
+      .tb-chat-body > :last-child { margin-bottom: 0; }
     """
 }

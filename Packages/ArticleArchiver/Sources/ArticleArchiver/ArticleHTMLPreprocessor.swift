@@ -9,7 +9,9 @@ public enum ArticleHTMLPreprocessor {
     public static let preservedClasses: [String] = [
         "tb-hero", "tb-card", "tb-post-card", "tb-live-entry", "tb-entry-time", "tb-table-wrap",
         "tb-embed", "tb-embed-video", "tb-embed-interactive",
-        "tb-embed-link", "tb-embed-badge", "tb-embed-title", "tb-embed-sub"
+        "tb-embed-link", "tb-embed-badge", "tb-embed-title", "tb-embed-sub",
+        "tb-chat-thread", "tb-chat-turn", "tb-chat-human", "tb-chat-assistant",
+        "tb-chat-header", "tb-chat-role", "tb-chat-body", "tb-chat-thinking"
     ] + TweetCardFormatter.preservedClasses
 
     private static let ignoredIframeSubstrings = [
@@ -48,6 +50,7 @@ public enum ArticleHTMLPreprocessor {
     /// (like Mistral's Magnonatlas), embedded tweets, and bounded cards/sections survive cleanly.
     public static func prepareForReadability(html: String, baseURL: URL) -> String {
         guard let doc = try? SwiftSoup.parse(html, baseURL.absoluteString) else { return html }
+        normalizeCustomArticleElements(in: doc)
         for selector in nonArticlePreStripSelectors {
             _ = try? doc.select(selector).remove()
         }
@@ -58,6 +61,22 @@ public enum ArticleHTMLPreprocessor {
         tagBoundedSectionCards(in: doc)
         separateAdjacentTimeElements(in: doc)
         return (try? doc.html()) ?? html
+    }
+
+    /// Normalizes custom WebComponent article tags (such as Distill.pub's `<d-article>`, `<d-figure>`)
+    /// into standard semantic HTML so Readability.js extracts them cleanly instead of discarding them.
+    private static func normalizeCustomArticleElements(in doc: Document) {
+        _ = try? doc.select("d-front-matter, d-appendix, d-hover-box, d-footnote-list, d-citation-list, d-bibliography").remove()
+        if let dArticles = try? doc.select("d-article").array() {
+            for element in dArticles {
+                _ = try? element.tagName("article")
+            }
+        }
+        if let dFigures = try? doc.select("d-figure").array() {
+            for element in dFigures {
+                _ = try? element.tagName("figure")
+            }
+        }
     }
 
     private static func replaceMediaAndInteractiveElements(in doc: Document, baseURL: URL) {

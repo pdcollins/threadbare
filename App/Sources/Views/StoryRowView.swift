@@ -124,39 +124,53 @@ private struct StorySyncBadgeView: View {
     let processingSymbolName: String
     let onQuickDownload: () -> Void
 
-    var body: some View {
+    private var transitionKey: Int {
         switch stageBox.stage {
-        case let .downloading(progress):
-            CircularDownloadProgressIcon(progress: progress, symbolName: "arrow.down", tint: .orange, size: 22)
-                .frame(width: 30, height: 30)
-                .accessibilityLabel("Downloading \(Int(progress * 100)) percent")
-        case .downloadedPendingProcessing:
-            BreathingProcessingIcon(symbolName: processingSymbolName, tint: .blue, size: 17)
-                .frame(width: 30, height: 30)
-                .accessibilityLabel("Downloaded, waiting to process offline")
-        case let .processing(progress):
-            CircularDownloadProgressIcon(progress: progress, symbolName: processingSymbolName, tint: .blue, size: 22)
-                .frame(width: 30, height: 30)
-                .accessibilityLabel("Processing offline \(Int(progress * 100)) percent")
-        case nil:
-            if offlineStatus.isAvailableOffline {
-                Image(systemName: offlineStatus == .pdfCached ? "doc.fill" : "checkmark.circle.fill")
-                    .font(.system(size: 17))
-                    .foregroundStyle(.green)
-                    .frame(width: 30, height: 30)
-                    .accessibilityLabel("Saved offline")
-            } else {
-                Button(action: onQuickDownload) {
-                    Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 19))
-                        .foregroundStyle(.orange)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
+        case .downloading: 1
+        case .downloadedPendingProcessing: 2
+        case .processing: 3
+        case nil: offlineStatus.isAvailableOffline ? 4 : 0
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            switch stageBox.stage {
+            case let .downloading(progress):
+                CircularDownloadProgressIcon(progress: progress, symbolName: "arrow.down", tint: .orange, size: 22)
+                    .transition(.scale(scale: 0.55).combined(with: .opacity))
+                    .accessibilityLabel("Downloading \(Int(progress * 100)) percent")
+            case .downloadedPendingProcessing:
+                BreathingProcessingIcon(symbolName: processingSymbolName, tint: .blue, size: 17)
+                    .transition(.scale(scale: 0.55).combined(with: .opacity))
+                    .accessibilityLabel("Downloaded, waiting to process offline")
+            case let .processing(progress):
+                CircularDownloadProgressIcon(progress: progress, symbolName: processingSymbolName, tint: .blue, size: 22)
+                    .transition(.scale(scale: 0.55).combined(with: .opacity))
+                    .accessibilityLabel("Processing offline \(Int(progress * 100)) percent")
+            case nil:
+                if offlineStatus.isAvailableOffline {
+                    Image(systemName: offlineStatus == .pdfCached ? "doc.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 17))
+                        .foregroundStyle(.green)
+                        .transition(.scale(scale: 0.55).combined(with: .opacity))
+                        .accessibilityLabel("Saved offline")
+                } else {
+                    Button(action: onQuickDownload) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 19))
+                            .foregroundStyle(.orange)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .transition(.scale(scale: 0.55).combined(with: .opacity))
+                    .accessibilityLabel("Download article for offline reading")
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Download article for offline reading")
             }
         }
+        .frame(width: 30, height: 30)
+        .animation(.spring(response: 0.30, dampingFraction: 0.78), value: transitionKey)
     }
 }
 

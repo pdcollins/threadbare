@@ -16,7 +16,7 @@ struct SettingsView: View {
     @State private var backupDocument: JSONBackupDocument?
     @State private var showExporter = false
     @State private var showImporter = false
-    @State private var showClearCacheConfirm = false
+    @State private var showClearArticlesConfirm = false
     @State private var showVoicePicker = false
     @State private var statusBanner: String?
 
@@ -51,21 +51,21 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .alert("Clear Offline Cache?", isPresented: $showClearCacheConfirm) {
-                Button("Clear Non-Bookmarked Cache", role: .destructive) {
+            .alert("Clear Offline Articles?", isPresented: $showClearArticlesConfirm) {
+                Button("Clear Non-Bookmarked Articles", role: .destructive) {
                     Task {
                         try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: true)
-                        diskUsageBytes = await container.fileStore.totalDiskUsageBytes()
+                        diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
                         container.notifyLibraryChanged()
-                        statusBanner = "Cleared non-bookmarked offline cache."
+                        statusBanner = "Cleared non-bookmarked offline articles."
                     }
                 }
-                Button("Clear All Offline Archives", role: .destructive) {
+                Button("Clear All Offline Articles", role: .destructive) {
                     Task {
                         try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: false)
-                        diskUsageBytes = await container.fileStore.totalDiskUsageBytes()
+                        diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
                         container.notifyLibraryChanged()
-                        statusBanner = "Cleared all offline archives."
+                        statusBanner = "Cleared all offline articles."
                     }
                 }
                 Button("Cancel", role: .cancel) {}
@@ -94,7 +94,7 @@ struct SettingsView: View {
                 VoicePickerSheet()
             }
             .task {
-                diskUsageBytes = await container.fileStore.totalDiskUsageBytes()
+                diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
             }
         }
     }
@@ -109,7 +109,7 @@ private extension SettingsView {
                 }
             }
             Stepper(
-                "Top \(container.downloadSettings.storiesPerSync) Stories",
+                "Download \(container.downloadSettings.storiesPerSync) Stories",
                 value: bindable.downloadSettings.storiesPerSync,
                 in: 10...100,
                 step: 10
@@ -142,14 +142,14 @@ private extension SettingsView {
 
     var currentVoiceName: String {
         if let id = audioReader.selectedVoiceIdentifier,
-           let match = audioReader.availableVoicesCache.first(where: { $0.identifier == id }) ?? AVSpeechSynthesisVoice(identifier: id) {
+           let match = audioReader.availableVoicesCache.first(where: { $0.identifier == id }) {
             return match.name
         }
         return audioReader.availableVoicesCache.first?.name ?? "System Default"
     }
 
     var audioReaderSection: some View {
-        Section {
+        Section("Audio Reader") {
             Button {
                 showVoicePicker = true
             } label: {
@@ -164,21 +164,17 @@ private extension SettingsView {
                     Text(speed == floor(speed) ? "\(Int(speed))×" : String(format: "%.2g×", speed)).tag(speed)
                 }
             }
-        } header: {
-            Text("Audio Reader")
-        } footer: {
-            Text("Voice and speed are saved as user settings and are not affected when clearing the offline cache.")
         }
     }
 
     func appleIntelligenceSection(bindable: Bindable<AppContainer>) -> some View {
         Section {
-            LabeledContent("On-Device Model", value: ArticleIntelligenceCleaner.availability.statusLabel)
+            LabeledContent("On-Device Model", value: container.intelligenceAvailability.statusLabel)
             Toggle(
                 "Apple Intelligence Processing",
                 isOn: bindable.downloadSettings.enableOnDeviceIntelligenceCleaning
             )
-            .disabled(!ArticleIntelligenceCleaner.availability.isAvailable)
+            .disabled(!container.intelligenceAvailability.isAvailable)
             if container.downloadSettings.enableOnDeviceIntelligenceCleaning {
                 Toggle(
                     "Filter Promo Images & Generate Alt-Text",
@@ -211,7 +207,7 @@ private extension SettingsView {
 
     func storageAndPrivacySection(bindable: Bindable<AppContainer>) -> some View {
         Section("Storage & Privacy") {
-            LabeledContent("Current Offline Cache", value: ByteCountFormatter.string(fromByteCount: diskUsageBytes, countStyle: .file))
+            LabeledContent("Offline Articles", value: ByteCountFormatter.string(fromByteCount: diskUsageBytes, countStyle: .file))
             Stepper(
                 "Storage Cap: \(DownloadSettings.formattedStorageCap(megabytes: container.downloadSettings.maxStorageBudgetMB))",
                 value: bindable.downloadSettings.maxStorageBudgetMB,
@@ -225,12 +221,12 @@ private extension SettingsView {
                         maxBytes: container.downloadSettings.maxStorageBytes,
                         database: container.database
                     )
-                    diskUsageBytes = await container.fileStore.totalDiskUsageBytes()
+                    diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
                     container.notifyLibraryChanged()
                 }
             }
-            Button("Clear Offline Cache...", role: .destructive) {
-                showClearCacheConfirm = true
+            Button("Clear Offline Articles...", role: .destructive) {
+                showClearArticlesConfirm = true
             }
         }
     }
@@ -265,7 +261,7 @@ private extension SettingsView {
         } header: {
             Text("iCloud & Local Backups")
         } footer: {
-            Text("iCloud Sync stores your bookmarks, read history, highlights, notes, and muted domains in your private iCloud database. Cached articles stay local on each device.")
+            Text("iCloud Sync stores your bookmarks, read history, highlights, notes, and muted domains in your private iCloud database. Downloaded articles stay local on each device.")
         }
     }
 

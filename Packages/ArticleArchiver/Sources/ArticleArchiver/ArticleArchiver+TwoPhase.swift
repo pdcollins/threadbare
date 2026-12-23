@@ -66,7 +66,25 @@ extension ArticleArchiver {
            let readme = await GitHubReadmeArchiver.fetchReadmePayload(
                for: repoTarget, session: session, settings: settings
            ) {
-            return try await stageGitHubReadmePayload(readme, originalURL: url, storyID: storyID, settings: settings)
+            return try await stageStructuredHTMLPayload(
+                StructuredStageInput(
+                    title: readme.title, byline: readme.byline, excerpt: readme.excerpt,
+                    html: readme.html, baseURL: readme.baseURL, originalURL: url
+                ),
+                storyID: storyID, settings: settings
+            )
+        }
+        if let chatTarget = SharedChatArchiver.parseTarget(from: url),
+           let chatPayload = await SharedChatArchiver.fetchPayload(
+               for: chatTarget, fallbackTitle: fallbackTitle, session: session, settings: settings
+           ) {
+            return try await stageStructuredHTMLPayload(
+                StructuredStageInput(
+                    title: chatPayload.title, byline: chatPayload.byline, excerpt: chatPayload.excerpt,
+                    html: chatPayload.html, baseURL: chatPayload.baseURL, originalURL: url
+                ),
+                storyID: storyID, settings: settings
+            )
         }
         if let pdfAbort = try await preflightPDFSizeIfNeeded(url: url, settings: settings), pdfAbort {
             return .unavailable(.commentsOnlyPaywalled)
@@ -151,49 +169,38 @@ extension ArticleArchiver {
     }
 }
 
+private struct StructuredStageInput: Sendable {
+    let title: String; let byline: String?; let excerpt: String?
+    let html: String; let baseURL: URL; let originalURL: URL
+}
+
 private struct StagedImageDownloadResult: Sendable {
-    let heroFilename: String?
-    let filesByKey: [String: String]
-    let totalBytes: Int64
+    let heroFilename: String?; let filesByKey: [String: String]; let totalBytes: Int64
 }
 
 private struct FinalizedOfflineDOM: Sendable {
-    let cleanHTML: String
-    let bodyText: String
-    let keptFilenames: Set<String>
+    let cleanHTML: String; let bodyText: String; let keptFilenames: Set<String>
 }
 
 private struct StagedImageTask: Sendable {
-    let stem: String
-    let canonicalKey: String
-    let candidates: [URL]
-    let isHero: Bool
+    let stem: String; let canonicalKey: String; let candidates: [URL]; let isHero: Bool
 }
 
 private extension ArticleArchiver {
-    func stageGitHubReadmePayload(
-        _ payload: GitHubReadmePayload,
-        originalURL: URL,
+    func stageStructuredHTMLPayload(
+        _ input: StructuredStageInput,
         storyID: Int,
         settings: DownloadSettings
     ) async throws -> RawFetchOutcome {
-        let data = Data(payload.html.utf8)
+        let data = Data(input.html.utf8)
         _ = try await fileStore.writeFile(data, storyID: storyID, filename: Self.rawHTMLFilename)
-        let stagedImages = await downloadStagedImages(
-            from: payload.html, baseURL: payload.baseURL, storyID: storyID, settings: settings
-        )
+        let stagedImages = await downloadStagedImages(from: input.html, baseURL: input.baseURL, storyID: storyID, settings: settings)
         let manifest = RawArticleManifest(
-            storyID: storyID,
-            sourceURL: originalURL,
-            fallbackTitle: payload.title,
-            rawHTMLFilename: Self.rawHTMLFilename,
-            heroImageFilename: nil,
+            storyID: storyID, sourceURL: input.originalURL, fallbackTitle: input.title,
+            rawHTMLFilename: Self.rawHTMLFilename, heroImageFilename: nil,
             imageFilesByCanonicalKey: stagedImages.filesByKey,
-            downloadedBytes: Int64(data.count) + stagedImages.totalBytes,
-            fetchedAt: .now,
-            presetByline: payload.byline,
-            presetExcerpt: payload.excerpt,
-            skipReadability: true
+            downloadedBytes: Int64(data.count) + stagedImages.totalBytes, fetchedAt: .now,
+            presetByline: input.byline, presetExcerpt: input.excerpt, skipReadability: true
         )
         let manifestData = try JSONEncoder().encode(manifest)
         _ = try await fileStore.writeFile(manifestData, storyID: storyID, filename: Self.rawManifestFilename)
@@ -201,29 +208,18 @@ private extension ArticleArchiver {
     }
 
     func stageRawHTMLPayload(
-        data: Data,
-        url: URL,
-        storyID: Int,
-        fallbackTitle: String,
-        settings: DownloadSettings
+        data: Data, url: URL, storyID: Int, fallbackTitle: String, settings: DownloadSettings
     ) async throws -> RawFetchOutcome {
         let html = String(bytes: data, encoding: .utf8) ?? String(bytes: data, encoding: .isoLatin1) ?? ""
-        if Self.looksLikeAntiBotChallenge(html) {
-            return .unavailable(.commentsOnlyPaywalled)
-        }
+        if Self.looksLikeAntiBotChallenge(html) { return .unavailable(.commentsOnlyPaywalled) }
 
         _ = try await fileStore.writeFile(data, storyID: storyID, filename: Self.rawHTMLFilename)
         let stagedImages = await downloadStagedImages(from: html, baseURL: url, storyID: storyID, settings: settings)
-
         let manifest = RawArticleManifest(
-            storyID: storyID,
-            sourceURL: url,
-            fallbackTitle: fallbackTitle,
-            rawHTMLFilename: Self.rawHTMLFilename,
-            heroImageFilename: stagedImages.heroFilename,
+            storyID: storyID, sourceURL: url, fallbackTitle: fallbackTitle,
+            rawHTMLFilename: Self.rawHTMLFilename, heroImageFilename: stagedImages.heroFilename,
             imageFilesByCanonicalKey: stagedImages.filesByKey,
-            downloadedBytes: Int64(data.count) + stagedImages.totalBytes,
-            fetchedAt: .now
+            downloadedBytes: Int64(data.count) + stagedImages.totalBytes, fetchedAt: .now
         )
         let manifestData = try JSONEncoder().encode(manifest)
         _ = try await fileStore.writeFile(manifestData, storyID: storyID, filename: Self.rawManifestFilename)

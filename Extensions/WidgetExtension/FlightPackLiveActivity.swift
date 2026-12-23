@@ -50,34 +50,42 @@ struct FlightPackLiveActivityWidget: Widget {
                 }
             } compactLeading: {
                 Image(systemName: iconName)
-                    .font(.system(size: 13, weight: .bold))
+                    .resizable()
+                    .scaledToFit()
+                    .fontWeight(.bold)
                     .foregroundStyle(accentColor)
+                    .frame(width: 12, height: 12)
+                    .frame(width: 18, height: 18)
                     .contentTransition(.identity)
-                    .frame(width: 20, height: 20)
+                    .transaction { $0.animation = nil }
             } compactTrailing: {
-                Group {
-                    if state.phase == .complete {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.green)
-                    } else {
-                        DynamicIslandProgressRing(progress: fraction, tint: accentColor)
-                    }
+                ZStack {
+                    Image(systemName: "checkmark.circle.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .foregroundStyle(.green)
+                        .frame(width: 15, height: 15)
+                        .opacity(state.phase == .complete ? 1 : 0)
+                    DynamicIslandProgressRing(progress: fraction, tint: accentColor)
+                        .opacity(state.phase == .complete ? 0 : 1)
                 }
+                .frame(width: 18, height: 18)
                 .contentTransition(.identity)
-                .frame(width: 20, height: 20)
+                .transaction { $0.animation = nil }
             } minimal: {
-                Group {
-                    if state.phase == .complete {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.green)
-                    } else {
-                        DynamicIslandProgressRing(progress: fraction, symbolName: iconName, tint: accentColor)
-                    }
+                ZStack {
+                    Image(systemName: "checkmark.circle.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .foregroundStyle(.green)
+                        .frame(width: 15, height: 15)
+                        .opacity(state.phase == .complete ? 1 : 0)
+                    DynamicIslandProgressRing(progress: fraction, symbolName: iconName, tint: accentColor)
+                        .opacity(state.phase == .complete ? 0 : 1)
                 }
+                .frame(width: 18, height: 18)
                 .contentTransition(.identity)
-                .frame(width: 20, height: 20)
+                .transaction { $0.animation = nil }
             }
         }
     }
@@ -240,18 +248,37 @@ private struct DynamicIslandProgressRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(tint.opacity(0.28), lineWidth: 2.5)
-            Circle()
-                .trim(from: 0, to: min(1, max(0.05, progress)))
-                .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
+                .inset(by: 1.25)
+                .stroke(tint.opacity(0.28), lineWidth: 2.2)
+            ArcProgressShape(progress: min(1, max(0.06, progress)), lineWidth: 2.2)
+                .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
             if let symbolName {
                 Image(systemName: symbolName)
-                    .font(.system(size: 9, weight: .bold))
+                    .resizable()
+                    .scaledToFit()
+                    .fontWeight(.bold)
                     .foregroundStyle(tint)
+                    .frame(width: 8, height: 8)
             }
         }
-        .frame(width: 20, height: 20)
+        .frame(width: 18, height: 18)
+    }
+}
+
+/// Draws a progress arc directly from -90° with no `.trim()` or `.rotationEffect()` affine transform,
+/// preventing SpringBoard's Dynamic Island compositor from spring-bouncing the icon on activity updates.
+private struct ArcProgressShape: Shape {
+    let progress: Double
+    let lineWidth: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = max(1, min(rect.width, rect.height) / 2 - lineWidth / 2)
+        let startAngle = Angle.degrees(-90)
+        let endAngle = Angle.degrees(-90 + 360 * progress)
+        path.addArc(center: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: false)
+        return path
     }
 }
 

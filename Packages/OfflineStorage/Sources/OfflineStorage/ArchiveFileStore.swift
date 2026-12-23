@@ -57,8 +57,22 @@ public actor ArchiveFileStore {
     }
 
     public func totalDiskUsageBytes() -> Int64 {
-        guard let enumerator = fileManager.enumerator(
-            at: rootURL,
+        Self.computeDirectoryBytes(at: rootURL)
+    }
+
+    /// Scans archive disk usage on a detached utility thread so Settings never blocks
+    /// behind active `writeFile` calls on the `ArchiveFileStore` actor during bulk downloads.
+    nonisolated public func calculateDiskUsageBytes() async -> Int64 {
+        let directory = rootURL
+        return await Task.detached(priority: .utility) {
+            Self.computeDirectoryBytes(at: directory)
+        }.value
+    }
+
+    nonisolated private static func computeDirectoryBytes(at directory: URL) -> Int64 {
+        let manager = FileManager.default
+        guard let enumerator = manager.enumerator(
+            at: directory,
             includingPropertiesForKeys: [.fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else { return 0 }

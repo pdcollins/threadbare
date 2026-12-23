@@ -14,6 +14,7 @@ struct RootNavigationView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedFeed: FeedType = .top
     @State private var compactPath: [Story] = []
+    @State private var isShowingComments = false
     @State private var showSettings = false
 
     var body: some View {
@@ -23,7 +24,11 @@ struct RootNavigationView: View {
                     StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, isSplitSidebar: false)
                         .toolbar { primaryFeedToolbar }
                         .navigationDestination(for: Story.self) { story in
-                            DuoStoryDetailView(story: story)
+                            DuoStoryDetailView(
+                                story: story,
+                                isShowingComments: $isShowingComments,
+                                expectedSizeClass: .compact
+                            )
                         }
                 }
             } else {
@@ -32,7 +37,11 @@ struct RootNavigationView: View {
                         .toolbar { primaryFeedToolbar }
                 } detail: {
                     if let story = selectedStory {
-                        DuoStoryDetailView(story: story)
+                        DuoStoryDetailView(
+                            story: story,
+                            isShowingComments: $isShowingComments,
+                            expectedSizeClass: .regular
+                        )
                     } else {
                         ContentUnavailableView(
                             "Select a Story",
@@ -51,6 +60,7 @@ struct RootNavigationView: View {
         .onChange(of: selectedStory) { _, newStory in
             if newStory == nil {
                 ReaderWebViewPool.shared.activeVisibleStoryID = nil
+                isShowingComments = false
             }
             guard horizontalSizeClass == .compact else { return }
             if let newStory {
@@ -161,28 +171,58 @@ private struct BulkDownloadToolbarButton: View {
     let onDownload: (Int?) -> Void
     let onCancel: () -> Void
 
-    var body: some View {
+    private var iconTransitionKey: Int {
         if let stage = bulkBox.stage {
-            Menu {
-                Button(role: .destructive, action: onCancel) {
-                    Label("Cancel Download", systemImage: "xmark.circle")
-                }
-            } label: {
-                bulkStageIcon(stage)
-            }
-        } else {
-            Menu {
-                ForEach([10, 20, 30, 50], id: \.self) { count in
-                    Button { onDownload(count) } label: {
-                        Label("Download Top \(count)", systemImage: "arrow.down.circle")
-                    }
-                }
-            } label: {
-                Label("Download Top \(defaultCount)", systemImage: "arrow.down.circle")
-            } primaryAction: {
-                onDownload(nil)
+            switch stage {
+            case .downloading: return 2
+            case .downloadedPendingProcessing: return 3
+            case .processing: return 4
             }
         }
+        switch bulkBox.bulkFeedback {
+        case .idle: return 0
+        case .checking: return 1
+        case .upToDate: return 5
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            if let stage = bulkBox.stage {
+                Menu {
+                    Button(role: .destructive, action: onCancel) {
+                        Label("Cancel Download", systemImage: "xmark.circle")
+                    }
+                } label: {
+                    bulkStageIcon(stage)
+                }
+                .transition(.scale(scale: 0.55).combined(with: .opacity))
+            } else if case let .checking(progress) = bulkBox.bulkFeedback {
+                CircularDownloadProgressIcon(progress: progress, symbolName: "arrow.down", tint: .orange, size: 22)
+                    .transition(.scale(scale: 0.55).combined(with: .opacity))
+                    .accessibilityLabel("Checking offline articles")
+            } else if bulkBox.bulkFeedback == .upToDate {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.green)
+                    .transition(.scale(scale: 0.55).combined(with: .opacity))
+                    .accessibilityLabel("Articles already saved offline")
+            } else {
+                Menu {
+                    ForEach([10, 20, 30, 50], id: \.self) { count in
+                        Button { onDownload(count) } label: {
+                            Label("Download \(count) Articles", systemImage: "arrow.down.circle")
+                        }
+                    }
+                } label: {
+                    Label("Download \(defaultCount) Articles", systemImage: "arrow.down.circle")
+                } primaryAction: {
+                    onDownload(nil)
+                }
+                .transition(.scale(scale: 0.55).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: iconTransitionKey)
     }
 
     @ViewBuilder

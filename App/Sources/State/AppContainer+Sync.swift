@@ -1,3 +1,4 @@
+@preconcurrency import ActivityKit
 import ArticleArchiver
 import AudioReader
 import Foundation
@@ -219,5 +220,109 @@ public extension AppContainer {
             downloadSettings.mutedDomains.append(domain)
         }
         notifyLibraryChanged()
+    }
+}
+
+extension AppContainer {
+    func startFlightPackActivity(totalStories: Int, usesAI: Bool) {
+        let initialState = FlightPackActivityAttributes.ContentState(
+            phase: .downloading, completedStories: 0, totalStories: totalStories,
+            currentTitle: "Downloading \(totalStories) articles...", usesIntelligence: usesAI
+        )
+        lastActivityKey = ""
+        activeFlightPackActivity = try? Activity.request(
+            attributes: FlightPackActivityAttributes(),
+            content: .init(state: initialState, staleDate: nil)
+        )
+    }
+
+    func finishFlightPackActivity(syncedCount: Int, usesAI: Bool) async {
+        let finalSummary = syncedCount > 0
+            ? "\(syncedCount) \(syncedCount == 1 ? "article" : "articles") & comments ready offline"
+            : "All articles are already saved offline"
+        let finalState = FlightPackActivityAttributes.ContentState(
+            phase: .complete, completedStories: max(1, syncedCount), totalStories: max(1, syncedCount),
+            currentTitle: finalSummary, usesIntelligence: usesAI
+        )
+        await activeFlightPackActivity?.end(
+            .init(state: finalState, staleDate: nil),
+            dismissalPolicy: .after(.now.addingTimeInterval(15))
+        )
+        activeFlightPackActivity = nil
+    }
+
+    func updateFlightPackActivity(progress: SyncProgress) async {
+        let key = "\(progress.phase.rawValue):\(progress.completed):\(progress.total)"
+        guard key != lastActivityKey else { return }
+        lastActivityKey = key
+
+        let activityPhase: FlightPackActivityPhase
+        let subtitle: String
+        switch progress.phase {
+        case .downloading:
+            activityPhase = .downloading
+            subtitle = progress.currentTitle
+        case .processing:
+            activityPhase = .processing
+            subtitle = progress.currentTitle
+        case .complete:
+            activityPhase = .complete
+            subtitle = progress.total > 0
+                ? "\(progress.total) \(progress.total == 1 ? "article" : "articles") & comments ready offline"
+                : "All articles are already saved offline"
+        }
+
+        let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
+        let updated = FlightPackActivityAttributes.ContentState(
+            phase: activityPhase,
+            completedStories: progress.completed,
+            totalStories: max(1, progress.total),
+            currentTitle: subtitle,
+            usesIntelligence: usesAI
+        )
+        await activeFlightPackActivity?.update(.init(state: updated, staleDate: nil))
+    }
+
+    func applySyncProgress(_ progress: SyncProgress) {
+        if progress.phase == .complete {
+            activeSyncProgress = nil
+            if progress.total > 0 {
+                for storyID in stageAnimator.activeStoryIDs {
+                    stageAnimator.reportCompleted(for: storyID)
+                }
+            }
+            scheduleLibraryRefresh()
+            return
+        }
+
+        if let queuedIDs = progress.queuedStoryIDs {
+            stageAnimator.transitionBulkCheckingToActiveDownload()
+            stageAnimator.reportStage(.downloading(progress: 0.12), for: StoryStageAnimator.bulkTrackID)
+            for storyID in queuedIDs where stageAnimator.currentStage(for: storyID) == nil {
+                stageAnimator.reportStage(.downloading(progress: 0.18), for: storyID)
+            }
+            return
+        }
+
+        if let sid = progress.storyID {
+            if let stage = progress.storyStage {
+                stageAnimator.reportStage(stage, for: sid)
+            } else {
+                stageAnimator.reportCompleted(for: sid)
+                scheduleLibraryRefresh()
+            }
+        }
+
+        let isNewPhase = activeSyncProgress?.phase != progress.phase
+        let isAdvancing = progress.completed >= (activeSyncProgress?.completed ?? 0)
+        if isNewPhase || isAdvancing {
+            activeSyncProgress = progress
+            let fraction = Double(progress.completed) / Double(max(1, progress.total))
+            if progress.phase == .processing {
+                stageAnimator.reportStage(.processing(progress: max(0.12, fraction)), for: StoryStageAnimator.bulkTrackID)
+            } else {
+                stageAnimator.reportStage(.downloading(progress: max(0.12, fraction)), for: StoryStageAnimator.bulkTrackID)
+            }
+        }
     }
 }

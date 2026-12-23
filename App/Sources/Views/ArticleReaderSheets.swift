@@ -65,7 +65,7 @@ struct ArticlePaywallBanner: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "lock.doc").foregroundStyle(.orange)
-            Text("Site blocked offline extraction. Comments are cached offline.")
+            Text("Site blocked offline extraction. Comments are saved offline.")
                 .font(.caption).lineLimit(2)
             Spacer()
             if let articleURL {
@@ -161,6 +161,47 @@ struct ArticleEditorialLoadingView: View {
                 }
                 .padding(.top, 8)
             }
+            .padding(22)
+        }
+    }
+}
+
+struct ArticleDiscussionOnlyPostView: View {
+    let story: Story
+    var onOpenComments: (() -> Void)?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("HACKER NEWS")
+                    .font(.caption2.bold())
+                    .tracking(1.1)
+                    .foregroundStyle(.orange)
+                Text(story.title)
+                    .font(.system(.title, design: .serif, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("by \(story.author) · ▲ \(story.score) · \(story.commentCount) \(story.commentCount == 1 ? "comment" : "comments")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Divider()
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("This is a Hacker News discussion post with no external article link.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if let onOpenComments {
+                        Button(action: onOpenComments) {
+                            Label(
+                                story.commentCount > 0 ? "Read \(story.commentCount) Comments" : "Open Comments",
+                                systemImage: "bubble.left.and.bubble.right"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(22)
         }
     }

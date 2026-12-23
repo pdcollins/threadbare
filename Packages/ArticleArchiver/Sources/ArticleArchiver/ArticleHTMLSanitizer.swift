@@ -20,7 +20,8 @@ public enum ArticleHTMLSanitizer {
 
     private static let chromeClassTokenKeywords: [String] = [
         "toc", "table-of-contents", "share-", "social-share", "social-links", "social-bar", "social-buttons",
-        "newsletter", "subscribe", "related", "breadcrumb", "cookie", "modal", "popup",
+        "newsletter-signup", "newsletter-form", "newsletter-box", "newsletter-cta", "newsletter-widget",
+        "subscribe-widget", "subscription-widget", "related", "breadcrumb", "cookie", "modal", "popup",
         "sidebar", "toolbar", "sr-only", "visually-hidden", "author-avatar", "author-image", "headshot"
     ]
 

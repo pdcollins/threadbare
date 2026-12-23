@@ -7,14 +7,16 @@ import SwiftUI
 /// and a unified article toolbar ordered: Comments → Listen → Share → Overflow Menu.
 struct DuoStoryDetailView: View {
     let story: Story
+    @Binding var isShowingComments: Bool
+    var expectedSizeClass: UserInterfaceSizeClass?
 
     @Environment(AppContainer.self) private var container
     @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @AppStorage("commentsPaneSide") private var commentsSideRaw: String = CommentsPaneSide.trailing.rawValue
-    @State private var isShowingComments = false
     @State private var containerSize: CGSize = .zero
     @State private var isSwappingSide = false
     @State private var portraitSheetDetent: PresentationDetent = .fraction(0.68)
@@ -30,29 +32,27 @@ struct DuoStoryDetailView: View {
     @State private var showHighlightSheet = false
     @State private var sharePayload: ShareSheetPayload?
 
-    private var isLandscapeWide: Bool {
-        containerSize.width > containerSize.height && containerSize.width >= 640
-    }
+    private var isLandscapeWide: Bool { containerSize.width > containerSize.height && containerSize.width >= 640 }
 
     private var commentsSide: CommentsPaneSide {
         get { CommentsPaneSide(rawValue: commentsSideRaw) ?? .trailing }
         nonmutating set { commentsSideRaw = newValue.rawValue }
     }
 
-    private var displayedCommentCount: Int {
-        max(comments.count, story.commentCount)
-    }
+    private var displayedCommentCount: Int { max(comments.count, story.commentCount) }
 
     private var portraitSheetBinding: Binding<Bool> {
         Binding(
-            get: { isShowingComments && !isLandscapeWide },
-            set: { if !$0 && !isLandscapeWide { isShowingComments = false } }
+            get: { containerSize.width > 0 && isShowingComments && !isLandscapeWide },
+            set: { newValue in
+                guard !newValue, !isLandscapeWide else { return }
+                if let expectedSizeClass, horizontalSizeClass != expectedSizeClass { return }
+                isShowingComments = false
+            }
         )
     }
 
-    private var drawerSpring: Animation {
-        .spring(response: 0.32, dampingFraction: 0.88, blendDuration: 0.08)
-    }
+    private var drawerSpring: Animation { .spring(response: 0.32, dampingFraction: 0.88, blendDuration: 0.08) }
 
     var body: some View {
         let drawerWidth = min(430, max(320, containerSize.width * 0.45))
@@ -63,7 +63,8 @@ struct DuoStoryDetailView: View {
                 viewMode: $readerMode,
                 hasWebArchive: $hasWebArchive,
                 archive: $archive,
-                storyDirectory: $storyDirectory
+                storyDirectory: $storyDirectory,
+                onOpenComments: { performAnimated { isShowingComments = true } }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
