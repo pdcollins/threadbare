@@ -30,6 +30,16 @@ import Testing
     #expect(ArticleArchiver.imageFileExtension(mimeType: nil, url: URL(string: "https://example.com/image")!) == "jpg")
 }
 
+@Test func extractsHeroImageFromOpenGraphMeta() {
+    let html = """
+    <html><head>
+      <meta property="og:image" content="/images/hero.png" />
+    </head><body><p>Article</p></body></html>
+    """
+    let hero = ArticleArchiver.extractHeroImageURL(from: html, baseURL: URL(string: "https://example.com/post")!)
+    #expect(hero?.absoluteString == "https://example.com/images/hero.png")
+}
+
 @Test func downloadSettingsDefaultsAndByteCalculations() throws {
     let settings = DownloadSettings()
     #expect(settings.maxPDFBytes == 15 * 1_024 * 1_024)
