@@ -138,7 +138,7 @@ private extension ReaderStylesheet {
         font-variant-numeric: tabular-nums;
       }
 
-      blockquote.tb-social, .tb-social {
+      blockquote.tb-post-card, .tb-post-card {
         background: var(--surface);
         border: 1px solid var(--hairline);
         border-left: 3px solid var(--accent);
@@ -147,7 +147,7 @@ private extension ReaderStylesheet {
         margin: 1.35em 0;
         color: var(--text);
       }
-      .tb-social::before {
+      .tb-post-card::before {
         content: "SOCIAL POST";
         display: block;
         font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
@@ -159,17 +159,22 @@ private extension ReaderStylesheet {
       }
 
       /* Dedicated Apple News-style embedded Tweet / X cards */
-      .tb-tweet {
+      blockquote.tb-tweet, .tb-tweet {
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        border-radius: 16px;
         padding: 16px 18px 14px;
+        margin: 1.35em 0;
+        color: var(--text);
         font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
       }
-      .tb-tweet-header {
+      .tb-tweet-top {
         display: flex;
         align-items: center;
         gap: 11px;
-        margin-bottom: 12px;
+        margin: 0 0 12px 0 !important;
       }
-      .tb-tweet-avatar {
+      .tb-tweet-badge {
         width: 36px;
         height: 36px;
         border-radius: 50%;
@@ -183,7 +188,7 @@ private extension ReaderStylesheet {
         justify-content: center;
         flex-shrink: 0;
       }
-      .tb-tweet-author {
+      .tb-tweet-identity {
         display: flex;
         flex-direction: column;
         min-width: 0;
@@ -221,12 +226,12 @@ private extension ReaderStylesheet {
       .tb-tweet-body p { margin: 0 0 0.7em 0; }
       .tb-tweet-body p:last-child { margin-bottom: 0; }
       .tb-tweet-body img { border-radius: 12px; margin: 10px 0 4px; }
-      .tb-tweet-footer {
+      .tb-tweet-meta {
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        margin-top: 12px;
+        margin: 12px 0 0 0 !important;
         padding-top: 10px;
         border-top: 1px solid var(--hairline);
         font-size: 12px;

@@ -119,18 +119,20 @@ public final class AppContainer {
         libraryRevision += 1
     }
 
-    /// Immediately starts downloading, sanitizing, and AI-cleaning Top N stories while the app is open
-    /// (instead of being deferred by iOS background task scheduling), with Live Activity and background-time grace.
-    public func triggerFlightPackDownload() {
+    /// Immediately starts downloading, sanitizing, and processing Top N stories while the app is open
+    /// (works on cellular regardless of background Wi-Fi Only preference).
+    public func triggerFlightPackDownload(count: Int? = nil) {
         guard activeSyncProgress == nil else { return }
+        let targetCount = count ?? downloadSettings.storiesPerSync
         activeSyncProgress = SyncProgress(
+            phase: .downloading,
             completed: 0,
-            total: downloadSettings.storiesPerSync,
-            currentTitle: "Fetching top stories..."
+            total: targetCount,
+            currentTitle: "Fetching top \(targetCount) stories..."
         )
 
         activeFlightPackTask = Task { [weak self] in
-            let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "ThreadbareFlightPack") { [weak self] in
+            let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "ThreadbareBulkDownload") { [weak self] in
                 Task { @MainActor in self?.cancelFlightPackDownload() }
             }
             defer {
@@ -138,7 +140,7 @@ public final class AppContainer {
                     UIApplication.shared.endBackgroundTask(bgTaskID)
                 }
             }
-            await self?.runFlightPackDownload(interactive: true, onSystemProgress: nil)
+            await self?.runFlightPackDownload(interactive: true, storyCountOverride: targetCount, onSystemProgress: nil)
         }
     }
 
@@ -195,23 +197,27 @@ public final class AppContainer {
 
     public func runFlightPackDownload(
         interactive: Bool = false,
+        storyCountOverride: Int? = nil,
         onSystemProgress: (@Sendable (SyncProgress) -> Void)?
     ) async {
+        var effectiveSettings = downloadSettings
+        if let storyCountOverride {
+            effectiveSettings.storiesPerSync = storyCountOverride
+        }
+        if interactive {
+            effectiveSettings.wifiOnly = false
+            effectiveSettings.respectLowDataMode = false
+        }
+
         let initialState = FlightPackActivityAttributes.ContentState(
             completedStories: 0,
-            totalStories: downloadSettings.storiesPerSync,
-            currentTitle: "Starting download..."
+            totalStories: effectiveSettings.storiesPerSync,
+            currentTitle: "Downloading top \(effectiveSettings.storiesPerSync) stories..."
         )
         activeFlightPackActivity = try? Activity.request(
             attributes: FlightPackActivityAttributes(),
             content: .init(state: initialState, staleDate: nil)
         )
-
-        var effectiveSettings = downloadSettings
-        if interactive {
-            effectiveSettings.wifiOnly = false
-            effectiveSettings.respectLowDataMode = false
-        }
 
         _ = try? await syncCoordinator.syncTopStories(settings: effectiveSettings) { progress in
             onSystemProgress?(progress)
@@ -241,8 +247,23 @@ public final class AppContainer {
         await activeFlightPackActivity?.update(.init(state: updated, staleDate: nil))
     }
 
+    private func persistDownloadSettings() {
+        if let data = try? JSONEncoder().encode(downloadSettings) {
+            UserDefaults.standard.set(data, forKey: "downloadSettings")
+        }
+        backgroundSync.scheduleBackgroundTasks(settings: downloadSettings)
+    }
+
+    private func persistTypography() {
+        if let data = try? JSONEncoder().encode(typography) {
+            UserDefaults.standard.set(data, forKey: "readerTypography")
+        }
+    }
+}
+
+public extension AppContainer {
     /// Two-way opt-in CloudKit Private DB merge (fetch remote -> merge locally -> push combined).
-    public func syncWithPrivateCloud() async throws {
+    func syncWithPrivateCloud() async throws {
         guard iCloudSyncEnabled else { return }
         if let remote = try await cloudSync.fetchMetadataSnapshot() {
             try await repository.applyRestoredMetadata(
@@ -265,7 +286,7 @@ public final class AppContainer {
         notifyLibraryChanged()
     }
 
-    public func restoreJSONBackup(from url: URL) async throws {
+    func restoreJSONBackup(from url: URL) async throws {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
@@ -279,18 +300,5 @@ public final class AppContainer {
             downloadSettings.mutedDomains.append(domain)
         }
         notifyLibraryChanged()
-    }
-
-    private func persistDownloadSettings() {
-        if let data = try? JSONEncoder().encode(downloadSettings) {
-            UserDefaults.standard.set(data, forKey: "downloadSettings")
-        }
-        backgroundSync.scheduleBackgroundTasks(settings: downloadSettings)
-    }
-
-    private func persistTypography() {
-        if let data = try? JSONEncoder().encode(typography) {
-            UserDefaults.standard.set(data, forKey: "readerTypography")
-        }
     }
 }

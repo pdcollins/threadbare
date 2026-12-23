@@ -77,12 +77,7 @@ extension OfflineSyncCoordinator {
         onProgress: (@Sendable (SyncProgress) async -> Void)?
     ) async -> Int {
         guard !stagedItems.isEmpty else { return 0 }
-        let allowWebArchive: Bool
-        if settings.archiveMode == .fullWebArchive {
-            allowWebArchive = await isNetworkPermitted(settings: settings)
-        } else {
-            allowWebArchive = false
-        }
+        let allowWebArchive = await isNetworkPermitted(settings: settings)
         var processedCount = 0
 
         for (index, item) in stagedItems.enumerated() {

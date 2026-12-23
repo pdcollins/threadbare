@@ -2,6 +2,7 @@ import ArticleArchiver
 import AudioReader
 import HNCore
 import SwiftUI
+import UIKit
 
 struct StoryFeedView: View {
     @Binding var selectedFeed: FeedType
@@ -9,6 +10,7 @@ struct StoryFeedView: View {
 
     @Environment(AppContainer.self) private var container
     @Environment(AudioReaderController.self) private var audioReader
+    @Environment(\.openURL) private var openURL
     @State private var stories: [Story] = []
     @State private var readingMinutesByStoryID: [Int: Int] = [:]
     @State private var searchText = ""
@@ -23,10 +25,6 @@ struct StoryFeedView: View {
         var id: String { rawValue }
     }
 
-    private var offlineReadyCount: Int {
-        stories.filter { $0.offlineStatus.isAvailableOffline }.count
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             Picker("Filter", selection: $filterMode) {
@@ -36,10 +34,11 @@ struct StoryFeedView: View {
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 6)
+            .padding(.vertical, 8)
 
-            quickDownloadHeader
+            if let progress = container.activeSyncProgress {
+                activeSyncBanner(progress)
+            }
 
             List(stories, selection: $selectedStory) { story in
                 NavigationLink(value: story) {
@@ -54,6 +53,7 @@ struct StoryFeedView: View {
                     )
                 }
                 .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
+                .contextMenu { storyContextMenu(for: story) }
                 .swipeActions(edge: .trailing) {
                     Button {
                         Task { await container.archiveStoryImmediately(story) }
@@ -102,7 +102,6 @@ struct StoryFeedView: View {
                     Label(selectedFeed.displayName, systemImage: "line.3.horizontal.decrease.circle")
                 }
             }
-            flightPackToolbarItem
         }
         .task(id: selectedFeed) {
             await reloadLocal()
@@ -121,82 +120,65 @@ struct StoryFeedView: View {
         }
     }
 
-    @ViewBuilder
-    private var quickDownloadHeader: some View {
-        if let progress = container.activeSyncProgress {
-            let isOfflineProcessing = progress.phase == .processing
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Image(systemName: isOfflineProcessing ? "checkmark.icloud.fill" : "arrow.down.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(isOfflineProcessing ? .green : .orange)
-                    Text(isOfflineProcessing
-                        ? "Offline Ready · Cleaning \(progress.completed)/\(progress.total)"
-                        : "Downloading \(progress.completed)/\(progress.total)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                    Text(progress.currentTitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Button("Cancel") { container.cancelFlightPackDownload() }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.orange)
-                }
-                ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
-                    .tint(isOfflineProcessing ? .green : .orange)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(Color(.secondarySystemBackground))
-        } else {
-            HStack(spacing: 10) {
-                Button {
-                    container.triggerFlightPackDownload()
-                } label: {
-                    Label(
-                        "Download Top \(container.downloadSettings.storiesPerSync)",
-                        systemImage: "arrow.down.circle.fill"
-                    )
-                    .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
-                .controlSize(.small)
-
-                Spacer(minLength: 4)
-
-                Text("\(offlineReadyCount) offline")
-                    .font(.caption.monospacedDigit())
+    private func activeSyncBanner(_ progress: SyncProgress) -> some View {
+        let isOfflineProcessing = progress.phase == .processing
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: isOfflineProcessing ? "checkmark.icloud.fill" : "arrow.down.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(isOfflineProcessing ? .green : .orange)
+                Text(isOfflineProcessing
+                    ? "Offline Ready · Processing \(progress.completed)/\(progress.total)"
+                    : "Downloading \(progress.completed)/\(progress.total)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                Text(progress.currentTitle)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button("Cancel") { container.cancelFlightPackDownload() }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.orange)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 6)
+            ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
+                .tint(isOfflineProcessing ? .green : .orange)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color(.secondarySystemBackground))
+    }
+
+    @ViewBuilder
+    private func storyContextMenu(for story: Story) -> some View {
+        let shareURL = story.url ?? story.hackerNewsWebURL
+        Button { Task { await container.archiveStoryImmediately(story) } } label: {
+            Label(story.offlineStatus.isAvailableOffline ? "Re-download Offline" : "Download for Offline", systemImage: "arrow.down.circle")
+        }
+        Button { Task { await toggleBookmark(story) } } label: {
+            Label(story.isBookmarked ? "Remove Bookmark" : "Bookmark", systemImage: story.isBookmarked ? "bookmark.slash" : "bookmark")
+        }
+        Button { Task { await listenToStory(story) } } label: {
+            Label("Listen Offline", systemImage: "headphones")
+        }
+        Divider()
+        ShareLink(item: shareURL) { Label("Share Link", systemImage: "square.and.arrow.up") }
+        Button { UIPasteboard.general.url = shareURL } label: { Label("Copy Link", systemImage: "doc.on.doc") }
+        if let articleURL = story.url {
+            Button { openURL(articleURL) } label: { Label("Open in Safari", systemImage: "safari") }
+        }
+        Button { openURL(story.hackerNewsWebURL) } label: { Label("Open on Hacker News", systemImage: "arrow.up.right.square") }
+        if let domain = story.domain, !domain.isEmpty {
+            Divider()
+            Button(role: .destructive) { muteDomain(domain) } label: { Label("Mute \(domain)", systemImage: "eye.slash") }
         }
     }
 
-    @ToolbarContentBuilder
-    private var flightPackToolbarItem: some ToolbarContent {
-        if #available(iOS 27.0, *) {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    container.triggerFlightPackDownload()
-                } label: {
-                    Label("Download Top Stories", systemImage: "airplane.circle")
-                }
-                .disabled(container.activeSyncProgress != nil)
-            }
-            .visibilityPriority(.high)
-        } else {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    container.triggerFlightPackDownload()
-                } label: {
-                    Label("Download Top Stories", systemImage: "airplane.circle")
-                }
-                .disabled(container.activeSyncProgress != nil)
-            }
+    private func muteDomain(_ domain: String) {
+        let clean = domain.lowercased()
+        if !container.downloadSettings.mutedDomains.contains(clean) {
+            container.downloadSettings.mutedDomains.append(clean)
+            container.notifyLibraryChanged()
         }
     }
 

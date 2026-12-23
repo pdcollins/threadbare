@@ -6,12 +6,16 @@ import WidgetKit
 struct FlightPackLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: FlightPackActivityAttributes.self) { context in
-            // Lock Screen / Notification Center Banner
+            let isProcessing = context.state.currentTitle.hasPrefix("Processing")
+            let iconName = isProcessing ? "sparkles" : "arrow.down.circle.fill"
+            let headerTitle = isProcessing ? "Processing Offline" : "Downloading Articles"
+            let accentColor: Color = isProcessing ? .green : .orange
+
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("Downloading HN Flight Pack", systemImage: "airplane.circle.fill")
+                    Label(headerTitle, systemImage: iconName)
                         .font(.subheadline.bold())
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(accentColor)
                     Spacer()
                     Text("\(context.state.completedStories)/\(context.state.totalStories)")
                         .font(.caption.monospacedDigit())
@@ -20,7 +24,7 @@ struct FlightPackLiveActivityWidget: Widget {
                     value: Double(context.state.completedStories),
                     total: Double(max(1, context.state.totalStories))
                 )
-                .tint(.orange)
+                .tint(accentColor)
                 Text(context.state.currentTitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -28,11 +32,15 @@ struct FlightPackLiveActivityWidget: Widget {
             }
             .padding()
         } dynamicIsland: { context in
-            DynamicIsland {
+            let isProcessing = context.state.currentTitle.hasPrefix("Processing")
+            let iconName = isProcessing ? "sparkles" : "arrow.down.circle.fill"
+            let accentColor: Color = isProcessing ? .green : .orange
+
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("Flight Pack", systemImage: "airplane.circle.fill")
+                    Label(isProcessing ? "Processing" : "Downloading", systemImage: iconName)
                         .font(.caption.bold())
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(accentColor)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Text("\(context.state.completedStories)/\(context.state.totalStories)")
@@ -44,19 +52,19 @@ struct FlightPackLiveActivityWidget: Widget {
                             value: Double(context.state.completedStories),
                             total: Double(max(1, context.state.totalStories))
                         )
-                        .tint(.orange)
+                        .tint(accentColor)
                         Text(context.state.currentTitle)
                             .font(.caption2)
                             .lineLimit(1)
                     }
                 }
             } compactLeading: {
-                Image(systemName: "airplane.circle.fill").foregroundStyle(.orange)
+                Image(systemName: iconName).foregroundStyle(accentColor)
             } compactTrailing: {
                 Text("\(context.state.completedStories)/\(context.state.totalStories)")
                     .font(.caption2.monospacedDigit())
             } minimal: {
-                Image(systemName: "airplane.circle.fill").foregroundStyle(.orange)
+                Image(systemName: iconName).foregroundStyle(accentColor)
             }
         }
     }

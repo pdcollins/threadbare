@@ -273,8 +273,14 @@ private extension ArticleArchiver {
 
     static func extractImageDownloadTasks(from html: String, baseURL: URL) -> [StagedImageTask] {
         guard let doc = try? SwiftSoup.parse(html, baseURL.absoluteString) else { return [] }
-        let container: Element? = (try? doc.select("article, main, [role=main]").first()) ?? doc.body()
-        let imgElements = Array(((try? container?.select("img").array()) ?? []).prefix(36))
+        let stripSelectors = [
+            "nav", "aside", "header", "footer", "[class*=sidebar]", "[id*=sidebar]",
+            "[class*=widget]", "[class*=related]", "[class*=teaser-feed]", "[role=complementary]"
+        ]
+        for selector in stripSelectors { _ = try? doc.select(selector).remove() }
+        let container: Element? = (try? doc.select("article, .entry-content, .post-content, [itemprop=articleBody], main, [role=main]").first())
+            ?? doc.body()
+        let imgElements = Array(((try? container?.select("img").array()) ?? []).prefix(120))
         let resolved: [ObjectIdentifier: [URL]] = Dictionary(
             uniqueKeysWithValues: imgElements.map { (ObjectIdentifier($0), resolveFullResImageCandidates(for: $0, baseURL: baseURL)) }
         )
@@ -288,7 +294,7 @@ private extension ArticleArchiver {
                 tasks.append(StagedImageTask(stem: "hero", canonicalKey: heroKey, candidates: [heroURL], isHero: true))
             }
         }
-        for (index, img) in imgElements.enumerated() where tasks.count < 25 {
+        for (index, img) in imgElements.enumerated() where tasks.count < 60 {
             guard let primary = resolved[ObjectIdentifier(img)]?.first else { continue }
             let key = canonicalImageKey(for: primary)
             guard !repeatedKeys.contains(key), seenKeys.insert(key).inserted else { continue }
@@ -305,7 +311,7 @@ private extension ArticleArchiver {
         settings: DownloadSettings
     ) async throws -> FinalizedOfflineDOM {
         let doc = try SwiftSoup.parse(contentHTML, manifest.sourceURL.absoluteString)
-        let images = Array(try doc.select("img").array().prefix(30))
+        let images = Array(try doc.select("img").array().prefix(60))
         let resolved: [ObjectIdentifier: [URL]] = Dictionary(
             uniqueKeysWithValues: images.map { (ObjectIdentifier($0), resolveFullResImageCandidates(for: $0, baseURL: manifest.sourceURL)) }
         )

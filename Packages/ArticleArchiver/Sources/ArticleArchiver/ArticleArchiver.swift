@@ -324,10 +324,6 @@ extension ArticleArchiver {
         plainText: String,
         settings: DownloadSettings
     ) async -> WebArchiveCaptureResult {
-        let needsSPAFallback = plainText.trimmingCharacters(in: .whitespacesAndNewlines).count < 120
-        guard settings.archiveMode == .fullWebArchive || needsSPAFallback else {
-            return WebArchiveCaptureResult(filename: nil, bytes: 0, status: .readerCached)
-        }
         guard let archiveData = try? await captureWebArchive(
             url: url,
             stripTrackers: settings.stripTrackersBeforeArchive

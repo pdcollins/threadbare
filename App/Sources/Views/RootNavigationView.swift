@@ -6,22 +6,15 @@ import SwiftUI
 /// - Unfolded (7.6" inner display): Two-column NavigationSplitView (Feed + Book-Pose Detail).
 struct RootNavigationView: View {
     @Binding var selectedStory: Story?
+    @Environment(AppContainer.self) private var container
     @State private var selectedFeed: FeedType = .top
     @State private var showSettings = false
-    @State private var showHighlights = false
 
     var body: some View {
         NavigationSplitView {
             StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory)
                 .toolbar {
-                    ToolbarItemGroup(placement: .primaryAction) {
-                        Button { showHighlights = true } label: {
-                            Label("Highlights", systemImage: "highlighter")
-                        }
-                        Button { showSettings = true } label: {
-                            Label("Settings", systemImage: "gearshape")
-                        }
-                    }
+                    primaryFeedToolbar
                 }
         } detail: {
             if let story = selectedStory {
@@ -40,15 +33,48 @@ struct RootNavigationView: View {
         .sheet(isPresented: $showSettings) {
             SettingsView()
         }
-        .sheet(isPresented: $showHighlights) {
-            NavigationStack {
-                HighlightsListView()
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showHighlights = false }
-                        }
-                    }
+    }
+
+    @ToolbarContentBuilder
+    private var primaryFeedToolbar: some ToolbarContent {
+        if #available(iOS 27.0, *) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                settingsButton
+                bulkDownloadMenuButton
+            }
+            .visibilityPriority(.high)
+        } else {
+            ToolbarItemGroup(placement: .primaryAction) {
+                settingsButton
+                bulkDownloadMenuButton
             }
         }
+    }
+
+    private var settingsButton: some View {
+        Button { showSettings = true } label: {
+            Label("Settings", systemImage: "gearshape")
+        }
+    }
+
+    /// Single tap downloads the user's configured Top N stories; long-press lets the user choose Top 10 / 20 / 30 / 50.
+    private var bulkDownloadMenuButton: some View {
+        Menu {
+            ForEach([10, 20, 30, 50], id: \.self) { count in
+                Button {
+                    container.triggerFlightPackDownload(count: count)
+                } label: {
+                    Label("Download Top \(count)", systemImage: "arrow.down.circle")
+                }
+            }
+        } label: {
+            Label(
+                "Download Top \(container.downloadSettings.storiesPerSync)",
+                systemImage: "arrow.down.circle"
+            )
+        } primaryAction: {
+            container.triggerFlightPackDownload()
+        }
+        .disabled(container.activeSyncProgress != nil)
     }
 }

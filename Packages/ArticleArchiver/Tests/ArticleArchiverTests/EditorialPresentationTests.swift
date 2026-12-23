@@ -60,7 +60,7 @@ import Testing
     let cleaned = try doc.body()?.html() ?? ""
 
     #expect(try doc.select(".tb-card.tb-tweet").size() == 1)
-    #expect(try doc.select(".tb-tweet-avatar").text() == "S")
+    #expect(try doc.select(".tb-tweet-badge").text() == "S")
     #expect(try doc.select(".tb-tweet-name").text() == "SpaceX")
     #expect(try doc.select(".tb-tweet-handle").text() == "@SpaceX")
     #expect(try doc.select(".tb-tweet-date").text() == "December 22, 2026")
@@ -68,6 +68,49 @@ import Testing
     #expect(!cleaned.contains("ref_src"))
     #expect(!cleaned.contains("pic.twitter.com/xyz"))
     #expect(cleaned.contains("Tower has caught Ship 43!"))
+}
+
+@Test @MainActor func spaceComSeeMoreTweetCardSurvivesReadabilityAndResolvesRealHandle() async throws {
+    let html = """
+    <!doctype html><html><head><title>Starship Flight 16</title></head><body><article>
+      <p>SpaceX CEO Elon Musk hailed the team on <a href="https://x.com/elonmusk/status/2135465970013499459">X today</a> after the historic catch of both vehicles.</p>
+      <div class="see-more see-more--clipped" id="elk-2135465970013499459"><figure><blockquote class="twitter-tweet hawk-ignore" data-lang="en" cite="https://twitter.com/cantworkitout/status/2135465970013499459"><p lang="en" dir="ltr">Today marks the first time in history that an orbital rocket has been recovered in its entirety!! https://t.co/abc123<a href="https://twitter.com/cantworkitout/status/2135465970013499459">December 22, 2026</a></p></blockquote></figure></div>
+      <p>Engineers celebrated at Starbase as telemetry confirmed both the booster and ship remained structurally intact after touchdown.</p>
+      <div class="panel-pane pane-views-panes pane-blog-related-content-panel-pane-1">
+        <h2 class="pane-title">Related Updates</h2>
+        <article class="node node--teaser"><h3><a href="/other">Unrelated EFF Teaser</a></h3><p>Lots of unrelated teaser summary text here.</p></article>
+      </div>
+    </article></body></html>
+    """
+    let bridge = ReadabilityBridge()
+    let extracted = try await bridge.extract(html: html, baseURL: URL(string: "https://www.space.com/news/live/starship")!)
+    let content = try #require(extracted?.contentHTML)
+    let doc = try SwiftSoup.parse(content)
+    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Starship Flight 16")
+    let cleaned = try doc.body()?.html() ?? ""
+
+    #expect(try doc.select(".tb-tweet").size() == 1)
+    #expect(try doc.select(".tb-tweet-handle").text() == "@elonmusk")
+    #expect(try doc.select(".tb-tweet-date").text() == "December 22, 2026")
+    #expect(cleaned.contains("https://x.com/elonmusk/status/2135465970013499459"))
+    #expect(!cleaned.contains("cantworkitout"))
+    #expect(!cleaned.contains("https://t.co/abc123"))
+    #expect(!cleaned.contains("Related Updates"))
+    #expect(!cleaned.contains("Unrelated EFF Teaser"))
+}
+
+@Test func storageCapFormattingAndDownloadDefaults() {
+    #expect(DownloadSettings.formattedStorageCap(megabytes: 500) == "500 MB")
+    #expect(DownloadSettings.formattedStorageCap(megabytes: 900) == "900 MB")
+    #expect(DownloadSettings.formattedStorageCap(megabytes: 1_000) == "1 GB")
+    #expect(DownloadSettings.formattedStorageCap(megabytes: 1_100) == "1.1 GB")
+    #expect(DownloadSettings.formattedStorageCap(megabytes: 2_000) == "2 GB")
+
+    let defaults = DownloadSettings()
+    #expect(defaults.cadence == .daily)
+    #expect(defaults.storiesPerSync == 10)
+    #expect(defaults.maxCommentsPerStory == 10_000)
+    #expect(defaults.archiveMode == .fullWebArchive)
 }
 
 @Test func sanitizerNormalizesGluedNYTimesDatesAndStripsEFFRelatedArticles() throws {

@@ -9,27 +9,34 @@ public struct ParsedTweet: Sendable, Equatable {
     public let permalinkURL: URL?
 }
 
-/// Converts embedded Twitter / X oEmbed `<blockquote>` elements (and generic X status quotes)
-/// into structured, Apple News-style `.tb-tweet` cards with monogram avatar, author + `@handle`,
-/// clean body copy, date footer, and tracking-stripped permalink.
+/// Converts embedded Twitter / X oEmbed `<blockquote>` elements (including Space.com / FutureCDN
+/// `.see-more` / `<figure>` wrappers and `cite="..."` quotes) into structured `.tb-card.tb-tweet`
+/// `<blockquote>` cards that survive `Readability.js` cleanly.
 public enum TweetCardFormatter {
     public static let preservedClasses: [String] = [
-        "tb-tweet", "tb-tweet-header", "tb-tweet-avatar", "tb-tweet-author",
+        "tb-tweet", "tb-tweet-top", "tb-tweet-badge", "tb-tweet-identity",
         "tb-tweet-name", "tb-tweet-handle", "tb-tweet-logo",
-        "tb-tweet-body", "tb-tweet-footer", "tb-tweet-date", "tb-tweet-permalink"
+        "tb-tweet-body", "tb-tweet-meta", "tb-tweet-date", "tb-tweet-permalink"
     ]
 
-    /// Transforms any embedded Twitter/X posts inside `doc` into `.tb-card.tb-tweet` markup.
+    private static let placeholderHandles: Set<String> = [
+        "cantworkitout", "i", "user", "twitter", "x", "status", "web"
+    ]
+
+    /// Transforms any embedded Twitter/X posts inside `doc` into `.tb-card.tb-tweet` blockquotes.
     public static func formatEmbeddedTweets(in doc: Document) {
+        let handlesByStatusID = indexRealHandlesByStatusID(in: doc)
         let selector = "blockquote.twitter-tweet, blockquote[class*=twitter-tweet], [data-tweet-id], blockquote"
         let candidates = (try? doc.select(selector).array()) ?? []
 
         for element in candidates where element.parent() != nil {
             if element.hasClass("tb-tweet") { continue }
-            guard isTweetElement(element), let parsed = parseTweet(from: element) else { continue }
+            guard isTweetElement(element),
+                  let parsed = parseTweet(from: element, handlesByStatusID: handlesByStatusID) else { continue }
             let cardHTML = renderCardHTML(parsed)
-            _ = try? element.after(cardHTML)
-            try? element.remove()
+            let replacementTarget = outermostTweetWrapper(for: element)
+            _ = try? replacementTarget.after(cardHTML)
+            try? replacementTarget.remove()
         }
     }
 
@@ -39,6 +46,10 @@ public enum TweetCardFormatter {
             return true
         }
         guard element.tagName().lowercased() == "blockquote" else { return false }
+        let cite = ((try? element.attr("cite")) ?? "").lowercased()
+        if (cite.contains("twitter.com/") || cite.contains("x.com/")) && cite.contains("/status/") {
+            return true
+        }
         let html = (try? element.html()) ?? ""
         if html.contains("twitter.com/") || html.contains("x.com/") {
             return true
@@ -47,14 +58,18 @@ public enum TweetCardFormatter {
         return text.range(of: #"(?:—|--)\s+.+\(@[A-Za-z0-9_]{1,30}\)"#, options: .regularExpression) != nil
     }
 
-    public static func parseTweet(from element: Element) -> ParsedTweet? {
+    public static func parseTweet(
+        from element: Element,
+        handlesByStatusID: [String: String] = [:]
+    ) -> ParsedTweet? {
         let links = (try? element.select("a[href]").array()) ?? []
         let statusLink = links.last { link in
             let href = ((try? link.attr("href")) ?? "").lowercased()
             return (href.contains("twitter.com/") || href.contains("x.com/")) && href.contains("/status/")
         }
 
-        let permalink = statusLink.flatMap { cleanStatusURL((try? $0.attr("href")) ?? "") }
+        let rawStatusURL = (try? statusLink?.attr("href")) ?? (try? element.attr("cite")) ?? ""
+        let permalink = resolveCanonicalStatusURL(rawStatusURL, handlesByStatusID: handlesByStatusID)
         let dateFromLink = statusLink.flatMap { try? $0.text() }?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let fullText = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,7 +79,7 @@ public enum TweetCardFormatter {
         let bodyHTML = extractCleanBodyHTML(from: element, statusLink: statusLink)
         guard !bodyHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
 
-        let dateText = (dateFromLink?.isEmpty == false && dateFromLink?.count ?? 0 <= 40) ? dateFromLink : nil
+        let dateText = (dateFromLink?.isEmpty == false && (dateFromLink?.count ?? 0) <= 40) ? dateFromLink : nil
         return ParsedTweet(
             displayName: displayName,
             handle: handle,
@@ -74,6 +89,7 @@ public enum TweetCardFormatter {
         )
     }
 
+    /// Uses `<blockquote>` as the outer element so `Readability.js` preserves the full card verbatim.
     public static func renderCardHTML(_ tweet: ParsedTweet) -> String {
         let initial = String(tweet.displayName.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased()
         let safeInitial = escapeHTML(initial.isEmpty ? "X" : initial)
@@ -88,26 +104,73 @@ public enum TweetCardFormatter {
             let safeHref = escapeHTML(permalink.absoluteString)
             footerParts.append("<a class=\"tb-tweet-permalink\" href=\"\(safeHref)\">View on X &#8599;</a>")
         }
-        let footerHTML = footerParts.isEmpty ? "" : "<div class=\"tb-tweet-footer\">\(footerParts.joined())</div>"
+        let metaHTML = footerParts.isEmpty ? "" : "<p class=\"tb-tweet-meta\">\(footerParts.joined())</p>"
 
         return """
-        <div class="tb-card tb-tweet">
-          <div class="tb-tweet-header">
-            <span class="tb-tweet-avatar">\(safeInitial)</span>
-            <div class="tb-tweet-author">
+        <blockquote class="tb-card tb-tweet">
+          <p class="tb-tweet-top">
+            <span class="tb-tweet-badge">\(safeInitial)</span>
+            <span class="tb-tweet-identity">
               <span class="tb-tweet-name">\(safeName)</span>
               <span class="tb-tweet-handle">\(safeHandle)</span>
-            </div>
+            </span>
             <span class="tb-tweet-logo">&#120143;</span>
-          </div>
+          </p>
           <div class="tb-tweet-body">\(tweet.bodyHTML)</div>
-          \(footerHTML)
-        </div>
+          \(metaHTML)
+        </blockquote>
         """
     }
 }
 
 private extension TweetCardFormatter {
+    /// Unwraps Space.com / FutureCDN `<div class="see-more"><figure><blockquote>` wrappers so
+    /// `Readability.js` does not discard the tweet card inside a clipped wrapper.
+    static func outermostTweetWrapper(for element: Element) -> Element {
+        var target = element
+        if let parent = target.parent(), parent.tagName().lowercased() == "figure", parent.children().size() == 1 {
+            target = parent
+        }
+        if let grandParent = target.parent(), grandParent.tagName().lowercased() == "div" {
+            let cls = ((try? grandParent.className()) ?? "").lowercased()
+            if cls.contains("see-more") || cls.contains("twitter-embed") || cls.contains("social-embed") {
+                target = grandParent
+            }
+        }
+        return target
+    }
+
+    static func indexRealHandlesByStatusID(in doc: Document) -> [String: String] {
+        var map: [String: String] = [:]
+        let links = (try? doc.select("a[href*=/status/]").array()) ?? []
+        for link in links {
+            guard let href = try? link.attr("href"),
+                  let (handle, statusID) = parseHandleAndStatusID(from: href),
+                  !placeholderHandles.contains(handle.lowercased()) else { continue }
+            map[statusID] = handle
+        }
+        return map
+    }
+
+    static func parseHandleAndStatusID(from rawURL: String) -> (String, String)? {
+        guard let url = URL(string: rawURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let host = url.host?.lowercased(),
+              host.contains("twitter.com") || host.contains("x.com") else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard parts.count >= 3, parts[1].lowercased() == "status" else { return nil }
+        let statusID = parts[2].prefix(while: \.isNumber)
+        guard !parts[0].isEmpty, !statusID.isEmpty else { return nil }
+        return (parts[0], String(statusID))
+    }
+
+    static func resolveCanonicalStatusURL(_ raw: String, handlesByStatusID: [String: String]) -> URL? {
+        guard let (rawHandle, statusID) = parseHandleAndStatusID(from: raw) else { return nil }
+        let resolvedHandle = placeholderHandles.contains(rawHandle.lowercased())
+            ? (handlesByStatusID[statusID] ?? rawHandle)
+            : rawHandle
+        return URL(string: "https://x.com/\(resolvedHandle)/status/\(statusID)")
+    }
+
     static func extractAuthorAndHandle(from text: String, statusURL: URL?) -> (String, String) {
         let pattern = #"(?:—|&mdash;|--|\u2014)\s*([^(@\n]{1,60}?)\s*\(@([A-Za-z0-9_]{1,30})\)"#
         if let regex = try? NSRegularExpression(pattern: pattern),
@@ -119,45 +182,42 @@ private extension TweetCardFormatter {
             return (name.isEmpty ? handle : name, "@\(handle)")
         }
 
-        if let statusURL {
-            let parts = statusURL.pathComponents.filter { $0 != "/" }
-            if let first = parts.first, !first.isEmpty, first.lowercased() != "i" {
-                return (first, "@\(first)")
-            }
+        if let statusURL, let (handle, _) = parseHandleAndStatusID(from: statusURL.absoluteString),
+           !placeholderHandles.contains(handle.lowercased()) {
+            return (handle, "@\(handle)")
         }
         return ("X Post", "@x")
     }
 
     static func extractCleanBodyHTML(from element: Element, statusLink: Element?) -> String {
         guard let clone = element.copy() as? Element else { return "" }
+        if let statusHref = try? statusLink?.attr("href"), !statusHref.isEmpty {
+            _ = try? clone.select("a[href=\"\(statusHref)\"]").remove()
+        }
         let paragraphs = (try? clone.select("p").array()) ?? []
-
         if !paragraphs.isEmpty {
             for paragraph in paragraphs {
-                stripRedundantPicLinks(in: paragraph)
+                stripRedundantShortLinks(in: paragraph)
             }
             let paragraphHTML = paragraphs.compactMap { pEl -> String? in
-                let inner = ((try? pEl.html()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let inner = stripBareTcoURLs(((try? pEl.html()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
                 return inner.isEmpty ? nil : "<p>\(inner)</p>"
             }
             let imageHTML = ((try? clone.select("img").array()) ?? []).compactMap { try? $0.outerHtml() }
             return (paragraphHTML + imageHTML).joined(separator: "\n")
         }
 
-        // Fallback if tweet wasn't wrapped in `<p>`: strip attribution suffix from plain text
-        if let statusHref = try? statusLink?.attr("href"), !statusHref.isEmpty {
-            _ = try? clone.select("a[href=\"\(statusHref)\"]").remove()
-        }
         var plain = ((try? clone.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         plain = plain.replacingOccurrences(
             of: #"\s*(?:—|--|\u2014)\s*[^(@\n]{1,60}\(@[A-Za-z0-9_]{1,30}\).*$"#,
             with: "",
             options: .regularExpression
         )
+        plain = stripBareTcoURLs(plain)
         return plain.isEmpty ? "" : "<p>\(escapeHTML(plain))</p>"
     }
 
-    static func stripRedundantPicLinks(in paragraph: Element) {
+    static func stripRedundantShortLinks(in paragraph: Element) {
         let anchors = (try? paragraph.select("a").array()) ?? []
         for anchor in anchors {
             let text = ((try? anchor.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -167,18 +227,9 @@ private extension TweetCardFormatter {
         }
     }
 
-    static func cleanStatusURL(_ raw: String) -> URL? {
-        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-              var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return nil
-        }
-        comps.scheme = "https"
-        if comps.host?.lowercased().contains("twitter.com") == true {
-            comps.host = "x.com"
-        }
-        comps.query = nil
-        comps.fragment = nil
-        return comps.url
+    static func stripBareTcoURLs(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\s*https?://t\.co/[A-Za-z0-9]+\b"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func escapeHTML(_ value: String) -> String {

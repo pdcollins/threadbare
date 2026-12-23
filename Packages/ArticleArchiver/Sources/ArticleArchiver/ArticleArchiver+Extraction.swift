@@ -66,7 +66,7 @@ extension ArticleArchiver {
         context: LocalizationContext
     ) async throws -> LocalizedHTMLResult {
         let doc = try SwiftSoup.parse(html, context.baseURL.absoluteString)
-        let imageElements = Array(try doc.select("img").array().prefix(30))
+        let imageElements = Array(try doc.select("img").array().prefix(60))
         let resolvedImageURLs: [ObjectIdentifier: [URL]] = Dictionary(
             uniqueKeysWithValues: imageElements.map { img in
                 (ObjectIdentifier(img), Self.resolveFullResImageCandidates(for: img, baseURL: context.baseURL))

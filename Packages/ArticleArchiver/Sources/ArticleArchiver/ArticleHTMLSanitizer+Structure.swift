@@ -57,25 +57,23 @@ extension ArticleHTMLSanitizer {
             guard !text.isEmpty, text.count <= 48 else { continue }
             guard matchesJunkHeading(text) else { continue }
 
-            // If this heading is the first element inside a small section/div/aside, remove the whole container
+            // If this heading is the first element inside a section/div/aside/nav, remove the entire container
             if let parent = heading.parent(),
                ["section", "div", "aside", "nav"].contains(parent.tagName().lowercased()),
                parent != body,
                parent.children().first() == heading {
-                let parentTextLen = ((try? parent.text()) ?? "").count
-                if parentTextLen < 1_600 {
-                    try? parent.remove()
-                    continue
-                }
+                try? parent.remove()
+                continue
             }
 
-            // Otherwise remove the heading and any immediately following trailing link lists / promo blocks
+            // Otherwise remove the heading and following trailing teaser/link/card blocks
             var cursor = try? heading.nextElementSibling()
             try? heading.remove()
+            let isRelatedListHeading = text.hasPrefix("related") || text.hasPrefix("more from") || text == "recommended"
             var removedSiblings = 0
-            while let sibling = cursor, removedSiblings < 8 {
+            while let sibling = cursor, removedSiblings < 25 {
                 let next = try? sibling.nextElementSibling()
-                if isJunkFollowingBlock(sibling) {
+                if isRelatedListHeading || isJunkFollowingBlock(sibling) {
                     try? sibling.remove()
                     removedSiblings += 1
                     cursor = next
@@ -101,7 +99,7 @@ extension ArticleHTMLSanitizer {
             let html = (try? quote.html()) ?? ""
             if html.contains("bsky.app/") || html.contains("mastodon.") {
                 _ = try? quote.addClass("tb-card")
-                _ = try? quote.addClass("tb-social")
+                _ = try? quote.addClass("tb-post-card")
             }
         }
 

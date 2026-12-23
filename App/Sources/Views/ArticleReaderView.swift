@@ -113,7 +113,7 @@ struct ArticleReaderView: View {
                 Task { await polishOfflineWithIntelligence() }
             } label: {
                 Label(
-                    isPolishingOffline ? "Polishing Offline..." : "Polish Offline with Apple Intelligence",
+                    isPolishingOffline ? "Processing Offline..." : "Process Offline with Apple Intelligence",
                     systemImage: "sparkles"
                 )
             }

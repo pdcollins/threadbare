@@ -43,18 +43,18 @@ public enum ArchiveMode: String, CaseIterable, Codable, Sendable, Identifiable {
     public var label: String {
         switch self {
         case .readerWithImages: "Clean Reader + Local Images"
-        case .fullWebArchive: "Full-Page WebArchive"
+        case .fullWebArchive: "Clean Reader + Full Page"
         }
     }
 }
 
 public struct DownloadSettings: Codable, Sendable, Equatable {
-    public var cadence: BackgroundCadence = .every6Hours
-    public var storiesPerSync: Int = 30
+    public var cadence: BackgroundCadence = .daily
+    public var storiesPerSync: Int = 10
     public var feedsToSync: Set<FeedType> = [.top]
-    public var archiveMode: ArchiveMode = .readerWithImages
+    public var archiveMode: ArchiveMode = .fullWebArchive
     public var includeComments: Bool = true
-    public var maxCommentsPerStory: Int = 300
+    public var maxCommentsPerStory: Int = 10_000
     public var wifiOnly: Bool = true
     public var chargingOnly: Bool = false
     public var respectLowPowerMode: Bool = true
@@ -70,4 +70,13 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
 
     public var maxStorageBytes: Int64 { Int64(maxStorageBudgetMB) * 1_024 * 1_024 }
     public var maxPDFBytes: Int64 { Int64(maxPDFSizeMB) * 1_024 * 1_024 }
+
+    /// Formats the storage cap cleanly: `100 MB`…`900 MB`, rolling over to `1 GB`, `1.1 GB`, `1.2 GB`, etc.
+    public static func formattedStorageCap(megabytes: Int) -> String {
+        guard megabytes >= 1_000 else { return "\(megabytes) MB" }
+        let tenths = megabytes / 100
+        let wholeGB = tenths / 10
+        let fracGB = tenths % 10
+        return fracGB == 0 ? "\(wholeGB) GB" : "\(wholeGB).\(fracGB) GB"
+    }
 }

@@ -7,7 +7,7 @@ import SwiftSoup
 public enum ArticleHTMLPreprocessor {
     /// CSS classes whitelisted through BOTH `Readability(doc, { classesToPreserve })` and `ArticleHTMLSanitizer`.
     public static let preservedClasses: [String] = [
-        "tb-hero", "tb-card", "tb-social", "tb-live-entry", "tb-entry-time",
+        "tb-hero", "tb-card", "tb-post-card", "tb-live-entry", "tb-entry-time",
         "tb-embed", "tb-embed-video", "tb-embed-interactive",
         "tb-embed-link", "tb-embed-badge", "tb-embed-title", "tb-embed-sub"
     ] + TweetCardFormatter.preservedClasses
@@ -35,10 +35,20 @@ public enum ArticleHTMLPreprocessor {
         "social-bar", "newsletter", "subscribe", "cookie", "modal", "popup", "comment", "promo", "ad-"
     ]
 
+    private static let nonArticlePreStripSelectors: [String] = [
+        "[class*=related-content]", "[class*=related-articles]", "[class*=related-posts]",
+        "[class*=related-stories]", "[class*=related-updates]", "[class*=related-issues]",
+        "[class*=pane-blog-related]", "[class*=teaser-feed]", "article[class*=teaser]",
+        "[class*=sidebar]", "[id*=sidebar]", "[role=complementary]"
+    ]
+
     /// Prepares raw HTML prior to `Readability.js` extraction so videos, interactive widgets
     /// (like Mistral's Magnonatlas), embedded tweets, and bounded cards/sections survive cleanly.
     public static func prepareForReadability(html: String, baseURL: URL) -> String {
         guard let doc = try? SwiftSoup.parse(html, baseURL.absoluteString) else { return html }
+        for selector in nonArticlePreStripSelectors {
+            _ = try? doc.select(selector).remove()
+        }
         replaceMediaAndInteractiveElements(in: doc, baseURL: baseURL)
         tagEmbeddedSocialPosts(in: doc)
         tagBoundedSectionCards(in: doc)
@@ -148,7 +158,7 @@ public enum ArticleHTMLPreprocessor {
             let matches = (try? doc.select(selector).array()) ?? []
             for element in matches {
                 _ = try? element.addClass("tb-card")
-                _ = try? element.addClass("tb-social")
+                _ = try? element.addClass("tb-post-card")
             }
         }
     }
@@ -163,7 +173,7 @@ public enum ArticleHTMLPreprocessor {
             let tag = element.tagName().lowercased()
             let classAndID = (((try? element.className()) ?? "") + " " + element.id()).lowercased()
             if excludedContainerKeywords.contains(where: { classAndID.contains($0) }) { continue }
-            if classAndID.contains("tb-embed") || classAndID.contains("tb-social") || classAndID.contains("tb-tweet") { continue }
+            if classAndID.contains("tb-embed") || classAndID.contains("tb-post-card") || classAndID.contains("tb-tweet") { continue }
 
             let isCardLike = tag == "article"
                 || tag == "section"
