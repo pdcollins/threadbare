@@ -15,6 +15,62 @@ extension ArticleHTMLSanitizer {
         "sign up for", "subscribe to", "newsletter", "about the author", "topics", "tags"
     ]
 
+    private static let mediaNoiseExactStrings: Set<String> = [
+        "video ad feedback", "ad feedback", "advertisement", "sponsored", "sponsored content",
+        "skip ad", "now playing", "up next", "play video", "watch video", "replay", "replay video",
+        "close ad", "mute", "unmute", "closed captions", "fullscreen", "exit fullscreen",
+        "read more", "continue reading", "view comments", "show comments"
+    ]
+
+    /// Removes CNN/newsroom video-player UI strings (`Video Ad Feedback`, `Ad Feedback`, bare durations `4:06`,
+    /// `4:06 · Source: CNN`) and immediately duplicated short video caption lines.
+    public static func stripMediaPlayerAndAdNoise(in doc: Document) throws {
+        guard let body = doc.body() else { return }
+        let durationPattern = #"^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[·•|-]\s*source\s*:.*)?$"#
+        let candidates = try body.select("p, div, span, figcaption").array()
+
+        for element in candidates where element.parent() != nil {
+            guard (try? element.select("img, table, pre, blockquote").isEmpty()) == true else { continue }
+            let raw = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty, raw.count <= 80 else { continue }
+            let lower = raw.lowercased()
+            let isDurationOrSource = lower.range(of: durationPattern, options: .regularExpression) != nil
+            let isMediaNoise = mediaNoiseExactStrings.contains(lower)
+                || lower.hasPrefix("video ad feedback")
+                || lower.hasPrefix("ad feedback")
+                || isDurationOrSource
+            if isMediaNoise {
+                try? element.remove()
+            }
+        }
+
+        // Deduplicate immediately consecutive identical short paragraphs (e.g. CNN repeated video titles)
+        let paragraphs = try body.select("p").array()
+        var previousText = ""
+        for paragraph in paragraphs where paragraph.parent() != nil {
+            let text = ((try? paragraph.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty, text.count <= 160, text.lowercased() == previousText {
+                try? paragraph.remove()
+            } else {
+                previousText = text.lowercased()
+            }
+        }
+    }
+
+    /// Wraps `<table>` elements in `<div class="tb-table-wrap">` so tables keep native `display: table`
+    /// column alignment while still scrolling horizontally on compact screens without clipping headers.
+    public static func wrapTablesForScrolling(in doc: Document) throws {
+        guard let body = doc.body() else { return }
+        let tables = try body.select("table").array()
+        for table in tables {
+            if let parent = table.parent(), parent.hasClass("tb-table-wrap") { continue }
+            let wrapper = Element(Tag("div"), "")
+            _ = try? wrapper.addClass("tb-table-wrap")
+            _ = try? table.before(wrapper)
+            _ = try? wrapper.appendChild(table)
+        }
+    }
+
     /// Fixes concatenated dates/times where inline CSS spacing was lost (e.g. `Dec. 22, 2026Updated 9:59 p.m. ET`).
     public static func normalizeEditorialTimestamps(in doc: Document) throws {
         guard let body = doc.body() else { return }

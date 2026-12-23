@@ -57,7 +57,8 @@ struct RootNavigationView: View {
         }
     }
 
-    /// Single tap downloads the user's configured Top N stories; long-press lets the user choose Top 10 / 20 / 30 / 50.
+    /// Single tap downloads uncached stories in the user's Top N; long-press lets the user pick Top 10 / 20 / 30 / 50.
+    /// Shows a smooth circular progress ring around the download arrow while downloading/processing.
     private var bulkDownloadMenuButton: some View {
         Menu {
             ForEach([10, 20, 30, 50], id: \.self) { count in
@@ -68,10 +69,20 @@ struct RootNavigationView: View {
                 }
             }
         } label: {
-            Label(
-                "Download Top \(container.downloadSettings.storiesPerSync)",
-                systemImage: "arrow.down.circle"
-            )
+            if let progress = container.activeSyncProgress {
+                let fraction = Double(progress.completed) / Double(max(1, progress.total))
+                CircularDownloadProgressIcon(
+                    progress: max(0.08, fraction),
+                    tint: progress.phase == .processing ? .green : .orange,
+                    size: 22
+                )
+                .accessibilityLabel("\(progress.phase.label) \(progress.completed) of \(progress.total)")
+            } else {
+                Label(
+                    "Download Top \(container.downloadSettings.storiesPerSync)",
+                    systemImage: "arrow.down.circle"
+                )
+            }
         } primaryAction: {
             container.triggerFlightPackDownload()
         }

@@ -46,8 +46,10 @@ public enum ArticleHTMLSanitizer {
         try stripAllNoiseAttributes(in: doc)
         try formatRawISOTimestamps(in: doc)
         try normalizeEditorialTimestamps(in: doc)
+        try stripMediaPlayerAndAdNoise(in: doc)
         try stripTrailingJunkSections(in: doc)
         try structureCardsAndSocialPosts(in: doc)
+        try wrapTablesForScrolling(in: doc)
         try removeDuplicateTitleHeading(in: doc, articleTitle: articleTitle)
         try removeEmptyContainers(in: doc)
     }

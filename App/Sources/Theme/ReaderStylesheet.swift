@@ -103,8 +103,37 @@ enum ReaderStylesheet {
       blockquote p:last-child { margin-bottom: 0; }
       ul, ol { padding-left: 1.35em; margin: 0 0 1.1em 0; }
       li { margin-bottom: 0.4em; }
-      table { width: 100%; border-collapse: collapse; margin: 1.2em 0; font-size: 0.88em; display: block; overflow-x: auto; }
-      th, td { border-bottom: 1px solid var(--hairline); padding: 8px 10px; text-align: left; }
+      .tb-table-wrap {
+        width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        margin: 1.35em 0;
+        border: 1px solid var(--hairline);
+        border-radius: 12px;
+        background: var(--surface);
+      }
+      table {
+        width: 100%;
+        min-width: 100%;
+        border-collapse: collapse;
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+        font-size: 0.84em;
+        line-height: 1.4;
+      }
+      thead th {
+        background: color-mix(in srgb, var(--text) 6%, var(--surface));
+        font-weight: 700;
+        color: var(--text);
+        white-space: nowrap;
+      }
+      th, td {
+        border-bottom: 1px solid var(--hairline);
+        padding: 10px 12px;
+        text-align: left;
+        vertical-align: top;
+      }
+      tr:last-child td { border-bottom: none; }
       hr { border: 0; border-top: 1px solid var(--hairline); margin: 1.8em 0; }
       a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; word-break: break-word; }
     """

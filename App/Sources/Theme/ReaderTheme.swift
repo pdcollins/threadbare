@@ -176,16 +176,23 @@ public struct ReaderTypographySettings: Codable, Sendable, Equatable {
         """
     }
 
+    private static let sentinelPlaceholders: Set<String> = [
+        "nil", "null", "none", "n/a", "na", "unknown", "undefined", "by nil", "by null", "by none"
+    ]
+
     private static func makeDeckHTML(excerpt: String?, title: String) -> String {
         guard let excerpt = excerpt?.trimmingCharacters(in: .whitespacesAndNewlines),
               !excerpt.isEmpty,
+              !sentinelPlaceholders.contains(excerpt.lowercased()),
               excerpt.lowercased() != title.lowercased() else { return "" }
         return "<p class=\"tb-deck\">\(escapeHTML(excerpt))</p>"
     }
 
     private static func makeMetaRowHTML(metadata: ReaderArticleMetadata) -> String {
         var parts: [String] = []
-        if let byline = metadata.byline?.trimmingCharacters(in: .whitespacesAndNewlines), !byline.isEmpty {
+        if let byline = metadata.byline?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !byline.isEmpty,
+           !sentinelPlaceholders.contains(byline.lowercased()) {
             parts.append(escapeHTML(byline))
         }
         if let minutes = metadata.readingMinutes { parts.append("\(minutes) min read") }

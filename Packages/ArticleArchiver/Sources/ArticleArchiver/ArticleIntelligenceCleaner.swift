@@ -144,8 +144,8 @@ public enum ArticleIntelligenceCleaner {
                 """
                 Extract uniform editorial header metadata strictly from the provided text.
                 - cleanTitle: Remove trailing site names (e.g. " | TechBlog", " - Medium"), keep exact article headline.
-                - subtitle: One crisp sentence deck/summary (max 140 chars) or nil if unnecessary.
-                - author: Clean author name only (no "By " prefix or dates), or nil if not clearly stated.
+                - subtitle: One crisp sentence deck/summary (max 140 chars), or omit if unnecessary.
+                - author: Clean author name only (no "By " prefix or dates), or omit if not clearly stated. Never output "nil" or "none".
                 Never invent facts not present in the input.
                 """
             )
@@ -153,8 +153,8 @@ public enum ArticleIntelligenceCleaner {
 
         let prompt = """
         Raw title: \(rawTitle)
-        Existing byline: \(existingByline ?? "none")
-        Existing excerpt: \(existingExcerpt ?? "none")
+        Existing byline: \(existingByline ?? "")
+        Existing excerpt: \(existingExcerpt ?? "")
         Article opening text:
         \(headSample)
         """
@@ -164,17 +164,24 @@ public enum ArticleIntelligenceCleaner {
         }
 
         let cleanTitle = response.content.cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanSubtitle = response.content.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanAuthor = response.content.author?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSubtitle = sanitizeOptionalField(response.content.subtitle)
+        let cleanAuthor = sanitizeOptionalField(response.content.author)
 
         return NormalizedEditorialHeader(
             title: cleanTitle.isEmpty ? rawTitle : cleanTitle,
-            subtitle: cleanSubtitle?.isEmpty == false ? cleanSubtitle : existingExcerpt,
-            author: cleanAuthor?.isEmpty == false ? cleanAuthor : existingByline
+            subtitle: cleanSubtitle ?? sanitizeOptionalField(existingExcerpt),
+            author: cleanAuthor ?? sanitizeOptionalField(existingByline)
         )
         #else
         return fallback
         #endif
+    }
+
+    private static func sanitizeOptionalField(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        let sentinels: Set<String> = ["nil", "null", "none", "n/a", "na", "unknown", "undefined", "none stated"]
+        return sentinels.contains(trimmed.lowercased()) ? nil : trimmed
     }
 
     /// Uses iOS 27 multimodal `Attachment(imageURL:)` on-device to reject promo banners/icons

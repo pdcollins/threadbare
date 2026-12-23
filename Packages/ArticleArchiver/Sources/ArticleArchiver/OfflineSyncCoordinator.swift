@@ -22,17 +22,23 @@ public struct SyncProgress: Sendable {
     public let completed: Int
     public let total: Int
     public let currentTitle: String
+    public let storyID: Int?
+    public let storyProgress: Double?
 
     public init(
         phase: SyncPhase = .downloading,
         completed: Int,
         total: Int,
-        currentTitle: String
+        currentTitle: String,
+        storyID: Int? = nil,
+        storyProgress: Double? = nil
     ) {
         self.phase = phase
         self.completed = completed
         self.total = total
         self.currentTitle = currentTitle
+        self.storyID = storyID
+        self.storyProgress = storyProgress
     }
 }
 

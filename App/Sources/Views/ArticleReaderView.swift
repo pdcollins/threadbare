@@ -59,14 +59,15 @@ struct ArticleReaderView: View {
         }
         .background(container.typography.theme.swiftUIBackgroundColor ?? Color(.systemBackground))
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                if archive?.webArchivePath != nil && archive?.readerHTMLPath != nil {
+            if story.url != nil {
+                ToolbarItem(placement: .principal) {
                     Picker("Mode", selection: $viewMode) {
                         Text("Reader").tag(ReaderDisplayMode.reader)
                         Text("Full Page").tag(ReaderDisplayMode.webArchive)
                     }
                     .pickerStyle(.segmented)
                     .frame(maxWidth: 190)
+                    .disabled(archive?.webArchivePath == nil)
                 }
             }
             ToolbarItemGroup(placement: .secondaryAction) {

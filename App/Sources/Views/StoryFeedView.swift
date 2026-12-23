@@ -45,14 +45,20 @@ struct StoryFeedView: View {
                     StoryRowView(
                         story: story,
                         readingMinutes: readingMinutesByStoryID[story.id],
-                        isDownloading: container.downloadingStoryIDs.contains(story.id)
-                            || story.offlineStatus == .downloading,
+                        downloadProgress: container.storyDownloadProgress[story.id]
+                            ?? (story.offlineStatus == .downloading ? 0.25 : nil),
                         onQuickDownload: {
                             Task { await container.archiveStoryImmediately(story) }
                         }
                     )
                 }
                 .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(selectedStory?.id == story.id ? Color(.secondarySystemFill) : Color.clear)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                )
                 .contextMenu { storyContextMenu(for: story) }
                 .swipeActions(edge: .trailing) {
                     Button {
@@ -152,7 +158,7 @@ struct StoryFeedView: View {
     @ViewBuilder
     private func storyContextMenu(for story: Story) -> some View {
         let shareURL = story.url ?? story.hackerNewsWebURL
-        Button { Task { await container.archiveStoryImmediately(story) } } label: {
+        Button { Task { await container.archiveStoryImmediately(story, force: true) } } label: {
             Label(story.offlineStatus.isAvailableOffline ? "Re-download Offline" : "Download for Offline", systemImage: "arrow.down.circle")
         }
         Button { Task { await toggleBookmark(story) } } label: {
@@ -248,7 +254,7 @@ struct StoryFeedView: View {
 private struct StoryRowView: View {
     let story: Story
     let readingMinutes: Int?
-    let isDownloading: Bool
+    let downloadProgress: Double?
     let onQuickDownload: () -> Void
 
     private var compactAge: String {
@@ -340,10 +346,10 @@ private struct StoryRowView: View {
 
     @ViewBuilder
     private var quickDownloadAccessory: some View {
-        if isDownloading {
-            ProgressView()
-                .controlSize(.small)
+        if let progress = downloadProgress {
+            CircularDownloadProgressIcon(progress: progress, tint: .orange, size: 22)
                 .frame(width: 30, height: 30)
+                .accessibilityLabel("Downloading \(Int(progress * 100)) percent")
         } else if story.offlineStatus == .readerCached
             || story.offlineStatus == .webArchiveCached
             || story.offlineStatus == .pdfCached {
@@ -353,15 +359,11 @@ private struct StoryRowView: View {
                 .frame(width: 30, height: 30)
                 .accessibilityLabel("Saved offline")
         } else if story.offlineStatus == .commentsOnlyPaywalled {
-            Button(action: onQuickDownload) {
-                Image(systemName: "bubble.left.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.orange.opacity(0.85))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Comments cached offline, tap to retry article download")
+            Image(systemName: "bubble.left.fill")
+                .font(.system(size: 16))
+                .foregroundStyle(.orange.opacity(0.85))
+                .frame(width: 30, height: 30)
+                .accessibilityLabel("Comments cached offline")
         } else {
             Button(action: onQuickDownload) {
                 Image(systemName: "arrow.down.circle")
@@ -373,5 +375,26 @@ private struct StoryRowView: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("Download article for offline reading")
         }
+    }
+}
+
+struct CircularDownloadProgressIcon: View {
+    let progress: Double
+    var tint: Color = .orange
+    var size: CGFloat = 22
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(tint.opacity(0.24), lineWidth: 2.2)
+            Circle()
+                .trim(from: 0, to: min(1, max(0.06, progress)))
+                .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.easeInOut(duration: 0.28), value: progress)
+            Image(systemName: "arrow.down")
+                .font(.system(size: size * 0.45, weight: .bold))
+                .foregroundStyle(tint)
+        }
+        .frame(width: size, height: size)
     }
 }

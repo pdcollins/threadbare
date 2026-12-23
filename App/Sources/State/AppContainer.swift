@@ -37,7 +37,7 @@ public final class AppContainer {
     }
 
     public var activeSyncProgress: SyncProgress?
-    public var downloadingStoryIDs: Set<Int> = []
+    public var storyDownloadProgress: [Int: Double] = [:]
     public var lastCloudSyncDate: Date?
     public var libraryRevision: Int = 0
     private var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
@@ -148,6 +148,7 @@ public final class AppContainer {
         activeFlightPackTask?.cancel()
         activeFlightPackTask = nil
         activeSyncProgress = nil
+        storyDownloadProgress.removeAll()
         Task {
             await activeFlightPackActivity?.end(nil, dismissalPolicy: .immediate)
             activeFlightPackActivity = nil
@@ -155,12 +156,22 @@ public final class AppContainer {
         }
     }
 
-    /// Immediately downloads, extracts, sanitizes, and AI-cleans a single story + comments + companion links.
-    public func archiveStoryImmediately(_ story: Story) async {
-        guard !downloadingStoryIDs.contains(story.id) else { return }
-        downloadingStoryIDs.insert(story.id)
+    /// Immediately downloads, extracts, sanitizes, and processes a single story + comments + companion links.
+    /// Does not re-download already-cached stories unless `force` is true (e.g. explicit context menu action).
+    public func archiveStoryImmediately(_ story: Story, force: Bool = false) async {
+        if !force && story.offlineStatus.isAvailableOffline { return }
+        guard storyDownloadProgress[story.id] == nil else { return }
+        storyDownloadProgress[story.id] = 0.22
+        let ticker = Task { @MainActor [weak self] in
+            for step in [0.45, 0.72, 0.88] {
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled, self?.storyDownloadProgress[story.id] != nil else { return }
+                self?.storyDownloadProgress[story.id] = step
+            }
+        }
         defer {
-            downloadingStoryIDs.remove(story.id)
+            ticker.cancel()
+            storyDownloadProgress.removeValue(forKey: story.id)
             notifyLibraryChanged()
         }
 
@@ -223,6 +234,13 @@ public final class AppContainer {
             onSystemProgress?(progress)
             await MainActor.run {
                 self.activeSyncProgress = progress.phase == .complete ? nil : progress
+                if let sid = progress.storyID, let fraction = progress.storyProgress {
+                    if fraction >= 1.0 {
+                        self.storyDownloadProgress.removeValue(forKey: sid)
+                    } else {
+                        self.storyDownloadProgress[sid] = fraction
+                    }
+                }
                 if progress.phase == .processing || progress.phase == .complete {
                     self.notifyLibraryChanged()
                 }
@@ -234,6 +252,7 @@ public final class AppContainer {
         activeFlightPackActivity = nil
         activeFlightPackTask = nil
         activeSyncProgress = nil
+        storyDownloadProgress.removeAll()
         notifyLibraryChanged()
     }
 

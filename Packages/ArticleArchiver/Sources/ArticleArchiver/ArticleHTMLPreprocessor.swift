@@ -7,7 +7,7 @@ import SwiftSoup
 public enum ArticleHTMLPreprocessor {
     /// CSS classes whitelisted through BOTH `Readability(doc, { classesToPreserve })` and `ArticleHTMLSanitizer`.
     public static let preservedClasses: [String] = [
-        "tb-hero", "tb-card", "tb-post-card", "tb-live-entry", "tb-entry-time",
+        "tb-hero", "tb-card", "tb-post-card", "tb-live-entry", "tb-entry-time", "tb-table-wrap",
         "tb-embed", "tb-embed-video", "tb-embed-interactive",
         "tb-embed-link", "tb-embed-badge", "tb-embed-title", "tb-embed-sub"
     ] + TweetCardFormatter.preservedClasses
@@ -50,6 +50,7 @@ public enum ArticleHTMLPreprocessor {
             _ = try? doc.select(selector).remove()
         }
         replaceMediaAndInteractiveElements(in: doc, baseURL: baseURL)
+        preserveTableIconSemantics(in: doc)
         tagEmbeddedSocialPosts(in: doc)
         tagBoundedSectionCards(in: doc)
         separateAdjacentTimeElements(in: doc)
@@ -201,6 +202,29 @@ public enum ArticleHTMLPreprocessor {
             if let nextSibling = try? timeEl.nextElementSibling(),
                ["span", "time", "div"].contains(nextSibling.tagName().lowercased()) {
                 _ = try? timeEl.after(" ")
+            }
+        }
+    }
+
+    /// Replaces checkmark/cross `<svg>` icons inside comparison table cells with `✓` / `—` before `<svg>` removal.
+    private static func preserveTableIconSemantics(in doc: Document) {
+        let cells = (try? doc.select("td, th").array()) ?? []
+        for cell in cells {
+            let text = ((try? cell.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.isEmpty else { continue }
+            guard let svg = try? cell.select("svg").first() else { continue }
+            let raw = (
+                ((try? svg.className()) ?? "") + " " +
+                ((try? svg.attr("aria-label")) ?? "") + " " +
+                ((try? svg.select("title").text()) ?? "") + " " +
+                ((try? cell.attr("aria-label")) ?? "")
+            ).lowercased()
+            if raw.contains("check") || raw.contains("tick") || raw.contains("yes") || raw.contains("included") {
+                _ = try? svg.after("✓")
+                try? svg.remove()
+            } else if raw.contains("cross") || raw.contains("close") || raw.contains("minus") || raw.contains("x-mark") {
+                _ = try? svg.after("—")
+                try? svg.remove()
             }
         }
     }

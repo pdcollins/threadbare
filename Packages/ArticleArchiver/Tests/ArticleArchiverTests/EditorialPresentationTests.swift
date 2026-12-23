@@ -113,6 +113,40 @@ import Testing
     #expect(defaults.archiveMode == .fullWebArchive)
 }
 
+@Test func sanitizerStripsCNNVideoAdFeedbackDuplicatesAndWrapsTablesWithCheckmarks() throws {
+    let rawHTML = """
+    <article>
+      <p>Video Ad Feedback</p>
+      <p>SpaceX's Starship lands safely in Texas</p>
+      <p>4:06 · Source: CNN</p>
+      <p>SpaceX's Starship lands safely in Texas</p>
+      <p>4:06</p>
+      <p>Ad Feedback</p>
+      <p>Historic first: SpaceX's Starship spacecraft landed safely back at the launch tower.</p>
+      <table>
+        <thead><tr><th>Feature</th><th>Pro</th></tr></thead>
+        <tbody><tr><td>Vibe CLI</td><td><svg class="icon-check" aria-label="included"><path d="M0 0"/></svg></td></tr></tbody>
+      </table>
+    </article>
+    """
+    let prepared = ArticleHTMLPreprocessor.prepareForReadability(
+        html: rawHTML,
+        baseURL: URL(string: "https://www.cnn.com/2026/12/22/spacex")!
+    )
+    let doc = try SwiftSoup.parse(prepared)
+    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Starship Catch")
+    let cleaned = try doc.body()?.html() ?? ""
+
+    #expect(!cleaned.contains("Video Ad Feedback"))
+    #expect(!cleaned.contains("Ad Feedback"))
+    #expect(!cleaned.contains("Source: CNN"))
+    #expect(!cleaned.contains(">4:06<"))
+    #expect(cleaned.components(separatedBy: "lands safely in Texas").count == 2)
+    #expect(cleaned.contains("Historic first"))
+    #expect(try doc.select(".tb-table-wrap table").size() == 1)
+    #expect(cleaned.contains("✓"))
+}
+
 @Test func sanitizerNormalizesGluedNYTimesDatesAndStripsEFFRelatedArticles() throws {
     let html = """
     <div>

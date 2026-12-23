@@ -9,6 +9,7 @@ struct StagedStoryItem: Sendable {
 }
 
 private struct QueuedDownloadOutcome: Sendable {
+    let storyID: Int
     let stagedItem: StagedStoryItem?
     let wasImmediate: Bool
     let title: String
@@ -18,22 +19,23 @@ extension OfflineSyncCoordinator {
     func fetchPendingTopStories(settings: DownloadSettings) async throws -> [Story] {
         var targets: [Story] = []
         let feeds = settings.feedsToSync.isEmpty ? [FeedType.top] : Array(settings.feedsToSync)
+        // Always refresh at least 50 stories so the "All" front page is never truncated to Top 10!
+        let feedRefreshLimit = max(50, settings.storiesPerSync)
         for feed in feeds {
             let fetched = try await refreshFeed(
                 feed,
-                limit: settings.storiesPerSync,
+                limit: feedRefreshLimit,
                 allowsExpensiveNetworkAccess: !settings.wifiOnly,
                 allowsConstrainedNetworkAccess: !settings.respectLowDataMode
             )
             targets.append(contentsOf: fetched)
         }
 
+        // Deduplicate across feeds, slice to the requested Top N FIRST, then download ONLY uncached items
+        // so tapping Download Top N never re-downloads cached stories or spills past Top N.
         var seen = Set<Int>()
-        let pending = targets.filter { story in
-            guard seen.insert(story.id).inserted else { return false }
-            return !story.offlineStatus.isAvailableOffline
-        }.prefix(settings.storiesPerSync)
-        return Array(pending)
+        let topN = targets.filter { seen.insert($0.id).inserted }.prefix(settings.storiesPerSync)
+        return topN.filter { !$0.offlineStatus.isAvailableOffline }
     }
 
     func downloadPhaseConcurrently(
@@ -49,6 +51,10 @@ extension OfflineSyncCoordinator {
             var iterator = queue.makeIterator()
             for _ in 0..<5 {
                 if let next = iterator.next() {
+                    await onProgress?(SyncProgress(
+                        phase: .downloading, completed: downloadedCount, total: queue.count,
+                        currentTitle: next.title, storyID: next.id, storyProgress: 0.18
+                    ))
                     group.addTask { await self.downloadRawStoryForQueue(next, settings: settings) }
                 }
             }
@@ -61,9 +67,15 @@ extension OfflineSyncCoordinator {
                     phase: .downloading,
                     completed: downloadedCount,
                     total: queue.count,
-                    currentTitle: outcome.title
+                    currentTitle: outcome.title,
+                    storyID: outcome.storyID,
+                    storyProgress: outcome.stagedItem != nil ? 0.62 : 1.0
                 ))
                 if !Task.isCancelled, let next = iterator.next() {
+                    await onProgress?(SyncProgress(
+                        phase: .downloading, completed: downloadedCount, total: queue.count,
+                        currentTitle: next.title, storyID: next.id, storyProgress: 0.18
+                    ))
                     group.addTask { await self.downloadRawStoryForQueue(next, settings: settings) }
                 }
             }
@@ -86,7 +98,9 @@ extension OfflineSyncCoordinator {
                 phase: .processing,
                 completed: index,
                 total: stagedItems.count,
-                currentTitle: item.story.title
+                currentTitle: item.story.title,
+                storyID: item.story.id,
+                storyProgress: 0.85
             ))
             if await processSingleStagedItem(item, settings: settings, allowWebArchive: allowWebArchive) {
                 processedCount += 1
@@ -95,7 +109,9 @@ extension OfflineSyncCoordinator {
                 phase: .processing,
                 completed: index + 1,
                 total: stagedItems.count,
-                currentTitle: item.story.title
+                currentTitle: item.story.title,
+                storyID: item.story.id,
+                storyProgress: 1.0
             ))
         }
         return processedCount
@@ -145,13 +161,13 @@ private extension OfflineSyncCoordinator {
         let stagedEmbedded = await downloadRawEmbeddedLinks(for: story, settings: settings)
         if !hasStagedPrimary && !immediatePDF && story.url == nil && stagedEmbedded.isEmpty {
             try? await repository.updateOfflineStatus(storyID: story.id, status: .commentsOnlyPaywalled)
-            return QueuedDownloadOutcome(stagedItem: nil, wasImmediate: true, title: story.title)
+            return QueuedDownloadOutcome(storyID: story.id, stagedItem: nil, wasImmediate: true, title: story.title)
         }
 
         let item = (hasStagedPrimary || !stagedEmbedded.isEmpty)
             ? StagedStoryItem(story: story, hasStagedPrimary: hasStagedPrimary, stagedEmbeddedLinks: stagedEmbedded)
             : nil
-        return QueuedDownloadOutcome(stagedItem: item, wasImmediate: immediatePDF, title: story.title)
+        return QueuedDownloadOutcome(storyID: story.id, stagedItem: item, wasImmediate: immediatePDF, title: story.title)
     }
 
     func downloadRawEmbeddedLinks(

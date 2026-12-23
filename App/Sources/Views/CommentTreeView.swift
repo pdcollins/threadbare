@@ -314,6 +314,7 @@ private struct CommentRowView: View {
                             .italic()
                             .foregroundStyle(.secondary)
                             .lineSpacing(3)
+                            .textSelection(.enabled)
                     }
                     .padding(.vertical, 2)
                 } else {
@@ -321,6 +322,7 @@ private struct CommentRowView: View {
                         .font(.subheadline)
                         .lineSpacing(3)
                         .foregroundStyle(comment.isDeleted ? .secondary : .primary)
+                        .textSelection(.enabled)
                 }
             }
         }
