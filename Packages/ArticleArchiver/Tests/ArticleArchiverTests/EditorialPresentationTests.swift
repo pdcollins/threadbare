@@ -41,8 +41,33 @@ import Testing
 
     #expect(try doc.select("section.tb-card.tb-live-entry").size() == 2)
     #expect(try doc.select(".tb-entry-time").size() == 2)
-    #expect(try doc.select("blockquote.tb-card.tb-social").size() == 1)
+    #expect(try doc.select(".tb-card.tb-tweet").size() == 1)
     #expect(cleaned.contains("Starship Catch Complete"))
+    #expect(cleaned.contains("@SpaceX"))
+}
+
+@Test func tweetCardFormatterParsesAuthorHandleDatePermalinkAndStripsPicLinks() throws {
+    let html = """
+    <article>
+      <blockquote class="twitter-tweet">
+        <p lang="en" dir="ltr">Tower has caught Ship 43! <a href="https://t.co/xyz">pic.twitter.com/xyz</a></p>
+        &mdash; SpaceX (@SpaceX) <a href="https://twitter.com/SpaceX/status/18709123456?ref_src=twsrc%5Etfw">December 22, 2026</a>
+      </blockquote>
+    </article>
+    """
+    let doc = try SwiftSoup.parse(html)
+    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Starship Flight 16")
+    let cleaned = try doc.body()?.html() ?? ""
+
+    #expect(try doc.select(".tb-card.tb-tweet").size() == 1)
+    #expect(try doc.select(".tb-tweet-avatar").text() == "S")
+    #expect(try doc.select(".tb-tweet-name").text() == "SpaceX")
+    #expect(try doc.select(".tb-tweet-handle").text() == "@SpaceX")
+    #expect(try doc.select(".tb-tweet-date").text() == "December 22, 2026")
+    #expect(cleaned.contains("https://x.com/SpaceX/status/18709123456"))
+    #expect(!cleaned.contains("ref_src"))
+    #expect(!cleaned.contains("pic.twitter.com/xyz"))
+    #expect(cleaned.contains("Tower has caught Ship 43!"))
 }
 
 @Test func sanitizerNormalizesGluedNYTimesDatesAndStripsEFFRelatedArticles() throws {

@@ -5,7 +5,8 @@ enum ReaderStylesheet {
         [
             themeVariablesCSS(for: settings),
             mastheadAndBodyCSS(for: settings),
-            richContentCSS
+            richContentCSS,
+            editorialCardsCSS
         ].joined(separator: "\n")
     }
 
@@ -106,7 +107,11 @@ enum ReaderStylesheet {
       th, td { border-bottom: 1px solid var(--hairline); padding: 8px 10px; text-align: left; }
       hr { border: 0; border-top: 1px solid var(--hairline); margin: 1.8em 0; }
       a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; word-break: break-word; }
+    """
+}
 
+private extension ReaderStylesheet {
+    static let editorialCardsCSS = """
       /* Themed visual bounding cards for sections, live-blog updates, and social/X posts */
       .tb-card {
         background: var(--surface);
@@ -151,6 +156,90 @@ enum ReaderStylesheet {
         letter-spacing: 0.09em;
         color: var(--muted);
         margin-bottom: 8px;
+      }
+
+      /* Dedicated Apple News-style embedded Tweet / X cards */
+      .tb-tweet {
+        padding: 16px 18px 14px;
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+      }
+      .tb-tweet-header {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        margin-bottom: 12px;
+      }
+      .tb-tweet-avatar {
+        width: 36px;
+        height: 36px;
+        border-radius: 50%;
+        background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+        border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+        color: var(--accent);
+        font-size: 15px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .tb-tweet-author {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        flex: 1;
+      }
+      .tb-tweet-name {
+        font-size: 15px;
+        font-weight: 700;
+        line-height: 1.2;
+        color: var(--text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .tb-tweet-handle {
+        font-size: 13px;
+        line-height: 1.25;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .tb-tweet-logo {
+        font-size: 17px;
+        font-weight: 700;
+        color: var(--muted);
+        opacity: 0.85;
+        flex-shrink: 0;
+      }
+      .tb-tweet-body {
+        font-size: 0.94em;
+        line-height: 1.5;
+        color: var(--text);
+      }
+      .tb-tweet-body p { margin: 0 0 0.7em 0; }
+      .tb-tweet-body p:last-child { margin-bottom: 0; }
+      .tb-tweet-body img { border-radius: 12px; margin: 10px 0 4px; }
+      .tb-tweet-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-top: 12px;
+        padding-top: 10px;
+        border-top: 1px solid var(--hairline);
+        font-size: 12px;
+      }
+      .tb-tweet-date {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+      .tb-tweet-permalink {
+        color: var(--accent);
+        font-weight: 600;
+        text-decoration: none;
+        white-space: nowrap;
       }
 
       /* Themed placeholder cards for stripped videos (YouTube/Vimeo) and interactive widgets (e.g. Magnonatlas) */

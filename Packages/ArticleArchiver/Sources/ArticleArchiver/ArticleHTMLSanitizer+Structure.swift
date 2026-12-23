@@ -87,25 +87,25 @@ extension ArticleHTMLSanitizer {
     }
 
     /// Enhances visual section boundaries after Readability:
-    /// 1. Tags embedded Twitter/X/social blockquotes with `.tb-card.tb-social`.
+    /// 1. Converts embedded Twitter/X blockquotes into rich `.tb-card.tb-tweet` cards and tags Bluesky/other social quotes.
     /// 2. Wraps live-blog timestamp-delimited updates (like Space.com) into `.tb-card.tb-live-entry` cards.
     public static func structureCardsAndSocialPosts(in doc: Document) throws {
         guard let body = doc.body() else { return }
 
-        // 1. Tag social/tweet blockquotes even if Readability stripped their original classes
+        // 1. Format any embedded Twitter/X blockquotes into rich Tweet cards
+        TweetCardFormatter.formatEmbeddedTweets(in: doc)
+
+        // 2. Tag remaining non-X social blockquotes (e.g. Bluesky/Mastodon)
         let blockquotes = try body.select("blockquote").array()
         for quote in blockquotes {
             let html = (try? quote.html()) ?? ""
-            let text = (try? quote.text()) ?? ""
-            let isSocial = html.contains("twitter.com/") || html.contains("x.com/")
-                || html.contains("bsky.app/") || text.range(of: #"—\s+.+\(@[A-Za-z0-9_]+\)"#, options: .regularExpression) != nil
-            if isSocial {
+            if html.contains("bsky.app/") || html.contains("mastodon.") {
                 _ = try? quote.addClass("tb-card")
                 _ = try? quote.addClass("tb-social")
             }
         }
 
-        // 2. Group timestamp-delimited live-blog entries into themed cards
+        // 3. Group timestamp-delimited live-blog entries into themed cards
         try groupTimestampedLiveEntries(in: body)
     }
 

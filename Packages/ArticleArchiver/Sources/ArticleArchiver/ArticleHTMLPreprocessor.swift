@@ -10,7 +10,7 @@ public enum ArticleHTMLPreprocessor {
         "tb-hero", "tb-card", "tb-social", "tb-live-entry", "tb-entry-time",
         "tb-embed", "tb-embed-video", "tb-embed-interactive",
         "tb-embed-link", "tb-embed-badge", "tb-embed-title", "tb-embed-sub"
-    ]
+    ] + TweetCardFormatter.preservedClasses
 
     private static let ignoredIframeSubstrings = [
         "doubleclick", "googlesyndication", "adservice", "adnxs", "taboola", "outbrain",
@@ -142,10 +142,8 @@ public enum ArticleHTMLPreprocessor {
     }
 
     private static func tagEmbeddedSocialPosts(in doc: Document) {
-        let selectors = [
-            "blockquote.twitter-tweet", "[class*=twitter-tweet]", "[data-tweet-id]",
-            "[class*=bsky-embed]", "[class*=mastodon-embed]"
-        ]
+        TweetCardFormatter.formatEmbeddedTweets(in: doc)
+        let selectors = ["[class*=bsky-embed]", "[class*=mastodon-embed]"]
         for selector in selectors {
             let matches = (try? doc.select(selector).array()) ?? []
             for element in matches {
@@ -165,7 +163,7 @@ public enum ArticleHTMLPreprocessor {
             let tag = element.tagName().lowercased()
             let classAndID = (((try? element.className()) ?? "") + " " + element.id()).lowercased()
             if excludedContainerKeywords.contains(where: { classAndID.contains($0) }) { continue }
-            if classAndID.contains("tb-embed") || classAndID.contains("tb-social") { continue }
+            if classAndID.contains("tb-embed") || classAndID.contains("tb-social") || classAndID.contains("tb-tweet") { continue }
 
             let isCardLike = tag == "article"
                 || tag == "section"
