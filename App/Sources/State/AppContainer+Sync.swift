@@ -230,6 +230,7 @@ extension AppContainer {
             currentTitle: "Downloading \(totalStories) articles...", usesIntelligence: usesAI
         )
         lastActivityKey = ""
+        lastActivityUpdateDate = .now
         activeFlightPackActivity = try? Activity.request(
             attributes: FlightPackActivityAttributes(),
             content: .init(state: initialState, staleDate: nil)
@@ -254,7 +255,15 @@ extension AppContainer {
     func updateFlightPackActivity(progress: SyncProgress) async {
         let key = "\(progress.phase.rawValue):\(progress.completed):\(progress.total)"
         guard key != lastActivityKey else { return }
+        let phasePrefix = "\(progress.phase.rawValue):"
+        let isPhaseChange = !lastActivityKey.hasPrefix(phasePrefix)
+        let isFinal = progress.phase == .complete || progress.completed >= progress.total
+        // Throttle intermediate updates to >= 1.5s to prevent SpringBoard Dynamic Island morph spam.
+        if !isPhaseChange && !isFinal && Date.now.timeIntervalSince(lastActivityUpdateDate) < 1.5 {
+            return
+        }
         lastActivityKey = key
+        lastActivityUpdateDate = .now
 
         let activityPhase: FlightPackActivityPhase
         let subtitle: String

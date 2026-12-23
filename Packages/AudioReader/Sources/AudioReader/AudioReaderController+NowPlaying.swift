@@ -256,7 +256,9 @@ extension AudioReaderController {
         }
     }
 
-    internal func configureRemoteCommands() {
+    internal func configureRemoteCommandsIfNeeded() {
+        guard !didConfigureRemoteCommands else { return }
+        didConfigureRemoteCommands = true
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in

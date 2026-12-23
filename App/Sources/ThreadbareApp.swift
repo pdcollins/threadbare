@@ -26,9 +26,11 @@ struct ThreadbareApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background {
-                        container.backgroundSync.scheduleBackgroundTasks(settings: container.downloadSettings)
+                        container.scheduleBackgroundTasksAsync()
                     } else if phase == .active {
-                        Task {
+                        Task.detached(priority: .background) {
+                            // Let startup UI rendering and scrolling settle first before background queue recovery.
+                            try? await Task.sleep(for: .seconds(2.5))
                             await processShareExtensionQueue()
                             await container.resumePendingOfflineProcessing()
                         }
@@ -101,7 +103,7 @@ struct ThreadbareApp: App {
         )
 
         registerFlightPackTaskIfSupported()
-        bgSync.scheduleBackgroundTasks(settings: container.downloadSettings)
+        container.scheduleBackgroundTasksAsync()
     }
 
     private func registerFlightPackTaskIfSupported() {

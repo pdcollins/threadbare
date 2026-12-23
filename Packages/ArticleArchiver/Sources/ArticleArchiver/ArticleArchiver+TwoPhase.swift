@@ -62,29 +62,11 @@ extension ArticleArchiver {
         settings: DownloadSettings
     ) async throws -> RawFetchOutcome {
         let url = URLSanitizer.sanitize(rawURL)
-        if let repoTarget = GitHubReadmeArchiver.parseRepositoryTarget(from: url),
-           let readme = await GitHubReadmeArchiver.fetchReadmePayload(
-               for: repoTarget, session: session, settings: settings
-           ) {
-            return try await stageStructuredHTMLPayload(
-                StructuredStageInput(
-                    title: readme.title, byline: readme.byline, excerpt: readme.excerpt,
-                    html: readme.html, baseURL: readme.baseURL, originalURL: url
-                ),
-                storyID: storyID, settings: settings
-            )
+        if let specialized = await resolveSpecializedPayload(url: url, fallbackTitle: fallbackTitle, settings: settings) {
+            return try await stageStructuredHTMLPayload(specialized, originalURL: url, storyID: storyID, settings: settings)
         }
-        if let chatTarget = SharedChatArchiver.parseTarget(from: url),
-           let chatPayload = await SharedChatArchiver.fetchPayload(
-               for: chatTarget, fallbackTitle: fallbackTitle, session: session, settings: settings
-           ) {
-            return try await stageStructuredHTMLPayload(
-                StructuredStageInput(
-                    title: chatPayload.title, byline: chatPayload.byline, excerpt: chatPayload.excerpt,
-                    html: chatPayload.html, baseURL: chatPayload.baseURL, originalURL: url
-                ),
-                storyID: storyID, settings: settings
-            )
+        if SocialPostArchiver.unsupportedPlatformName(for: url) != nil {
+            return .unavailable(.commentsOnlyPaywalled)
         }
         if let pdfAbort = try await preflightPDFSizeIfNeeded(url: url, settings: settings), pdfAbort {
             return .unavailable(.commentsOnlyPaywalled)
@@ -169,11 +151,6 @@ extension ArticleArchiver {
     }
 }
 
-private struct StructuredStageInput: Sendable {
-    let title: String; let byline: String?; let excerpt: String?
-    let html: String; let baseURL: URL; let originalURL: URL
-}
-
 private struct StagedImageDownloadResult: Sendable {
     let heroFilename: String?; let filesByKey: [String: String]; let totalBytes: Int64
 }
@@ -188,7 +165,8 @@ private struct StagedImageTask: Sendable {
 
 private extension ArticleArchiver {
     func stageStructuredHTMLPayload(
-        _ input: StructuredStageInput,
+        _ input: StructuredArchivePayload,
+        originalURL: URL,
         storyID: Int,
         settings: DownloadSettings
     ) async throws -> RawFetchOutcome {
@@ -196,7 +174,7 @@ private extension ArticleArchiver {
         _ = try await fileStore.writeFile(data, storyID: storyID, filename: Self.rawHTMLFilename)
         let stagedImages = await downloadStagedImages(from: input.html, baseURL: input.baseURL, storyID: storyID, settings: settings)
         let manifest = RawArticleManifest(
-            storyID: storyID, sourceURL: input.originalURL, fallbackTitle: input.title,
+            storyID: storyID, sourceURL: originalURL, fallbackTitle: input.title,
             rawHTMLFilename: Self.rawHTMLFilename, heroImageFilename: nil,
             imageFilesByCanonicalKey: stagedImages.filesByKey,
             downloadedBytes: Int64(data.count) + stagedImages.totalBytes, fetchedAt: .now,

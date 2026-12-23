@@ -118,9 +118,11 @@ public final class AudioReaderController {
     @ObservationIgnored internal var currentArtwork: MPMediaItemArtwork?
     @ObservationIgnored internal var artworkTask: Task<Void, Never>?
     @ObservationIgnored internal var savedPositions: [Int: Int] = [:]
+    @ObservationIgnored internal var didConfigureRemoteCommands = false
     @ObservationIgnored internal let savedPositionsKey = "threadbare.audio.savedParagraphPositions.v1"
     @ObservationIgnored internal let savedVoiceKey = "threadbare.audio.selectedVoiceIdentifier.v1"
     @ObservationIgnored internal let savedSpeedKey = "threadbare.audio.playbackSpeedMultiplier.v1"
+    private static let voiceLookupQueue = DispatchQueue(label: "com.threadbare.audio.voices", qos: .utility)
 
     public init() {
         let storedSpeed = UserDefaults.standard.float(forKey: savedSpeedKey)
@@ -140,7 +142,6 @@ public final class AudioReaderController {
             Task { @MainActor in self?.handleDidFinish(token: token) }
         }
         loadSavedPositions()
-        configureRemoteCommands()
     }
 
     /// Maps human-readable playback multipliers (0.75x–2.5x) onto AVSpeechUtterance's rate range.
@@ -154,6 +155,7 @@ public final class AudioReaderController {
 
     /// Pre-warms AVSpeechSynthesizer, default voice assets, silent keep-alive WAV, and voice picker list off main thread.
     public func warmUpInBackground() {
+        configureRemoteCommandsIfNeeded()
         engine.warmUp()
         Task { [weak self] in
             let voices = await Self.loadAvailableVoices()
@@ -161,13 +163,17 @@ public final class AudioReaderController {
         }
     }
 
-    /// Loads available English voices off the main thread so VoicePickerSheet never stalls the UI.
+    /// Loads available English voices on a dedicated GCD queue (outside Swift's Cooperative Thread Pool)
+    /// so `AVSpeechSynthesisVoice.speechVoices()` never triggers `unsafeForcedSync` or stalls the UI.
     public static func loadAvailableVoices(languagePrefix: String = "en") async -> [AVSpeechSynthesisVoice] {
-        await Task.detached(priority: .utility) {
-            AVSpeechSynthesisVoice.speechVoices()
-                .filter { $0.language.hasPrefix(languagePrefix) }
-                .sorted { $0.quality.rawValue > $1.quality.rawValue }
-        }.value
+        await withCheckedContinuation { continuation in
+            voiceLookupQueue.async {
+                let voices = AVSpeechSynthesisVoice.speechVoices()
+                    .filter { $0.language.hasPrefix(languagePrefix) }
+                    .sorted { $0.quality.rawValue > $1.quality.rawValue }
+                continuation.resume(returning: voices)
+            }
+        }
     }
 
     /// Minimizes or restores the playback bar in its exact current state (keeps audio playing if active,
@@ -322,6 +328,7 @@ internal extension AudioReaderController {
     }
 
     func speakCurrentParagraph(fromUTF16Offset offset: Int = 0, showPreparingIndicator: Bool = false) {
+        configureRemoteCommandsIfNeeded()
         guard currentParagraphIndex < segments.count else {
             playNextQueued()
             return

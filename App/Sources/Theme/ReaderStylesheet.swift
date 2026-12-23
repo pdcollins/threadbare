@@ -376,5 +376,22 @@ private extension ReaderStylesheet {
       }
       .tb-chat-body > :first-child { margin-top: 0; }
       .tb-chat-body > :last-child { margin-bottom: 0; }
+
+      /* YouTube offline video summary & metadata cards */
+      .tb-yt-card { padding: 0; overflow: hidden; }
+      .tb-yt-card img { width: 100%; border-radius: 0; margin: 0; }
+      .tb-yt-meta { padding: 14px 18px 16px; display: flex; flex-direction: column; gap: 8px; }
+      .tb-yt-note {
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+        font-size: 0.86em; color: var(--muted); margin: 0 !important;
+      }
+      .tb-yt-watch-btn {
+        display: inline-block; align-self: flex-start; margin-top: 4px;
+        padding: 8px 14px; border-radius: 10px; background: var(--accent); color: #FFFFFF !important;
+        font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+        font-size: 13px; font-weight: 700; text-decoration: none;
+      }
+      .tb-yt-summary { border-left: 3px solid var(--accent); }
+      .tb-yt-desc p { font-size: 0.92em; line-height: 1.55; }
     """
 }

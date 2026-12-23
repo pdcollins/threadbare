@@ -171,7 +171,7 @@ private struct BulkDownloadToolbarButton: View {
     let onDownload: (Int?) -> Void
     let onCancel: () -> Void
 
-    private var iconTransitionKey: Int {
+    private var iconMode: Int {
         if let stage = bulkBox.stage {
             switch stage {
             case .downloading: return 2
@@ -186,59 +186,85 @@ private struct BulkDownloadToolbarButton: View {
         }
     }
 
+    private var isIdle: Bool { bulkBox.stage == nil && bulkBox.bulkFeedback == .idle }
+
     var body: some View {
-        ZStack {
-            if let stage = bulkBox.stage {
-                Menu {
-                    Button(role: .destructive, action: onCancel) {
-                        Label("Cancel Download", systemImage: "xmark.circle")
-                    }
-                } label: {
-                    bulkStageIcon(stage)
+        // Keep ONE permanent outer Menu in the Liquid Glass toolbar so swapping states NEVER
+        // tears down the bar button item or detaches the icon to the center of the app frame.
+        Menu {
+            if bulkBox.stage != nil {
+                Button(role: .destructive, action: onCancel) {
+                    Label("Cancel Download", systemImage: "xmark.circle")
                 }
-                .transition(.scale(scale: 0.55).combined(with: .opacity))
-            } else if case let .checking(progress) = bulkBox.bulkFeedback {
-                CircularDownloadProgressIcon(progress: progress, symbolName: "arrow.down", tint: .orange, size: 22)
-                    .transition(.scale(scale: 0.55).combined(with: .opacity))
-                    .accessibilityLabel("Checking offline articles")
+            } else if case .checking = bulkBox.bulkFeedback {
+                Text("Checking Offline Articles...")
             } else if bulkBox.bulkFeedback == .upToDate {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(.green)
-                    .transition(.scale(scale: 0.55).combined(with: .opacity))
-                    .accessibilityLabel("Articles already saved offline")
+                Text("All Articles Saved Offline")
             } else {
-                Menu {
-                    ForEach([10, 20, 30, 50], id: \.self) { count in
-                        Button { onDownload(count) } label: {
-                            Label("Download \(count) Articles", systemImage: "arrow.down.circle")
-                        }
+                ForEach([10, 20, 30, 50], id: \.self) { count in
+                    Button { onDownload(count) } label: {
+                        Label("Download \(count) Articles", systemImage: "arrow.down.circle")
                     }
-                } label: {
-                    Label("Download \(defaultCount) Articles", systemImage: "arrow.down.circle")
-                } primaryAction: {
-                    onDownload(nil)
                 }
-                .transition(.scale(scale: 0.55).combined(with: .opacity))
+            }
+        } label: {
+            iconLabel
+        } primaryAction: {
+            if isIdle {
+                onDownload(nil)
             }
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: iconTransitionKey)
     }
 
-    @ViewBuilder
-    private func bulkStageIcon(_ stage: StorySyncStage) -> some View {
-        switch stage {
-        case let .downloading(progress):
-            CircularDownloadProgressIcon(progress: progress, symbolName: "arrow.down", tint: .orange, size: 22)
-                .accessibilityLabel("Downloading articles")
-        case .downloadedPendingProcessing:
+    private var iconLabel: some View {
+        let activeProgress: Double = {
+            if case let .downloading(prog) = bulkBox.stage { return prog }
+            if case let .checking(prog) = bulkBox.bulkFeedback { return prog }
+            return 0.04
+        }()
+        let procProgress: Double = {
+            if case let .processing(prog) = bulkBox.stage { return prog }
+            return 0.04
+        }()
+
+        return ZStack {
+            Image(systemName: "arrow.down.circle")
+                .opacity(iconMode == 0 ? 1 : 0)
+                .scaleEffect(iconMode == 0 ? 1 : 0.45)
+
+            CircularDownloadProgressIcon(progress: activeProgress, symbolName: "arrow.down", tint: .orange, size: 22)
+                .opacity(iconMode == 1 || iconMode == 2 ? 1 : 0)
+                .scaleEffect(iconMode == 1 || iconMode == 2 ? 1 : 0.45)
+
             Image(systemName: processingSymbolName)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.blue)
-                .accessibilityLabel("Downloaded, preparing to process")
-        case let .processing(progress):
-            CircularDownloadProgressIcon(progress: progress, symbolName: processingSymbolName, tint: .blue, size: 22)
-                .accessibilityLabel("Processing articles offline")
+                .opacity(iconMode == 3 ? 1 : 0)
+                .scaleEffect(iconMode == 3 ? 1 : 0.45)
+
+            CircularDownloadProgressIcon(progress: procProgress, symbolName: processingSymbolName, tint: .blue, size: 22)
+                .opacity(iconMode == 4 ? 1 : 0)
+                .scaleEffect(iconMode == 4 ? 1 : 0.45)
+
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(.green)
+                .opacity(iconMode == 5 ? 1 : 0)
+                .scaleEffect(iconMode == 5 ? 1 : 0.45)
+        }
+        .frame(width: 24, height: 24)
+        .animation(.spring(response: 0.30, dampingFraction: 0.78), value: iconMode)
+        .accessibilityLabel(accessibilityLabelText)
+    }
+
+    private var accessibilityLabelText: String {
+        switch iconMode {
+        case 1: "Checking offline articles"
+        case 2: "Downloading articles"
+        case 3: "Downloaded, preparing to process"
+        case 4: "Processing articles offline"
+        case 5: "Articles already saved offline"
+        default: "Download \(defaultCount) Articles"
         }
     }
 }

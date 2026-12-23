@@ -61,11 +61,13 @@ public final class AppContainer {
     public var libraryRevision: Int = 0
     var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
     var lastActivityKey: String = ""
+    var lastActivityUpdateDate: Date = .distantPast
     var activeFlightPackTask: Task<Void, Never>?
     var libraryNotifyDebounceTask: Task<Void, Never>?
-    var settingsPersistDebounceTask: Task<Void, Never>?
+    var settingsPersistWorkItem: DispatchWorkItem?
     var predictivePrefetchTask: Task<Void, Never>?
     private let pathMonitor = NWPathMonitor()
+    private static let systemWorkQueue = DispatchQueue(label: "com.threadbare.system-work", qos: .utility)
 
     public init() {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.example.threadbare"
@@ -109,18 +111,30 @@ public final class AppContainer {
     }
 
     private func warmUpBackgroundAssets() {
-        Task.detached(priority: .utility) { [weak self] in
+        // Run blocking legacy XPC queries on a dedicated GCD queue (NOT MainActor and NOT Swift's
+        // Cooperative Thread Pool) to prevent startup freezes and `unsafeForcedSync` diagnostics.
+        Self.systemWorkQueue.async { [weak self] in
             let availability = ArticleIntelligenceCleaner.availability
-            await MainActor.run {
+            Task { @MainActor [weak self] in
                 self?.intelligenceAvailability = availability
             }
         }
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(1.2))
-            // Pre-warm haptic engine so the first context menu long-press never stalls XPC / audio.
+            try? await Task.sleep(for: .milliseconds(250))
+            // Pre-warm haptic engine early so the first context menu long-press never stalls.
             UIImpactFeedbackGenerator(style: .medium).prepare()
             UISelectionFeedbackGenerator().prepare()
+            try? await Task.sleep(for: .milliseconds(900))
             self?.audioReader.warmUpInBackground()
+        }
+    }
+
+    /// Schedules background refresh/archive tasks off the main thread and outside the Swift cooperative pool.
+    public func scheduleBackgroundTasksAsync() {
+        let snapshot = downloadSettings
+        let bgSync = backgroundSync
+        Self.systemWorkQueue.async {
+            bgSync.scheduleBackgroundTasks(settings: snapshot)
         }
     }
 
@@ -198,15 +212,15 @@ public final class AppContainer {
     private func persistDownloadSettings() {
         let snapshot = downloadSettings
         let bgSync = backgroundSync
-        settingsPersistDebounceTask?.cancel()
-        settingsPersistDebounceTask = Task.detached(priority: .utility) {
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
+        settingsPersistWorkItem?.cancel()
+        let work = DispatchWorkItem {
             if let data = try? JSONEncoder().encode(snapshot) {
                 UserDefaults.standard.set(data, forKey: "downloadSettings")
             }
             bgSync.scheduleBackgroundTasks(settings: snapshot)
         }
+        settingsPersistWorkItem = work
+        Self.systemWorkQueue.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     private func persistTypography() {

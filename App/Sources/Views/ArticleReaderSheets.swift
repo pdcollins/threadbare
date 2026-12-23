@@ -27,31 +27,12 @@ struct ArticleShareMenu: View {
     var body: some View {
         Menu {
             if let articleURL = story.url {
-                Button {
-                    onShareArticleLink(articleURL)
-                } label: {
-                    Label("Share Article Link", systemImage: "link")
-                }
+                Button { onShareArticleLink(articleURL) } label: { Label("Share Article Link", systemImage: "link") }
             }
-            Button {
-                onShareHNLink()
-            } label: {
-                Label("Share Hacker News Link", systemImage: "bubble.left.and.bubble.right")
-            }
-
+            Button(action: onShareHNLink) { Label("Share Hacker News Link", systemImage: "bubble.left.and.bubble.right") }
             Divider()
-
-            Button {
-                onExportAsBook()
-            } label: {
-                Label("Export as Book", systemImage: "book")
-            }
-
-            Button {
-                onExportMarkdown()
-            } label: {
-                Label("Export as Markdown", systemImage: "doc.plaintext")
-            }
+            Button(action: onExportAsBook) { Label("Export as Book", systemImage: "book") }
+            Button(action: onExportMarkdown) { Label("Export as Markdown", systemImage: "doc.plaintext") }
         } label: {
             Label("Share", systemImage: "square.and.arrow.up")
         }
@@ -202,6 +183,58 @@ struct ArticleDiscussionOnlyPostView: View {
                 .padding(.top, 4)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(22)
+        }
+    }
+}
+
+struct ArticleUnsupportedSourceView: View {
+    let story: Story
+    let platformName: String
+    let onOpenInBrowser: (URL) -> Void
+    var onOpenComments: (() -> Void)?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let domain = story.domain {
+                    Text(domain.uppercased())
+                        .font(.caption2.bold())
+                        .tracking(1.1)
+                        .foregroundStyle(.orange)
+                }
+                Text(story.title)
+                    .font(.system(.title2, design: .serif, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("by \(story.author) · ▲ \(story.score)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Divider()
+                VStack(spacing: 12) {
+                    Image(systemName: "hand.raised.slash")
+                        .font(.largeTitle)
+                        .foregroundStyle(.orange)
+                    Text("\(platformName) Isn't Supported Offline")
+                        .font(.headline)
+                    Text("\(platformName) restricts automated offline reading for this link. You can open it in your browser or read the saved Hacker News discussion.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 12) {
+                        if let articleURL = story.url {
+                            Button("Open in Browser") { onOpenInBrowser(articleURL) }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.orange)
+                        }
+                        if let onOpenComments {
+                            Button("Read Comments", action: onOpenComments)
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 20)
+            }
             .padding(22)
         }
     }

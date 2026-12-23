@@ -133,13 +133,14 @@ struct ArticleReaderView: View {
                 ArticleDiscussionOnlyPostView(story: story, onOpenComments: onOpenComments)
                     .transition(.opacity)
             } else if !isStillLoading && checkedStoryID == story.id {
-                ArticleOfflineFallbackView(
-                    story: story,
-                    isOfflineError: downloadFailedOffline,
-                    onRetry: { Task { await downloadOnDemand() } },
-                    onOpenInBrowser: { openURL($0) }
-                )
-                .transition(.opacity)
+                if let articleURL = story.url,
+                   let platform = SocialPostArchiver.unsupportedPlatformName(for: articleURL) {
+                    ArticleUnsupportedSourceView(story: story, platformName: platform, onOpenInBrowser: { openURL($0) }, onOpenComments: onOpenComments)
+                        .transition(.opacity)
+                } else {
+                    ArticleOfflineFallbackView(story: story, isOfflineError: downloadFailedOffline, onRetry: { Task { await downloadOnDemand() } }, onOpenInBrowser: { openURL($0) })
+                        .transition(.opacity)
+                }
             }
 
             if isStillLoading {

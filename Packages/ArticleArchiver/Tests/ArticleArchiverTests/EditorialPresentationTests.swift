@@ -295,3 +295,47 @@ import Testing
     #expect(cleaned.contains("worked closely with 40 startups"))
     #expect(!cleaned.contains("Subscribe to my newsletter"))
 }
+
+@Test func socialPostArchiverParsesXAndBlueskyAndDetectsUnsupportedDomains() throws {
+    let xURL = URL(string: "https://x.com/SpaceX/status/1845442658397049011")!
+    let xTarget = try #require(SocialPostArchiver.parseTarget(from: xURL))
+    #expect(xTarget.platform == .xTwitter)
+    #expect(xTarget.handle == "SpaceX")
+    #expect(xTarget.postID == "1845442658397049011")
+
+    let oembedJSON = """
+    {"author_name":"SpaceX","html":"<blockquote class=\\"twitter-tweet\\"><p>Mechazilla caught the booster!</p>&mdash; SpaceX (@SpaceX) <a href=\\"https://x.com/SpaceX/status/1845442658397049011\\">October 13, 2024</a></blockquote>"}
+    """
+    let xPayload = try #require(SocialPostArchiver.parseTwitterOEmbedJSON(Data(oembedJSON.utf8), target: xTarget, fallbackTitle: "Starship Catch"))
+    #expect(xPayload.html.contains("tb-tweet"))
+    #expect(xPayload.plainText.contains("Mechazilla caught the booster!"))
+
+    let bskyURL = URL(string: "https://bsky.app/profile/alice.bsky.social/post/3kxyz123")!
+    let bskyTarget = try #require(SocialPostArchiver.parseTarget(from: bskyURL))
+    #expect(bskyTarget.platform == .bluesky)
+
+    let instaURL = URL(string: "https://www.instagram.com/p/abc123/")!
+    #expect(SocialPostArchiver.unsupportedPlatformName(for: instaURL) == "Instagram")
+    #expect(SocialPostArchiver.unsupportedPlatformName(for: URL(string: "https://x.com/SpaceX")!) == "X.com")
+}
+
+@Test func youTubeArchiverParsesWatchShortAndCaptionXML() throws {
+    let watch = URL(string: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s")!
+    let short = URL(string: "https://youtu.be/dQw4w9WgXcQ")!
+    let shorts = URL(string: "https://youtube.com/shorts/dQw4w9WgXcQ")!
+    #expect(YouTubeArchiver.parseTarget(from: watch)?.videoID == "dQw4w9WgXcQ")
+    #expect(YouTubeArchiver.parseTarget(from: short)?.videoID == "dQw4w9WgXcQ")
+    #expect(YouTubeArchiver.parseTarget(from: shorts)?.videoID == "dQw4w9WgXcQ")
+    #expect(YouTubeArchiver.formatDuration(213) == "3:33")
+    #expect(YouTubeArchiver.formatDuration(3_725) == "1:02:05")
+
+    let sampleXML = """
+    <transcript>
+      <text start="0.0" dur="4.0">Welcome to the deep dive on offline-first iOS architecture and SQLite WAL tuning.</text>
+      <text start="4.0" dur="3.5">Today we explore how to make reading apps feel instant on flights.</text>
+    </transcript>
+    """
+    let parsed = try #require(YouTubeArchiver.parseCaptionXML(sampleXML))
+    #expect(parsed.contains("offline-first iOS architecture"))
+    #expect(parsed.contains("instant on flights"))
+}

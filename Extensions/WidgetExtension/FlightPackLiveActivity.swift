@@ -50,42 +50,41 @@ struct FlightPackLiveActivityWidget: Widget {
                 }
             } compactLeading: {
                 Image(systemName: iconName)
-                    .resizable()
-                    .scaledToFit()
-                    .fontWeight(.bold)
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(accentColor)
-                    .frame(width: 12, height: 12)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 20, height: 20)
+                    .geometryGroup()
                     .contentTransition(.identity)
-                    .transaction { $0.animation = nil }
+                    .animation(nil, value: state.phase)
+                    .animation(nil, value: state.completedStories)
             } compactTrailing: {
                 ZStack {
                     Image(systemName: "checkmark.circle.fill")
-                        .resizable()
-                        .scaledToFit()
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.green)
-                        .frame(width: 15, height: 15)
                         .opacity(state.phase == .complete ? 1 : 0)
                     DynamicIslandProgressRing(progress: fraction, tint: accentColor)
                         .opacity(state.phase == .complete ? 0 : 1)
                 }
-                .frame(width: 18, height: 18)
+                .frame(width: 20, height: 20)
+                .geometryGroup()
                 .contentTransition(.identity)
-                .transaction { $0.animation = nil }
+                .animation(nil, value: state.phase)
+                .animation(nil, value: state.completedStories)
             } minimal: {
                 ZStack {
                     Image(systemName: "checkmark.circle.fill")
-                        .resizable()
-                        .scaledToFit()
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.green)
-                        .frame(width: 15, height: 15)
                         .opacity(state.phase == .complete ? 1 : 0)
                     DynamicIslandProgressRing(progress: fraction, symbolName: iconName, tint: accentColor)
                         .opacity(state.phase == .complete ? 0 : 1)
                 }
-                .frame(width: 18, height: 18)
+                .frame(width: 20, height: 20)
+                .geometryGroup()
                 .contentTransition(.identity)
-                .transaction { $0.animation = nil }
+                .animation(nil, value: state.phase)
+                .animation(nil, value: state.completedStories)
             }
         }
     }
@@ -254,14 +253,12 @@ private struct DynamicIslandProgressRing: View {
                 .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
             if let symbolName {
                 Image(systemName: symbolName)
-                    .resizable()
-                    .scaledToFit()
-                    .fontWeight(.bold)
+                    .font(.system(size: 8, weight: .bold))
                     .foregroundStyle(tint)
-                    .frame(width: 8, height: 8)
             }
         }
         .frame(width: 18, height: 18)
+        .geometryGroup()
     }
 }
 

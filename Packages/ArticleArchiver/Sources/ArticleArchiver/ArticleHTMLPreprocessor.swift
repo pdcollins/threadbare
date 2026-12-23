@@ -11,7 +11,8 @@ public enum ArticleHTMLPreprocessor {
         "tb-embed", "tb-embed-video", "tb-embed-interactive",
         "tb-embed-link", "tb-embed-badge", "tb-embed-title", "tb-embed-sub",
         "tb-chat-thread", "tb-chat-turn", "tb-chat-human", "tb-chat-assistant",
-        "tb-chat-header", "tb-chat-role", "tb-chat-body", "tb-chat-thinking"
+        "tb-chat-header", "tb-chat-role", "tb-chat-body", "tb-chat-thinking",
+        "tb-yt-card", "tb-yt-meta", "tb-yt-note", "tb-yt-watch-btn", "tb-yt-summary", "tb-yt-desc"
     ] + TweetCardFormatter.preservedClasses
 
     private static let ignoredIframeSubstrings = [

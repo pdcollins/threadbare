@@ -36,6 +36,11 @@ public struct EditorialImageVerdict: Sendable, Equatable {
     public let altText: String?
 }
 
+public struct VideoSummaryResult: Sendable, Equatable {
+    public let summary: String
+    public let keyTakeaways: [String]
+}
+
 /// 100% on-device Apple Intelligence (`FoundationModels`) hybrid editorial cleaner.
 /// Never rewrites article prose (zero hallucination risk) — strictly acts as:
 /// 1. Junk-block index classifier (prunes newsletter nags, related-post blocks, author promos)
@@ -230,6 +235,53 @@ public enum ArticleIntelligenceCleaner {
         #endif
     }
 
+    /// Summarizes a YouTube video's title, description, and optional transcript 100% on-device
+    /// so offline readers still get concise takeaways even when video playback isn't available offline.
+    public static func summarizeVideo(
+        title: String,
+        channel: String?,
+        description: String?,
+        transcriptExcerpt: String?
+    ) async -> VideoSummaryResult? {
+        #if canImport(FoundationModels)
+        guard #available(iOS 26.0, *), availability == .available else { return nil }
+        let descSample = String((description ?? "").prefix(1_400)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let transcriptSample = String((transcriptExcerpt ?? "").prefix(2_400)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard descSample.count >= 40 || transcriptSample.count >= 80 else { return nil }
+
+        let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+        let session = LanguageModelSession(
+            model: model,
+            instructions: Instructions(
+                """
+                Summarize this YouTube video strictly from the provided title, description, and transcript excerpt.
+                - summary: 2 concise sentences explaining what the video covers.
+                - keyTakeaways: 3 to 5 crisp, concrete bullet points from the content (no speculation).
+                """
+            )
+        )
+        let prompt = """
+        Video Title: \(title)
+        Channel: \(channel ?? "Unknown")
+        Description:
+        \(descSample)
+        Transcript Excerpt:
+        \(transcriptSample)
+        """
+        guard let response = try? await session.respond(to: prompt, generating: VideoSummaryResponse.self) else {
+            return nil
+        }
+        let cleanSummary = response.content.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTakeaways = response.content.keyTakeaways
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !cleanSummary.isEmpty else { return nil }
+        return VideoSummaryResult(summary: cleanSummary, keyTakeaways: Array(cleanTakeaways.prefix(5)))
+        #else
+        return nil
+        #endif
+    }
+
     static func selectCandidateBlocks(from elements: [Element]) -> [CandidateBlock] {
         var result: [CandidateBlock] = []
         let total = elements.count
@@ -277,6 +329,15 @@ private struct EditorialHeaderResponse {
     var subtitle: String?
     @Guide(description: "Clean author name without 'By' prefix, or nil if unknown.")
     var author: String?
+}
+
+@available(iOS 26.0, *)
+@Generable
+private struct VideoSummaryResponse {
+    @Guide(description: "Two concise sentences summarizing what the video covers.")
+    var summary: String
+    @Guide(description: "Three to five crisp bullet-point takeaways strictly from the video description or transcript.")
+    var keyTakeaways: [String]
 }
 
 @available(iOS 27.0, *)

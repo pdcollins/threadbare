@@ -3,7 +3,54 @@ import Foundation
 import SwiftSoup
 import WebKit
 
+struct StructuredArchivePayload: Sendable {
+    let title: String
+    let byline: String?
+    let excerpt: String?
+    let html: String
+    let plainText: String
+    let baseURL: URL
+}
+
 extension ArticleArchiver {
+    /// Resolves first-class specialized sources (GitHub README, shared AI chats, X/Bluesky posts, YouTube)
+    /// in one shared helper used by both direct archiving and two-phase offline staging.
+    func resolveSpecializedPayload(
+        url: URL,
+        fallbackTitle: String,
+        settings: DownloadSettings
+    ) async -> StructuredArchivePayload? {
+        if let repoTarget = GitHubReadmeArchiver.parseRepositoryTarget(from: url),
+           let readme = await GitHubReadmeArchiver.fetchReadmePayload(for: repoTarget, session: session, settings: settings) {
+            return StructuredArchivePayload(
+                title: readme.title, byline: readme.byline, excerpt: readme.excerpt,
+                html: readme.html, plainText: readme.title, baseURL: readme.baseURL
+            )
+        }
+        if let chatTarget = SharedChatArchiver.parseTarget(from: url),
+           let chat = await SharedChatArchiver.fetchPayload(for: chatTarget, fallbackTitle: fallbackTitle, session: session, settings: settings) {
+            return StructuredArchivePayload(
+                title: chat.title, byline: chat.byline, excerpt: chat.excerpt,
+                html: chat.html, plainText: chat.plainText, baseURL: chat.baseURL
+            )
+        }
+        if let socialTarget = SocialPostArchiver.parseTarget(from: url),
+           let social = await SocialPostArchiver.fetchPayload(for: socialTarget, fallbackTitle: fallbackTitle, session: session, settings: settings) {
+            return StructuredArchivePayload(
+                title: social.title, byline: social.byline, excerpt: social.excerpt,
+                html: social.html, plainText: social.plainText, baseURL: social.baseURL
+            )
+        }
+        if let ytTarget = YouTubeArchiver.parseTarget(from: url),
+           let video = await YouTubeArchiver.fetchPayload(for: ytTarget, fallbackTitle: fallbackTitle, session: session, settings: settings) {
+            return StructuredArchivePayload(
+                title: video.title, byline: video.byline, excerpt: video.excerpt,
+                html: video.html, plainText: video.plainText, baseURL: video.baseURL
+            )
+        }
+        return nil
+    }
+
     /// Extracts OpenGraph / Twitter hero image URL from raw HTML so Apple News-style lead imagery
     /// is preserved even when Readability strips header hero containers.
     public static func extractHeroImageURL(from html: String, baseURL: URL) -> URL? {
