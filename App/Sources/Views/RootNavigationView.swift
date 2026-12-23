@@ -2,29 +2,62 @@ import HNCore
 import SwiftUI
 
 /// Adaptive root layout built for standard iPhones AND iPhone Duo:
-/// - Folded (5.4" outer display): Compact NavigationStack with trailing vertical toolbar.
-/// - Unfolded (7.6" inner display): Two-column NavigationSplitView (Feed + Book-Pose Detail).
+/// - Folded (5.4" outer display / compact width): Native `NavigationStack` with `.navigationDestination`
+///   so pushing an article never suffers `NavigationSplitView`'s collapsed-detail header pop-in.
+/// - Unfolded (7.6" inner display / regular width): Two-column `NavigationSplitView` (Feed + Detail).
 struct RootNavigationView: View {
     @Binding var selectedStory: Story?
     @Environment(AppContainer.self) private var container
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedFeed: FeedType = .top
+    @State private var compactPath: [Story] = []
     @State private var showSettings = false
 
     var body: some View {
-        NavigationSplitView {
-            StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory)
-                .toolbar {
-                    primaryFeedToolbar
+        Group {
+            if horizontalSizeClass == .compact {
+                NavigationStack(path: $compactPath) {
+                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory)
+                        .toolbar { primaryFeedToolbar }
+                        .navigationDestination(for: Story.self) { story in
+                            DuoStoryDetailView(story: story)
+                        }
                 }
-        } detail: {
-            if let story = selectedStory {
-                DuoStoryDetailView(story: story)
             } else {
-                ContentUnavailableView(
-                    "Select a Story",
-                    systemImage: "newspaper",
-                    description: Text("Choose a Hacker News story to read offline or explore its discussion.")
-                )
+                NavigationSplitView {
+                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory)
+                        .toolbar { primaryFeedToolbar }
+                } detail: {
+                    if let story = selectedStory {
+                        DuoStoryDetailView(story: story)
+                    } else {
+                        ContentUnavailableView(
+                            "Select a Story",
+                            systemImage: "newspaper",
+                            description: Text("Choose a Hacker News story to read offline or explore its discussion.")
+                        )
+                    }
+                }
+            }
+        }
+        .onChange(of: compactPath) { _, newPath in
+            if horizontalSizeClass == .compact {
+                selectedStory = newPath.last
+            }
+        }
+        .onChange(of: selectedStory) { _, newStory in
+            guard horizontalSizeClass == .compact else { return }
+            if let newStory {
+                if compactPath.last != newStory {
+                    compactPath = [newStory]
+                }
+            } else if !compactPath.isEmpty {
+                compactPath = []
+            }
+        }
+        .onChange(of: horizontalSizeClass) { _, newClass in
+            if newClass == .compact, let story = selectedStory, compactPath.last != story {
+                compactPath = [story]
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -58,7 +91,6 @@ struct RootNavigationView: View {
     }
 
     /// Single tap downloads uncached stories in the user's Top N; long-press lets the user pick Top 10 / 20 / 30 / 50.
-    /// Shows a smooth circular progress ring around the download arrow while downloading/processing.
     private var bulkDownloadMenuButton: some View {
         Menu {
             ForEach([10, 20, 30, 50], id: \.self) { count in

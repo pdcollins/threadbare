@@ -209,6 +209,15 @@ public actor StoryRepository {
         }
     }
 
+    /// Clears any stale `.downloading` rows left behind after a crash or cancelled sync.
+    public func resetStaleDownloadingStatuses() async throws {
+        try await database.dbPool.write { dbConn in
+            try dbConn.execute(
+                sql: "UPDATE stories SET offlineStatus = 'notDownloaded' WHERE offlineStatus = 'downloading'"
+            )
+        }
+    }
+
     public func updateBookmarkFlag(storyID: Int, isBookmarked: Bool) async throws {
         try await database.dbPool.write { dbConn in
             try dbConn.execute(sql: "UPDATE stories SET isBookmarked = ? WHERE id = ?", arguments: [isBookmarked, storyID])

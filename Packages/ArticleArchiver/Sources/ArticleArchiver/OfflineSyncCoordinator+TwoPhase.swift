@@ -47,15 +47,24 @@ extension OfflineSyncCoordinator {
         var immediateCount = 0
         var downloadedCount = 0
 
+        // Immediately mark all queued stories as downloading so every row in the batch shows live progress
+        await onProgress?(SyncProgress(
+            phase: .downloading,
+            completed: 0,
+            total: queue.count,
+            currentTitle: queue.first?.title ?? "Downloading...",
+            queuedStoryIDs: queue.map(\.id)
+        ))
+
         await withTaskGroup(of: QueuedDownloadOutcome.self) { group in
             var iterator = queue.makeIterator()
             for _ in 0..<5 {
                 if let next = iterator.next() {
-                    await onProgress?(SyncProgress(
-                        phase: .downloading, completed: downloadedCount, total: queue.count,
-                        currentTitle: next.title, storyID: next.id, storyStage: .downloading(progress: 0.22)
-                    ))
-                    group.addTask { await self.downloadRawStoryForQueue(next, settings: settings) }
+                    group.addTask {
+                        await self.downloadRawStoryWithLiveProgress(
+                            next, total: queue.count, settings: settings, onProgress: onProgress
+                        )
+                    }
                 }
             }
 
@@ -72,15 +81,41 @@ extension OfflineSyncCoordinator {
                     storyStage: outcome.stagedItem != nil ? .downloadedPendingProcessing : nil
                 ))
                 if !Task.isCancelled, let next = iterator.next() {
-                    await onProgress?(SyncProgress(
-                        phase: .downloading, completed: downloadedCount, total: queue.count,
-                        currentTitle: next.title, storyID: next.id, storyStage: .downloading(progress: 0.22)
-                    ))
-                    group.addTask { await self.downloadRawStoryForQueue(next, settings: settings) }
+                    group.addTask {
+                        await self.downloadRawStoryWithLiveProgress(
+                            next, total: queue.count, settings: settings, onProgress: onProgress
+                        )
+                    }
                 }
             }
         }
         return (stagedItems, immediateCount)
+    }
+
+    private func downloadRawStoryWithLiveProgress(
+        _ story: Story,
+        total: Int,
+        settings: DownloadSettings,
+        onProgress: (@Sendable (SyncProgress) async -> Void)?
+    ) async -> QueuedDownloadOutcome {
+        await onProgress?(SyncProgress(
+            phase: .downloading, completed: 0, total: total,
+            currentTitle: story.title, storyID: story.id, storyStage: .downloading(progress: 0.25)
+        ))
+        let ticker = Task {
+            for step in [0.52, 0.78] {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                await onProgress?(SyncProgress(
+                    phase: .downloading, completed: 0, total: total,
+                    currentTitle: story.title, storyID: story.id, storyStage: .downloading(progress: step)
+                ))
+            }
+        }
+        let outcome = await downloadRawStoryForQueue(story, settings: settings)
+        ticker.cancel()
+        await ticker.value
+        return outcome
     }
 
     func processPhaseOffline(
@@ -120,6 +155,7 @@ extension OfflineSyncCoordinator {
                 processedCount += 1
             }
             ticker.cancel()
+            await ticker.value
             await onProgress?(SyncProgress(
                 phase: .processing,
                 completed: index + 1,

@@ -10,6 +10,7 @@ struct StoryFeedView: View {
 
     @Environment(AppContainer.self) private var container
     @Environment(AudioReaderController.self) private var audioReader
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.openURL) private var openURL
     @State private var stories: [Story] = []
     @State private var readingMinutesByStoryID: [Int: Int] = [:]
@@ -40,62 +41,23 @@ struct StoryFeedView: View {
                 activeSyncBanner(progress)
             }
 
-            List(stories, selection: $selectedStory) { story in
-                NavigationLink(value: story) {
-                    StoryRowView(
-                        story: story,
-                        readingMinutes: readingMinutesByStoryID[story.id],
-                        syncStage: container.storySyncStages[story.id]
-                            ?? (story.offlineStatus == .downloading ? .downloading(progress: 0.25) : nil),
-                        onQuickDownload: {
-                            Task { await container.archiveStoryImmediately(story) }
-                        }
-                    )
+            if horizontalSizeClass == .compact {
+                List(stories) { story in
+                    storyRow(for: story)
                 }
-                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
-                .listRowBackground(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(selectedStory?.id == story.id ? Color(.secondarySystemFill) : Color.clear)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                )
-                .contextMenu { storyContextMenu(for: story) }
-                .swipeActions(edge: .trailing) {
-                    Button {
-                        Task { await container.archiveStoryImmediately(story) }
-                    } label: {
-                        Label("Save Offline", systemImage: "arrow.down.circle")
-                    }
-                    .tint(.blue)
+                .listStyle(.plain)
+                .refreshable { await refreshFromNetwork() }
+            } else {
+                List(stories, selection: $selectedStory) { story in
+                    storyRow(for: story)
                 }
-                .swipeActions(edge: .leading) {
-                    Button {
-                        Task { await toggleBookmark(story) }
-                    } label: {
-                        Label(
-                            story.isBookmarked ? "Unsave" : "Bookmark",
-                            systemImage: story.isBookmarked ? "bookmark.slash" : "bookmark"
-                        )
-                    }
-                    .tint(.orange)
-                }
-                .accessibilityAction(named: "Save for Offline Reading") {
-                    Task { await container.archiveStoryImmediately(story) }
-                }
-                .accessibilityAction(named: story.isBookmarked ? "Remove Bookmark" : "Bookmark Story") {
-                    Task { await toggleBookmark(story) }
-                }
-                .accessibilityAction(named: "Listen Offline") {
-                    Task { await listenToStory(story) }
-                }
-            }
-            .listStyle(.plain)
-            .refreshable {
-                await refreshFromNetwork()
+                .listStyle(.plain)
+                .refreshable { await refreshFromNetwork() }
             }
         }
         .navigationTitle(selectedFeed.displayName)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
         .searchable(text: $searchText, prompt: "Search Offline & HN")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -125,6 +87,53 @@ struct StoryFeedView: View {
         }
         .onChange(of: searchText) { _, newValue in
             performSearch(query: newValue)
+        }
+    }
+
+    private func storyRow(for story: Story) -> some View {
+        NavigationLink(value: story) {
+            StoryRowView(
+                story: story,
+                readingMinutes: readingMinutesByStoryID[story.id],
+                syncStage: container.storySyncStages[story.id],
+                onQuickDownload: {
+                    Task { await container.archiveStoryImmediately(story) }
+                }
+            )
+        }
+        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(horizontalSizeClass != .compact && selectedStory?.id == story.id
+                    ? Color(.secondarySystemFill)
+                    : Color.clear)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+        )
+        .contextMenu { storyContextMenu(for: story) }
+        .swipeActions(edge: .trailing) {
+            Button { Task { await container.archiveStoryImmediately(story) } } label: {
+                Label("Save Offline", systemImage: "arrow.down.circle")
+            }
+            .tint(.blue)
+        }
+        .swipeActions(edge: .leading) {
+            Button { Task { await toggleBookmark(story) } } label: {
+                Label(
+                    story.isBookmarked ? "Unsave" : "Bookmark",
+                    systemImage: story.isBookmarked ? "bookmark.slash" : "bookmark"
+                )
+            }
+            .tint(.orange)
+        }
+        .accessibilityAction(named: "Save for Offline Reading") {
+            Task { await container.archiveStoryImmediately(story) }
+        }
+        .accessibilityAction(named: story.isBookmarked ? "Remove Bookmark" : "Bookmark Story") {
+            Task { await toggleBookmark(story) }
+        }
+        .accessibilityAction(named: "Listen Offline") {
+            Task { await listenToStory(story) }
         }
     }
 

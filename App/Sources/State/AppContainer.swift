@@ -154,6 +154,7 @@ public final class AppContainer {
         activeSyncProgress = nil
         storySyncStages.removeAll()
         Task {
+            try? await repository.resetStaleDownloadingStatuses()
             await activeFlightPackActivity?.end(nil, dismissalPolicy: .immediate)
             activeFlightPackActivity = nil
             notifyLibraryChanged()
@@ -165,23 +166,8 @@ public final class AppContainer {
     public func archiveStoryImmediately(_ story: Story, force: Bool = false) async {
         if !force && story.offlineStatus.isAvailableOffline { return }
         guard storySyncStages[story.id] == nil else { return }
-        storySyncStages[story.id] = .downloading(progress: 0.25)
-        let ticker = Task { @MainActor [weak self] in
-            for step in [0.50, 0.78] {
-                try? await Task.sleep(for: .milliseconds(420))
-                guard !Task.isCancelled else { return }
-                switch self?.storySyncStages[story.id] {
-                case .downloading:
-                    self?.storySyncStages[story.id] = .downloading(progress: step)
-                case .processing:
-                    self?.storySyncStages[story.id] = .processing(progress: step)
-                default:
-                    return
-                }
-            }
-        }
+        storySyncStages[story.id] = .downloading(progress: 0.14)
         defer {
-            ticker.cancel()
             storySyncStages.removeValue(forKey: story.id)
             notifyLibraryChanged()
         }
@@ -224,27 +210,48 @@ public final class AppContainer {
         _ = try? await syncCoordinator.syncTopStories(settings: effectiveSettings) { progress in
             onSystemProgress?(progress)
             await MainActor.run {
-                self.activeSyncProgress = progress.phase == .complete ? nil : progress
-                if let sid = progress.storyID {
-                    if let stage = progress.storyStage {
-                        self.storySyncStages[sid] = stage
-                    } else {
-                        self.storySyncStages.removeValue(forKey: sid)
-                    }
-                }
-                if progress.phase == .processing || progress.phase == .complete {
-                    self.notifyLibraryChanged()
-                }
+                self.applySyncProgress(progress)
             }
             await self.updateFlightPackActivity(progress: progress)
         }
 
+        try? await repository.resetStaleDownloadingStatuses()
         await activeFlightPackActivity?.end(nil, dismissalPolicy: .default)
         activeFlightPackActivity = nil
         activeFlightPackTask = nil
         activeSyncProgress = nil
         storySyncStages.removeAll()
         notifyLibraryChanged()
+    }
+
+    private func applySyncProgress(_ progress: SyncProgress) {
+        if progress.phase == .complete {
+            activeSyncProgress = nil
+            storySyncStages.removeAll()
+            notifyLibraryChanged()
+            return
+        }
+
+        if let queuedIDs = progress.queuedStoryIDs {
+            for storyID in queuedIDs where storySyncStages[storyID] == nil {
+                storySyncStages[storyID] = .downloading(progress: 0.12)
+            }
+        }
+
+        if let sid = progress.storyID {
+            if let stage = progress.storyStage {
+                storySyncStages[sid] = stage
+            } else {
+                storySyncStages.removeValue(forKey: sid)
+                notifyLibraryChanged()
+            }
+        }
+
+        let isNewPhase = activeSyncProgress?.phase != progress.phase
+        let isAdvancing = progress.completed >= (activeSyncProgress?.completed ?? 0)
+        if isNewPhase || isAdvancing {
+            activeSyncProgress = progress
+        }
     }
 
     private func updateFlightPackActivity(progress: SyncProgress) async {
@@ -322,9 +329,16 @@ public extension AppContainer {
         return polished
     }
 
+    /// Runs scheduled background archive sync while publishing live per-story stages to the UI if foregrounded.
+    func runBackgroundArchiveSync() async {
+        guard activeSyncProgress == nil else { return }
+        await runFlightPackDownload(interactive: false, onSystemProgress: nil)
+    }
+
     /// Finishes offline processing for any previously downloaded `raw_manifest.json` payloads on disk.
     func resumePendingOfflineProcessing() async {
         guard activeSyncProgress == nil else { return }
+        try? await repository.resetStaleDownloadingStatuses()
         let processed = await syncCoordinator.processAllPendingStagedOffline(settings: downloadSettings)
         if processed > 0 {
             notifyLibraryChanged()

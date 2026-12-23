@@ -5,7 +5,7 @@ import HNCore
 import OfflineStorage
 import SwiftUI
 
-private enum ReaderDisplayMode: String, CaseIterable, Identifiable {
+enum ReaderDisplayMode: String, CaseIterable, Identifiable {
     case reader = "Reader"
     case webArchive = "Full Page"
     case pdf = "PDF"
@@ -15,6 +15,8 @@ private enum ReaderDisplayMode: String, CaseIterable, Identifiable {
 struct ArticleReaderView: View {
     let story: Story
     let comments: [Comment]
+    @Binding var viewMode: ReaderDisplayMode
+    @Binding var hasWebArchive: Bool
 
     @Environment(AppContainer.self) private var container
     @Environment(AudioReaderController.self) private var audioReader
@@ -23,7 +25,6 @@ struct ArticleReaderView: View {
     @State private var archive: ArchivedArticle?
     @State private var storyDirectory: URL?
     @State private var currentStatus: OfflineStatus = .notDownloaded
-    @State private var viewMode: ReaderDisplayMode = .reader
     @State private var epubURL: URL?
     @State private var markdownExportText: String = ""
     @State private var isDownloading = false
@@ -59,17 +60,6 @@ struct ArticleReaderView: View {
         }
         .background(container.typography.theme.swiftUIBackgroundColor ?? Color(.systemBackground))
         .toolbar {
-            if story.url != nil {
-                ToolbarItem(placement: .principal) {
-                    Picker("Mode", selection: $viewMode) {
-                        Text("Reader").tag(ReaderDisplayMode.reader)
-                        Text("Full Page").tag(ReaderDisplayMode.webArchive)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 190)
-                    .disabled(archive?.webArchivePath == nil)
-                }
-            }
             ToolbarItemGroup(placement: .secondaryAction) {
                 readerMenuActions
             }
@@ -296,12 +286,15 @@ private extension ArticleReaderView {
     }
 
     func selectDefaultViewMode() {
+        hasWebArchive = archive?.webArchivePath != nil
         if archive?.pdfPath != nil {
             viewMode = .pdf
         } else if archive?.readerHTMLPath != nil {
             viewMode = .reader
         } else if archive?.webArchivePath != nil {
             viewMode = .webArchive
+        } else {
+            viewMode = .reader
         }
     }
 

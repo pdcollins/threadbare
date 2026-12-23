@@ -39,6 +39,8 @@ struct DuoStoryDetailView: View {
     @State private var portraitSheetDetent: PresentationDetent = .fraction(0.68)
     @GestureState private var headerDragOffset: CGFloat = 0
     @State private var comments: [Comment] = []
+    @State private var readerMode: ReaderDisplayMode = .reader
+    @State private var hasWebArchive = false
 
     private var isLandscapeWide: Bool {
         containerSize.width > containerSize.height && containerSize.width >= 640
@@ -72,8 +74,13 @@ struct DuoStoryDetailView: View {
         let drawerWidth = min(430, max(320, containerSize.width * 0.45))
 
         ZStack(alignment: commentsSide == .leading ? .leading : .trailing) {
-            ArticleReaderView(story: story, comments: comments)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ArticleReaderView(
+                story: story,
+                comments: comments,
+                viewMode: $readerMode,
+                hasWebArchive: $hasWebArchive
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if isLandscapeWide {
                 // Tap-outside dimming scrim
@@ -107,7 +114,19 @@ struct DuoStoryDetailView: View {
         }
         .navigationTitle(story.domain ?? "Hacker News")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
+            if story.url != nil {
+                ToolbarItem(placement: .principal) {
+                    Picker("Mode", selection: $readerMode) {
+                        Text("Reader").tag(ReaderDisplayMode.reader)
+                        Text("Full Page").tag(ReaderDisplayMode.webArchive)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 190)
+                    .disabled(!hasWebArchive)
+                }
+            }
             commentsToolbarItem
         }
         .userActivity("\(Bundle.main.bundleIdentifier ?? "com.example.threadbare").viewStory") { activity in
@@ -244,8 +263,10 @@ struct DuoStoryDetailView: View {
             }
         }
     }
+}
 
-    private func openComments(on side: CommentsPaneSide) {
+private extension DuoStoryDetailView {
+    func openComments(on side: CommentsPaneSide) {
         if isShowingComments && commentsSide != side {
             swapCommentsSide()
             return
@@ -260,7 +281,7 @@ struct DuoStoryDetailView: View {
         }
     }
 
-    private func performAnimated(_ updates: @escaping () -> Void) {
+    func performAnimated(_ updates: @escaping () -> Void) {
         if reduceMotion {
             updates()
         } else {
@@ -268,7 +289,7 @@ struct DuoStoryDetailView: View {
         }
     }
 
-    private func loadAndCacheCommentsOfflineFirst() async {
+    func loadAndCacheCommentsOfflineFirst() async {
         if let cached = try? await container.repository.fetchComments(for: story.id), !cached.isEmpty {
             comments = cached
         } else {

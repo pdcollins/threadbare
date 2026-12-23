@@ -89,7 +89,7 @@ struct ThreadbareApp: App {
                 nonisolated(unsafe) let processingTask = task
                 let operation = Task {
                     let currentSettings = await containerRef.downloadSettings
-                    _ = try? await syncCoordinator.syncTopStories(settings: currentSettings)
+                    await containerRef.runBackgroundArchiveSync()
                     bgSync.scheduleBackgroundTasks(settings: currentSettings)
                     processingTask.setTaskCompleted(success: true)
                 }

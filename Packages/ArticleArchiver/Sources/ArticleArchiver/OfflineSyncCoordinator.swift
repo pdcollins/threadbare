@@ -30,6 +30,7 @@ public struct SyncProgress: Sendable {
     public let currentTitle: String
     public let storyID: Int?
     public let storyStage: StorySyncStage?
+    public let queuedStoryIDs: [Int]?
 
     public init(
         phase: SyncPhase = .downloading,
@@ -37,7 +38,8 @@ public struct SyncProgress: Sendable {
         total: Int,
         currentTitle: String,
         storyID: Int? = nil,
-        storyStage: StorySyncStage? = nil
+        storyStage: StorySyncStage? = nil,
+        queuedStoryIDs: [Int]? = nil
     ) {
         self.phase = phase
         self.completed = completed
@@ -45,6 +47,7 @@ public struct SyncProgress: Sendable {
         self.currentTitle = currentTitle
         self.storyID = storyID
         self.storyStage = storyStage
+        self.queuedStoryIDs = queuedStoryIDs
     }
 }
 
@@ -162,18 +165,38 @@ public actor OfflineSyncCoordinator {
         }
 
         try await repository.updateOfflineStatus(storyID: story.id, status: .downloading)
-        await onStageChange?(.downloading(progress: 0.20))
-
+        await onStageChange?(.downloading(progress: 0.18))
+        let downloadTicker = Task {
+            for step in [0.42, 0.68, 0.86] {
+                try? await Task.sleep(for: .milliseconds(380))
+                guard !Task.isCancelled else { return }
+                await onStageChange?(.downloading(progress: step))
+            }
+        }
         let outcome = await downloadRawStoryForQueue(story, settings: settings)
+        downloadTicker.cancel()
+        await downloadTicker.value
+
         if let stagedItem = outcome.stagedItem {
+            await onStageChange?(.downloadedPendingProcessing)
+            try? await Task.sleep(for: .milliseconds(160))
             await onStageChange?(.processing(progress: 0.25))
+            let processTicker = Task {
+                for step in [0.55, 0.82] {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    guard !Task.isCancelled else { return }
+                    await onStageChange?(.processing(progress: step))
+                }
+            }
             let allowWebArchive = await isNetworkPermitted(settings: settings)
             let succeeded = await processSingleStagedItem(
                 stagedItem,
                 settings: settings,
                 allowWebArchive: allowWebArchive
             )
-            await onStageChange?(.processing(progress: 0.95))
+            processTicker.cancel()
+            await processTicker.value
+
             try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
             if succeeded, let refreshed = try? await repository.fetchStory(id: story.id) {
                 return refreshed.offlineStatus
@@ -284,7 +307,9 @@ public actor OfflineSyncCoordinator {
         await onProgress?(SyncProgress(phase: .complete, completed: queue.count, total: queue.count, currentTitle: "Complete"))
         return immediateCount + processedCount
     }
+}
 
+extension OfflineSyncCoordinator {
     func isNetworkPermitted(settings: DownloadSettings) async -> Bool {
         let snapshot = await currentNetworkSnapshot()
         guard snapshot.isSatisfied else { return false }
