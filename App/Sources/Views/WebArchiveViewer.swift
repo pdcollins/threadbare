@@ -27,7 +27,7 @@ final class ReaderWebViewPool {
 
     private var entries: [ReaderWebViewPoolKey: Entry] = [:]
     private var accessOrder: [ReaderWebViewPoolKey] = []
-    private let maxEntries = 6
+    private let maxEntries = 3
     /// Tracks the currently visible `(storyID, mode)` across fold/unfold transitions so reparenting
     /// the same open article stays instant, while cleared whenever switching stories or Reader/Web modes.
     public var activeVisibleRenderKey: String?
@@ -208,6 +208,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
             coordinator.currentBaseDirectory = baseDirectory
             coordinator.fallbackHTML = html
             let renderedURL = baseDirectory.appendingPathComponent("reader_rendered.html")
+            coordinator.currentRenderedFileURL = renderedURL
             let data = Data(html.utf8)
             let existing = try? Data(contentsOf: renderedURL)
             if existing == data || (try? data.write(to: renderedURL, options: .atomic)) != nil {
@@ -217,6 +218,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
             }
         case let .webArchive(fileURL, originalURL):
             coordinator.currentBaseDirectory = nil
+            coordinator.currentRenderedFileURL = nil
             if let data = try? Data(contentsOf: fileURL) {
                 webView.load(
                     data,
@@ -235,11 +237,12 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     private static func verifyLiveDOMOrReload(_ content: Content, in webView: WKWebView, coordinator: Coordinator) {
         guard !coordinator.isVerifyingDOM else { return }
         coordinator.isVerifyingDOM = true
-        webView.evaluateJavaScript("document.body ? document.body.childElementCount : 0") { result, error in
+        let probe = "Boolean(document.body && (document.body.innerText.trim().length > 0 || document.querySelectorAll('img,video').length > 0))"
+        webView.evaluateJavaScript(probe) { result, error in
             Task { @MainActor in
                 coordinator.isVerifyingDOM = false
-                let childCount = (result as? Int) ?? 0
-                if error != nil || childCount == 0 {
+                let hasContent = (result as? Bool) ?? false
+                if error != nil || !hasContent {
                     coordinator.needsReloadOnAttach = true
                     loadContentIfNeeded(content, into: webView, coordinator: coordinator)
                 }
@@ -300,8 +303,10 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         var needsReloadOnAttach = false
         var isVerifyingDOM = false
         var currentBaseDirectory: URL?
+        var currentRenderedFileURL: URL?
         var fallbackHTML: String?
         var didAttemptInlineFallback = false
+        var processTerminateRetries = 0
         var unpooledEntry: ReaderWebViewPool.Entry?
         var onLinkTapped: ((URL) -> Void)?
         var onImageTapped: ((ExpandedImageItem) -> Void)?
@@ -321,33 +326,26 @@ struct OfflineHTMLWebView: UIViewRepresentable {
 
             let fileURL = baseDir.appendingPathComponent(src)
             guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
-            let item = ExpandedImageItem(
-                fileURL: fileURL,
-                altText: dict["alt"],
-                caption: dict["caption"]
-            )
-            onImageTapped?(item)
-        }
+        let item = ExpandedImageItem(fileURL: fileURL, altText: dict["alt"], caption: dict["caption"])
+        onImageTapped?(item)
+    }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            hasCompletedInitialPaint = true
-            didAttemptInlineFallback = false
-            onFirstPaint?()
-        }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        hasCompletedInitialPaint = true; didAttemptInlineFallback = false; processTerminateRetries = 0; onFirstPaint?()
+    }
 
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            recoverOrReveal(webView: webView, error: error)
-        }
-
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            recoverOrReveal(webView: webView, error: error)
-        }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { recoverOrReveal(webView: webView, error: error) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { recoverOrReveal(webView: webView, error: error) }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             hasCompletedInitialPaint = false
             needsReloadOnAttach = true
             lastContent = nil
-            if webView.window != nil, let html = fallbackHTML {
+            guard webView.window != nil, processTerminateRetries < 2 else { return }
+            processTerminateRetries += 1
+            if let fileURL = currentRenderedFileURL, let baseDir = currentBaseDirectory {
+                webView.loadFileURL(fileURL, allowingReadAccessTo: baseDir)
+            } else if let html = fallbackHTML {
                 webView.loadHTMLString(html, baseURL: currentBaseDirectory)
             }
         }

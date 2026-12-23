@@ -81,7 +81,7 @@ struct StoryFeedView: View {
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
-        .searchable(text: $searchText, prompt: "Search Offline & HN")
+        .searchable(text: $searchText, prompt: "Search")
         .toolbar {
             if !isSplitSidebar {
                 ToolbarItem(placement: .topBarLeading) {

@@ -42,7 +42,6 @@ struct RootNavigationView: View {
                             isShowingComments: $isShowingComments,
                             expectedSizeClass: .regular
                         )
-                        .id(story.id)
                     } else {
                         ContentUnavailableView(
                             "Select a Story",

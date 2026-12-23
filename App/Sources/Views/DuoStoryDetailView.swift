@@ -35,6 +35,7 @@ struct DuoStoryDetailView: View {
     @State private var sharePayload: ShareSheetPayload?
 
     private var isLandscapeWide: Bool { containerSize.width > containerSize.height && containerSize.width >= 640 }
+    private var effectiveHasWebArchive: Bool { hasWebArchive || resolvedArchive?.webArchivePath != nil }
 
     private var commentsSide: CommentsPaneSide {
         get { CommentsPaneSide(rawValue: commentsSideRaw) ?? .trailing }
@@ -70,27 +71,27 @@ struct DuoStoryDetailView: View {
             }
         }
         .clipped()
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { containerSize = $0 }
+        .background {
+            Color.clear.ignoresSafeArea(.keyboard)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { containerSize = $0 }
+        }
         .sheet(isPresented: $showThemeSheet) { ReaderThemeSheet() }
         .sheet(isPresented: $showHighlightSheet) { HighlightComposerSheet(storyID: story.id) {} }
-        .sheet(item: $sharePayload) { payload in
-            ActivityShareSheet(items: payload.items)
-                .presentationDetents([.medium, .large])
-        }
+        .sheet(item: $sharePayload) { ActivityShareSheet(items: $0.items).presentationDetents([.medium, .large]) }
         .navigationTitle(story.domain ?? "Hacker News")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
-            if story.url != nil {
-                ToolbarItem(placement: .principal) {
-                    Picker("Mode", selection: $readerMode) {
-                        Text("Reader").tag(ReaderDisplayMode.reader)
-                        Text("Web").tag(ReaderDisplayMode.webArchive)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 190)
-                    .disabled(!hasWebArchive)
+            ToolbarItem(placement: .principal) {
+                Picker("Mode", selection: $readerMode) {
+                    Text("Reader").tag(ReaderDisplayMode.reader)
+                    Text("Web").tag(ReaderDisplayMode.webArchive)
                 }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 190)
+                .disabled(!effectiveHasWebArchive)
+                .opacity(story.url != nil ? 1 : 0)
+                .allowsHitTesting(story.url != nil)
             }
             primaryArticleToolbarItems
             ToolbarItemGroup(placement: .secondaryAction) {

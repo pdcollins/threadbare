@@ -103,6 +103,7 @@ struct ArticleReaderView: View {
             visibleRenderKey = targetKey
             ReaderWebViewPool.shared.activeVisibleRenderKey = targetKey
         }
+        .onChange(of: story.id) { _, _ in if visibleRenderKey != currentRenderKey { visibleRenderKey = nil } }
         .onChange(of: viewMode) { _, _ in if visibleRenderKey != currentRenderKey { visibleRenderKey = nil } }
         .onChange(of: container.libraryRevision) { _, _ in reloadCachedArchiveIfAvailable() }
         .onChange(of: stageBox.stage) { _, newStage in if newStage == nil { reloadCachedArchiveIfAvailable() } }
@@ -183,10 +184,8 @@ struct ArticleReaderView: View {
 private extension ArticleReaderView {
     @ViewBuilder
     func renderedReaderArchive(_ resolvedArchive: ArchivedArticle, dir: URL) -> some View {
-        let diskHTML = resolvedArchive.readerHTMLPath.flatMap {
-            try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8)
-        }
-        if let rawHTML = diskHTML, !rawHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let diskHTML = resolvedArchive.readerHTMLPath.flatMap { try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) }
+        if let rawHTML = diskHTML, Self.hasVisibleReaderContent(rawHTML) {
             styledReaderWebView(archive: resolvedArchive, bodyHTML: rawHTML, dir: dir)
         } else if let waPath = resolvedArchive.webArchivePath {
             OfflineHTMLWebView(
@@ -344,15 +343,11 @@ private extension ArticleReaderView {
     func downloadOnDemand() async {
         let targetStoryID = story.id
         guard !isDownloading else { return }
-        if let articleURL = story.url,
-           SocialPostArchiver.parseTarget(from: articleURL) == nil,
+        if let articleURL = story.url, SocialPostArchiver.parseTarget(from: articleURL) == nil,
            SocialPostArchiver.unsupportedPlatformName(for: articleURL) != nil {
-            currentStatus = .commentsOnlyPaywalled
-            checkedStoryID = targetStoryID
-            return
+            currentStatus = .commentsOnlyPaywalled; checkedStoryID = targetStoryID; return
         }
-        isDownloading = true
-        downloadFailedOffline = false
+        isDownloading = true; downloadFailedOffline = false
         defer { isDownloading = false }
 
         // Start in an app-scoped task so navigating back to the feed keeps downloading
@@ -378,6 +373,12 @@ private extension ArticleReaderView {
             return
         }
         openURL(url)
+    }
+
+    static func hasVisibleReaderContent(_ raw: String) -> Bool {
+        raw.contains("<img") || raw.contains("<video")
+            || raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines).count >= 15
     }
 
     static func archiveHasLocalFile(_ archive: ArchivedArticle?, in dir: URL) -> Bool {

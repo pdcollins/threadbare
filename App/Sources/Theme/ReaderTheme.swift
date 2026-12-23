@@ -148,6 +148,7 @@ public struct ReaderTypographySettings: Codable, Sendable, Equatable {
         let deckHTML = Self.makeDeckHTML(excerpt: metadata.excerpt, title: metadata.title)
         let metaRowHTML = Self.makeMetaRowHTML(metadata: metadata)
         let posterNoteBlock = Self.makePosterNoteHTML(metadata.posterNoteHTML)
+        let optimizedBodyHTML = Self.injectLazyImageAttributes(into: bodyHTML)
         let stylesheet = ReaderStylesheet.css(for: self)
 
         return """
@@ -169,7 +170,7 @@ public struct ReaderTypographySettings: Codable, Sendable, Equatable {
           </header>
           \(posterNoteBlock)
           <article class="tb-body">
-            \(bodyHTML)
+            \(optimizedBodyHTML)
           </article>
         </body>
         </html>
@@ -208,6 +209,28 @@ public struct ReaderTypographySettings: Codable, Sendable, Equatable {
           \(noteHTML)
         </aside>
         """
+    }
+
+    /// Adds `loading="lazy" decoding="async"` to inline images beyond the lead image so
+    /// photo-heavy articles (e.g. 16+ full-res microscopy photos) never exhaust WebKit's GPU/RAM budget.
+    private static func injectLazyImageAttributes(into html: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"<img\b(?![^>]*\bloading=)"#, options: .caseInsensitive) else {
+            return html
+        }
+        let nsHTML = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length))
+        guard !matches.isEmpty else { return html }
+        var output = ""
+        output.reserveCapacity(html.count + matches.count * 34)
+        var cursor = 0
+        for (index, match) in matches.enumerated() {
+            let prefixRange = NSRange(location: cursor, length: match.range.location - cursor)
+            output += nsHTML.substring(with: prefixRange)
+            output += index == 0 ? "<img decoding=\"async\"" : "<img loading=\"lazy\" decoding=\"async\""
+            cursor = match.range.location + match.range.length
+        }
+        output += nsHTML.substring(from: cursor)
+        return output
     }
 
     private static func escapeHTML(_ value: String) -> String {
