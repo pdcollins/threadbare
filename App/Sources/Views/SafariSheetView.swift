@@ -13,8 +13,9 @@ struct SafariSheetView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
 
-/// Rips any tapped external link on the fly into Threadbare's Apple News-style editorial Reader,
-/// including local images, with a 1-tap Safari fallback for paywalled or interactive pages.
+/// Rips any tapped external link into Threadbare's Apple News-style editorial Reader,
+/// loading instantly from SQLite/disk if already cached offline (e.g. embedded HN post links),
+/// and caching on the fly if fetched online.
 struct LinkedArticleReaderSheet: View {
     let url: URL
 
@@ -28,7 +29,11 @@ struct LinkedArticleReaderSheet: View {
     @State private var nestedLinkURL: URL?
 
     private var syntheticStoryID: Int {
-        Int(abs(url.absoluteString.hashValue % 800_000_000)) + 150_000_000
+        URLSanitizer.stableSyntheticID(for: url)
+    }
+
+    private var cleanHost: String {
+        url.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression) ?? "Article"
     }
 
     var body: some View {
@@ -38,7 +43,7 @@ struct LinkedArticleReaderSheet: View {
                     VStack(spacing: 14) {
                         ProgressView()
                             .controlSize(.large)
-                        Text(url.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression).uppercased() ?? "LOADING")
+                        Text(cleanHost.uppercased())
                             .font(.caption.bold())
                             .foregroundStyle(.orange)
                         Text("Extracting clean article & images...")
@@ -54,7 +59,7 @@ struct LinkedArticleReaderSheet: View {
                         let styled = container.typography.wrapReaderHTML(
                             metadata: ReaderArticleMetadata(
                                 title: archive.extractedTitle,
-                                domain: url.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression),
+                                domain: cleanHost,
                                 byline: archive.byline,
                                 excerpt: archive.excerpt,
                                 readingMinutes: archive.estimatedReadingMinutes
@@ -83,7 +88,7 @@ struct LinkedArticleReaderSheet: View {
                     }
                 }
             }
-            .navigationTitle(url.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression) ?? "Article")
+            .navigationTitle(cleanHost)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -101,15 +106,23 @@ struct LinkedArticleReaderSheet: View {
                 LinkedArticleReaderSheet(url: nextURL)
             }
             .task(id: url) {
-                await fetchLinkedArticle()
+                await loadOrFetchLinkedArticle()
             }
         }
     }
 
-    private func fetchLinkedArticle() async {
+    private func loadOrFetchLinkedArticle() async {
         isLoading = true
         defer { isLoading = false }
 
+        // 1. Instant offline load if already pre-archived
+        if let cached = try? await container.repository.fetchArchive(storyID: syntheticStoryID) {
+            archive = cached
+            directory = try? await container.fileStore.storyDirectory(for: syntheticStoryID)
+            return
+        }
+
+        // 2. Otherwise rip on the fly and cache for offline reading
         var settings = container.downloadSettings
         settings.wifiOnly = false
         settings.respectLowDataMode = false
@@ -117,9 +130,15 @@ struct LinkedArticleReaderSheet: View {
         if let (archived, status) = try? await container.archiver.archiveURL(
             url,
             storyID: syntheticStoryID,
-            fallbackTitle: url.host ?? "Linked Article",
+            fallbackTitle: cleanHost,
             settings: settings
         ), let archived, status.isAvailableOffline {
+            try? await container.repository.saveEmbeddedLinkArchive(
+                syntheticID: syntheticStoryID,
+                url: url,
+                archive: archived,
+                status: status
+            )
             archive = archived
             directory = try? await container.fileStore.storyDirectory(for: syntheticStoryID)
         } else {

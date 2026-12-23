@@ -1,6 +1,62 @@
 import HNCore
 import SwiftUI
 
+struct EmbeddedLinksStripView: View {
+    let links: [URL]
+    let cachedArchives: [URL: ArchivedArticle]
+    let onSelect: (URL) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(links, id: \.absoluteString) { link in
+                    let cached = cachedArchives[link]
+                    let host = link.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression) ?? "Link"
+                    Button {
+                        onSelect(link)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) {
+                                Text(host.uppercased())
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if cached != nil {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.green)
+                                } else {
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Text(cached?.extractedTitle ?? link.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).replacingOccurrences(of: "-", with: " "))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            if let minutes = cached?.estimatedReadingMinutes {
+                                Text("\(minutes)m read · Offline")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(10)
+                        .frame(width: 210, alignment: .leading)
+                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(Color(.systemBackground))
+    }
+}
+
 struct ArticleEditorialLoadingView: View {
     let story: Story
 

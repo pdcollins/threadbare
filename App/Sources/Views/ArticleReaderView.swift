@@ -25,6 +25,8 @@ struct ArticleReaderView: View {
     @State private var showHighlightSheet = false
     @State private var tappedLinkURL: URL?
     @State private var safariSheetURL: URL?
+    @State private var embeddedLinks: [URL] = []
+    @State private var embeddedArchives: [URL: ArchivedArticle] = [:]
 
     enum ReaderDisplayMode: String, CaseIterable, Identifiable {
         case reader = "Reader"
@@ -42,6 +44,14 @@ struct ArticleReaderView: View {
         VStack(spacing: 0) {
             if currentStatus == .commentsOnlyPaywalled && story.url != nil && archive == nil {
                 paywallBanner
+            }
+            if !embeddedLinks.isEmpty {
+                EmbeddedLinksStripView(
+                    links: embeddedLinks,
+                    cachedArchives: embeddedArchives,
+                    onSelect: { tappedLinkURL = $0 }
+                )
+                Divider()
             }
             readerBody
         }
@@ -96,6 +106,7 @@ struct ArticleReaderView: View {
         ShareLink(item: markdownExportText) { Label("Export as Markdown", systemImage: "doc.plaintext") }
 
         if let articleURL = story.url {
+            Button { Task { await downloadOnDemand() } } label: { Label("Re-extract Clean Reader", systemImage: "arrow.clockwise") }
             Button { safariSheetURL = articleURL } label: { Label("Open Original in In-App Safari", systemImage: "safari") }
         }
         Button { openURL(story.hackerNewsWebURL) } label: { Label("Open on HN to Vote / Reply", systemImage: "arrow.up.right.square") }
@@ -179,15 +190,39 @@ struct ArticleReaderView: View {
         currentStatus = story.offlineStatus
         epubURL = nil
         downloadFailedOffline = false
+        embeddedLinks = EmbeddedLinkExtractor.extractArticleLinks(from: story.textHTML, excluding: story.url)
         archive = try? await container.repository.fetchArchive(storyID: story.id)
         storyDirectory = try? await container.fileStore.storyDirectory(for: story.id)
         selectDefaultViewMode()
+        await refreshEmbeddedArchives()
         await refreshMarkdownExport()
         try? await container.repository.markRead(storyID: story.id)
 
         if archive == nil, story.url != nil {
             await downloadOnDemand()
+        } else if !embeddedLinks.isEmpty {
+            await prefetchMissingEmbeddedLinks()
         }
+    }
+
+    private func refreshEmbeddedArchives() async {
+        var found: [URL: ArchivedArticle] = [:]
+        for link in embeddedLinks {
+            let syntheticID = URLSanitizer.stableSyntheticID(for: link)
+            if let cached = try? await container.repository.fetchArchive(storyID: syntheticID) {
+                found[link] = cached
+            }
+        }
+        embeddedArchives = found
+    }
+
+    private func prefetchMissingEmbeddedLinks() async {
+        guard embeddedArchives.count < embeddedLinks.count else { return }
+        var interactiveSettings = container.downloadSettings
+        interactiveSettings.wifiOnly = false
+        interactiveSettings.respectLowDataMode = false
+        await container.syncCoordinator.archiveEmbeddedLinks(in: story, settings: interactiveSettings)
+        await refreshEmbeddedArchives()
     }
 
     private func downloadOnDemand() async {

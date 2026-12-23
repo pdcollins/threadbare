@@ -130,7 +130,7 @@ struct ThreadbareApp: App {
         guard !queued.isEmpty else { return }
         for item in queued {
             let syntheticStory = Story(
-                id: Int(abs(item.url.absoluteString.hashValue % 900_000_000)) + 100_000_000,
+                id: URLSanitizer.stableSyntheticID(for: item.url),
                 title: item.title ?? item.url.host ?? "Saved Link",
                 url: item.url,
                 author: "Saved from Safari",
