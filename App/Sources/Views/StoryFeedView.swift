@@ -37,10 +37,6 @@ struct StoryFeedView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
 
-            if let progress = container.activeSyncProgress {
-                activeSyncBanner(progress)
-            }
-
             List(stories) { story in
                 storyRow(for: story)
             }
@@ -140,35 +136,6 @@ struct StoryFeedView: View {
                 )
             }
         }
-    }
-
-    private func activeSyncBanner(_ progress: SyncProgress) -> some View {
-        let isOfflineProcessing = progress.phase == .processing
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: isOfflineProcessing ? "sparkles" : "arrow.down.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(isOfflineProcessing ? .blue : .orange)
-                Text(isOfflineProcessing
-                    ? "Offline Ready · Processing \(progress.completed)/\(progress.total)"
-                    : "Downloading \(progress.completed)/\(progress.total)")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                Text(progress.currentTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Button("Cancel") { container.cancelFlightPackDownload() }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(isOfflineProcessing ? .blue : .orange)
-            }
-            ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
-                .tint(isOfflineProcessing ? .blue : .orange)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(Color(.secondarySystemBackground))
     }
 
     @ViewBuilder

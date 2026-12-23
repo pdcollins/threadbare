@@ -1,3 +1,4 @@
+import ArticleArchiver
 import HNCore
 import SwiftUI
 
@@ -92,47 +93,53 @@ struct RootNavigationView: View {
     }
 
     /// Single tap downloads uncached stories in the user's Top N; long-press lets the user pick Top 10 / 20 / 30 / 50.
+    /// While a bulk download/processing job is active, tapping the ring offers Cancel Download.
+    @ViewBuilder
     private var bulkDownloadMenuButton: some View {
-        Menu {
-            ForEach([10, 20, 30, 50], id: \.self) { count in
-                Button {
-                    container.triggerFlightPackDownload(count: count)
+        if let stage = container.bulkSyncStage {
+            Menu {
+                Button(role: .destructive) {
+                    container.cancelFlightPackDownload()
                 } label: {
-                    Label("Download Top \(count)", systemImage: "arrow.down.circle")
+                    Label("Cancel Download", systemImage: "xmark.circle")
                 }
+            } label: {
+                bulkStageIcon(stage)
             }
-        } label: {
-            switch container.bulkSyncStage {
-            case let .downloading(progress):
-                CircularDownloadProgressIcon(
-                    progress: progress,
-                    symbolName: "arrow.down",
-                    tint: .orange,
-                    size: 22
-                )
-                .accessibilityLabel("Downloading articles")
-            case .downloadedPendingProcessing:
-                Image(systemName: "sparkles")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.blue)
-                    .accessibilityLabel("Downloaded, preparing to process")
-            case let .processing(progress):
-                CircularDownloadProgressIcon(
-                    progress: progress,
-                    symbolName: "sparkles",
-                    tint: .blue,
-                    size: 22
-                )
-                .accessibilityLabel("Processing articles offline")
-            case nil:
+        } else {
+            Menu {
+                ForEach([10, 20, 30, 50], id: \.self) { count in
+                    Button {
+                        container.triggerFlightPackDownload(count: count)
+                    } label: {
+                        Label("Download Top \(count)", systemImage: "arrow.down.circle")
+                    }
+                }
+            } label: {
                 Label(
                     "Download Top \(container.downloadSettings.storiesPerSync)",
                     systemImage: "arrow.down.circle"
                 )
+            } primaryAction: {
+                container.triggerFlightPackDownload()
             }
-        } primaryAction: {
-            container.triggerFlightPackDownload()
         }
-        .disabled(container.activeSyncProgress != nil || container.bulkSyncStage != nil)
+    }
+
+    @ViewBuilder
+    private func bulkStageIcon(_ stage: StorySyncStage) -> some View {
+        switch stage {
+        case let .downloading(progress):
+            CircularDownloadProgressIcon(progress: progress, symbolName: "arrow.down", tint: .orange, size: 22)
+                .accessibilityLabel("Downloading articles")
+        case .downloadedPendingProcessing:
+            Image(systemName: "sparkles")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.blue)
+                .accessibilityLabel("Downloaded, preparing to process")
+        case let .processing(progress):
+            CircularDownloadProgressIcon(progress: progress, symbolName: "sparkles", tint: .blue, size: 22)
+                .accessibilityLabel("Processing articles offline")
+        }
     }
 }
