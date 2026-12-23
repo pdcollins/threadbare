@@ -5,6 +5,13 @@ import HNCore
 import OfflineStorage
 import SwiftUI
 
+private enum ReaderDisplayMode: String, CaseIterable, Identifiable {
+    case reader = "Reader"
+    case webArchive = "Full Page"
+    case pdf = "PDF"
+    var id: String { rawValue }
+}
+
 struct ArticleReaderView: View {
     let story: Story
     let comments: [Comment]
@@ -27,13 +34,6 @@ struct ArticleReaderView: View {
     @State private var safariSheetURL: URL?
     @State private var embeddedLinks: [URL] = []
     @State private var embeddedArchives: [URL: ArchivedArticle] = [:]
-
-    enum ReaderDisplayMode: String, CaseIterable, Identifiable {
-        case reader = "Reader"
-        case webArchive = "Full Page"
-        case pdf = "PDF"
-        var id: String { rawValue }
-    }
 
     private var cachedPDFURL: URL? {
         guard let pdfPath = archive?.pdfPath, let dir = storyDirectory else { return nil }
@@ -221,6 +221,7 @@ struct ArticleReaderView: View {
         var interactiveSettings = container.downloadSettings
         interactiveSettings.wifiOnly = false
         interactiveSettings.respectLowDataMode = false
+        interactiveSettings.includeComments = true
         await container.syncCoordinator.archiveEmbeddedLinks(in: story, settings: interactiveSettings)
         await refreshEmbeddedArchives()
     }
@@ -234,6 +235,7 @@ struct ArticleReaderView: View {
         var interactiveSettings = container.downloadSettings
         interactiveSettings.wifiOnly = false
         interactiveSettings.respectLowDataMode = false
+        interactiveSettings.includeComments = true
 
         do {
             let status = try await container.syncCoordinator.archiveSingleStory(story, settings: interactiveSettings)

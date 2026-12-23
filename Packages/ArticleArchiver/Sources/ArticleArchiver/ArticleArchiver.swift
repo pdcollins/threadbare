@@ -68,6 +68,9 @@ public actor ArticleArchiver {
         if [401, 402, 403, 429].contains(http.statusCode) {
             return (nil, .commentsOnlyPaywalled)
         }
+        guard (200...299).contains(http.statusCode) else {
+            return (nil, .failed)
+        }
 
         let mimeType = http.mimeType?.lowercased() ?? ""
         if mimeType.contains("pdf") || url.pathExtension.lowercased() == "pdf" {

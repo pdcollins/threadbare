@@ -34,11 +34,11 @@ import Testing
 
     let hnPostHTML = """
     <a href="https://www.bbc.com/news/live/c6y9948vyq7xt">https://www.bbc.com/news/live/c6y9948vyq7xt</a>
-    <p><a href="https://www.cnn.com/2026/12/21/science/live-news/spacex">CNN</a>
+    <p><a href="https://www.cnn.com/2026/12/21/science/live-news/spacex-starship-catch">https://www.cnn.com/2026/12/21/science/live-news/spacex-star...</a>
     <p>Previous thread: https://news.ycombinator.com/item?id=50997451
     """
     let links = EmbeddedLinkExtractor.extractArticleLinks(from: hnPostHTML)
     #expect(links.count == 2)
     #expect(links[0].host == "www.bbc.com")
-    #expect(links[1].host == "www.cnn.com")
+    #expect(links[1].absoluteString == "https://www.cnn.com/2026/12/21/science/live-news/spacex-starship-catch")
 }

@@ -10,6 +10,10 @@ import SwiftUI
 struct CommentTreeView: View {
     let story: Story
     let comments: [Comment]
+    var canSwapSide: Bool = false
+    var commentsSide: CommentsPaneSide = .trailing
+    var onSwapSide: (() -> Void)?
+    var onClose: (() -> Void)?
 
     @Environment(AppContainer.self) private var container
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -24,6 +28,36 @@ struct CommentTreeView: View {
     var body: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
+                if onClose != nil || canSwapSide {
+                    HStack(spacing: 10) {
+                        Label("\(comments.count) Comments", systemImage: "bubble.left.and.bubble.right")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        if canSwapSide, let onSwapSide {
+                            Button(action: onSwapSide) {
+                                Label(
+                                    commentsSide == .leading ? "Move to Right" : "Move to Left",
+                                    systemImage: commentsSide == .leading ? "sidebar.right" : "sidebar.left"
+                                )
+                                .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                        if let onClose {
+                            Button(action: onClose) {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .accessibilityLabel("Close comments")
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
+                    .padding(.bottom, 4)
+                }
+
                 if !comments.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")

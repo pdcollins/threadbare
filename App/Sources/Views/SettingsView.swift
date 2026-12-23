@@ -159,10 +159,9 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .confirmationDialog(
+            .alert(
                 "Clear Offline Cache?",
-                isPresented: $showClearCacheConfirm,
-                titleVisibility: .visible
+                isPresented: $showClearCacheConfirm
             ) {
                 Button("Clear Non-Bookmarked Cache", role: .destructive) {
                     Task {

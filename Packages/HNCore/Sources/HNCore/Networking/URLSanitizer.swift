@@ -52,24 +52,7 @@ public enum EmbeddedLinkExtractor {
             .replacingOccurrences(of: "&#x2F;", with: "/")
             .replacingOccurrences(of: "&amp;", with: "&")
 
-        var candidates: [URL] = []
-        let hrefPattern = #"href=["'](https?://[^"']+)["']"#
-        let barePattern = #"https?://[^\s<>"')\]}>]+"#
-
-        for pattern in [hrefPattern, barePattern] {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { continue }
-            let range = NSRange(decoded.startIndex..<decoded.endIndex, in: decoded)
-            for match in regex.matches(in: decoded, range: range) {
-                let captureIndex = match.numberOfRanges > 1 ? 1 : 0
-                guard let swiftRange = Range(match.range(at: captureIndex), in: decoded) else { continue }
-                let raw = String(decoded[swiftRange])
-                    .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)"))
-                if let url = URL(string: raw) {
-                    candidates.append(URLSanitizer.sanitize(url))
-                }
-            }
-        }
-
+        let candidates = extractHrefURLs(from: decoded) + extractBareURLs(from: decoded)
         let excludedCanonical = primaryURL.map { URLSanitizer.sanitize($0).absoluteString.lowercased() }
         var seen = Set<String>()
         var results: [URL] = []
@@ -84,5 +67,38 @@ public enum EmbeddedLinkExtractor {
             if results.count >= maxCount { break }
         }
         return results
+    }
+
+    private static func extractHrefURLs(from decoded: String) -> [URL] {
+        guard let regex = try? NSRegularExpression(pattern: #"href=["'](https?://[^"']+)["']"#, options: .caseInsensitive) else {
+            return []
+        }
+        let range = NSRange(decoded.startIndex..<decoded.endIndex, in: decoded)
+        return regex.matches(in: decoded, range: range).compactMap { match in
+            guard match.numberOfRanges > 1,
+                  let swiftRange = Range(match.range(at: 1), in: decoded),
+                  let url = URL(string: String(decoded[swiftRange])) else { return nil }
+            return URLSanitizer.sanitize(url)
+        }
+    }
+
+    private static func extractBareURLs(from decoded: String) -> [URL] {
+        // Strip `<a ...>...</a>` elements first so HN's truncated display text never becomes a bogus URL
+        let withoutAnchors = decoded.replacingOccurrences(
+            of: #"<a\b[^>]*>.*?</a>"#,
+            with: " ",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        guard let regex = try? NSRegularExpression(pattern: #"https?://[^\s<>"')\]}>]+"#, options: .caseInsensitive) else {
+            return []
+        }
+        let range = NSRange(withoutAnchors.startIndex..<withoutAnchors.endIndex, in: withoutAnchors)
+        return regex.matches(in: withoutAnchors, range: range).compactMap { match in
+            guard let swiftRange = Range(match.range(at: 0), in: withoutAnchors) else { return nil }
+            let raw = String(withoutAnchors[swiftRange])
+            guard !raw.hasSuffix("..."), !raw.hasSuffix("…") else { return nil }
+            let cleaned = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)"))
+            return URL(string: cleaned).map(URLSanitizer.sanitize)
+        }
     }
 }
