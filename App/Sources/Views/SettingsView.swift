@@ -177,10 +177,12 @@ private extension SettingsView {
             )
             .disabled(!container.intelligenceAvailability.isAvailable)
             if container.downloadSettings.enableOnDeviceIntelligenceCleaning {
-                Toggle(
-                    "Filter Promo Images & Generate Alt-Text",
-                    isOn: bindable.downloadSettings.enableIntelligenceImageFiltering
-                )
+                if #available(iOS 27.0, *) {
+                    Toggle(
+                        "Filter Promo Images & Generate Alt-Text",
+                        isOn: bindable.downloadSettings.enableIntelligenceImageFiltering
+                    )
+                }
             }
         } header: {
             Text("On-Device Apple Intelligence")

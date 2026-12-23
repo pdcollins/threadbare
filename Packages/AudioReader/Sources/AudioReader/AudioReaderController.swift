@@ -122,7 +122,7 @@ public final class AudioReaderController {
     @ObservationIgnored internal let savedPositionsKey = "threadbare.audio.savedParagraphPositions.v1"
     @ObservationIgnored internal let savedVoiceKey = "threadbare.audio.selectedVoiceIdentifier.v1"
     @ObservationIgnored internal let savedSpeedKey = "threadbare.audio.playbackSpeedMultiplier.v1"
-    private static let voiceLookupQueue = DispatchQueue(label: "com.threadbare.audio.voices", qos: .utility)
+    nonisolated private static let voiceLookupQueue = DispatchQueue(label: "com.threadbare.audio.voices", qos: .utility)
 
     public init() {
         let storedSpeed = UserDefaults.standard.float(forKey: savedSpeedKey)
@@ -165,7 +165,7 @@ public final class AudioReaderController {
 
     /// Loads available English voices on a dedicated GCD queue (outside Swift's Cooperative Thread Pool)
     /// so `AVSpeechSynthesisVoice.speechVoices()` never triggers `unsafeForcedSync` or stalls the UI.
-    public static func loadAvailableVoices(languagePrefix: String = "en") async -> [AVSpeechSynthesisVoice] {
+    nonisolated public static func loadAvailableVoices(languagePrefix: String = "en") async -> [AVSpeechSynthesisVoice] {
         await withCheckedContinuation { continuation in
             voiceLookupQueue.async {
                 let voices = AVSpeechSynthesisVoice.speechVoices()

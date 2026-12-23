@@ -68,7 +68,7 @@ public final class AppContainer {
     var settingsPersistWorkItem: DispatchWorkItem?
     var predictivePrefetchTask: Task<Void, Never>?
     private let pathMonitor = NWPathMonitor()
-    private static let systemWorkQueue = DispatchQueue(label: "com.threadbare.system-work", qos: .utility)
+    nonisolated private static let systemWorkQueue = DispatchQueue(label: "com.threadbare.system-work", qos: .utility)
 
     public init() {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.example.threadbare"
@@ -122,19 +122,13 @@ public final class AppContainer {
 
             try? await Task.sleep(for: .seconds(5.0))
             guard let self else { return }
-            Self.systemWorkQueue.async { [weak self] in
-                let availability = ArticleIntelligenceCleaner.availability
-                Task { @MainActor [weak self] in
-                    self?.intelligenceAvailability = availability
-                }
-            }
+            self.refreshIntelligenceAvailabilityIfNeeded()
             self.audioReader.warmUpInBackground()
         }
     }
 
     public func refreshIntelligenceAvailabilityIfNeeded() {
-        Self.systemWorkQueue.async { [weak self] in
-            let availability = ArticleIntelligenceCleaner.availability
+        Self.queryIntelligenceAvailabilityOffMain { [weak self] availability in
             Task { @MainActor [weak self] in
                 self?.intelligenceAvailability = availability
             }
@@ -143,11 +137,7 @@ public final class AppContainer {
 
     /// Schedules background refresh/archive tasks off the main thread and outside the Swift cooperative pool.
     public func scheduleBackgroundTasksAsync() {
-        let snapshot = downloadSettings
-        let bgSync = backgroundSync
-        Self.systemWorkQueue.async {
-            bgSync.scheduleBackgroundTasks(settings: snapshot)
-        }
+        Self.dispatchBackgroundTaskScheduling(settings: downloadSettings, bgSync: backgroundSync)
     }
 
     private func startNetworkMonitor() {
@@ -222,17 +212,41 @@ public final class AppContainer {
     }
 
     private func persistDownloadSettings() {
-        let snapshot = downloadSettings
-        let bgSync = backgroundSync
         settingsPersistWorkItem?.cancel()
-        let work = DispatchWorkItem {
-            if let data = try? JSONEncoder().encode(snapshot) {
-                UserDefaults.standard.set(data, forKey: "downloadSettings")
-            }
-            bgSync.scheduleBackgroundTasks(settings: snapshot)
-        }
+        let work = Self.makeSettingsPersistWorkItem(settings: downloadSettings, bgSync: backgroundSync)
         settingsPersistWorkItem = work
         Self.systemWorkQueue.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    /// Created in a `nonisolated` context so Swift 6 never attaches a `@MainActor` executor
+    /// assertion to closures dispatched onto `systemWorkQueue`.
+    nonisolated private static func makeSettingsPersistWorkItem(
+        settings: DownloadSettings,
+        bgSync: BackgroundSyncManager
+    ) -> DispatchWorkItem {
+        DispatchWorkItem {
+            if let data = try? JSONEncoder().encode(settings) {
+                UserDefaults.standard.set(data, forKey: "downloadSettings")
+            }
+            bgSync.scheduleBackgroundTasks(settings: settings)
+        }
+    }
+
+    nonisolated private static func queryIntelligenceAvailabilityOffMain(
+        completion: @escaping @Sendable (IntelligenceAvailability) -> Void
+    ) {
+        systemWorkQueue.async {
+            completion(ArticleIntelligenceCleaner.availability)
+        }
+    }
+
+    nonisolated private static func dispatchBackgroundTaskScheduling(
+        settings: DownloadSettings,
+        bgSync: BackgroundSyncManager
+    ) {
+        systemWorkQueue.async {
+            bgSync.scheduleBackgroundTasks(settings: settings)
+        }
     }
 
     private func persistTypography() {
