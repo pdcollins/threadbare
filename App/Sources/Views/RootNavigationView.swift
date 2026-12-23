@@ -17,7 +17,7 @@ struct RootNavigationView: View {
         Group {
             if horizontalSizeClass == .compact {
                 NavigationStack(path: $compactPath) {
-                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory)
+                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, isSplitSidebar: false)
                         .toolbar { primaryFeedToolbar }
                         .navigationDestination(for: Story.self) { story in
                             DuoStoryDetailView(story: story)
@@ -25,7 +25,7 @@ struct RootNavigationView: View {
                 }
             } else {
                 NavigationSplitView {
-                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory)
+                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, isSplitSidebar: true)
                         .toolbar { primaryFeedToolbar }
                 } detail: {
                     if let story = selectedStory {
@@ -102,17 +102,29 @@ struct RootNavigationView: View {
                 }
             }
         } label: {
-            if let progress = container.activeSyncProgress {
-                let fraction = Double(progress.completed) / Double(max(1, progress.total))
-                let isProcessing = progress.phase == .processing
+            switch container.bulkSyncStage {
+            case let .downloading(progress):
                 CircularDownloadProgressIcon(
-                    progress: max(0.08, fraction),
-                    symbolName: isProcessing ? "sparkles" : "arrow.down",
-                    tint: isProcessing ? .blue : .orange,
+                    progress: progress,
+                    symbolName: "arrow.down",
+                    tint: .orange,
                     size: 22
                 )
-                .accessibilityLabel("\(progress.phase.label) \(progress.completed) of \(progress.total)")
-            } else {
+                .accessibilityLabel("Downloading articles")
+            case .downloadedPendingProcessing:
+                Image(systemName: "sparkles")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.blue)
+                    .accessibilityLabel("Downloaded, preparing to process")
+            case let .processing(progress):
+                CircularDownloadProgressIcon(
+                    progress: progress,
+                    symbolName: "sparkles",
+                    tint: .blue,
+                    size: 22
+                )
+                .accessibilityLabel("Processing articles offline")
+            case nil:
                 Label(
                     "Download Top \(container.downloadSettings.storiesPerSync)",
                     systemImage: "arrow.down.circle"
@@ -121,6 +133,6 @@ struct RootNavigationView: View {
         } primaryAction: {
             container.triggerFlightPackDownload()
         }
-        .disabled(container.activeSyncProgress != nil)
+        .disabled(container.activeSyncProgress != nil || container.bulkSyncStage != nil)
     }
 }

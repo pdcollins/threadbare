@@ -7,10 +7,10 @@ import UIKit
 struct StoryFeedView: View {
     @Binding var selectedFeed: FeedType
     @Binding var selectedStory: Story?
+    var isSplitSidebar: Bool = false
 
     @Environment(AppContainer.self) private var container
     @Environment(AudioReaderController.self) private var audioReader
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.openURL) private var openURL
     @State private var stories: [Story] = []
     @State private var readingMinutesByStoryID: [Int: Int] = [:]
@@ -87,7 +87,7 @@ struct StoryFeedView: View {
             .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
             .listRowBackground(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(horizontalSizeClass != .compact && selectedStory?.id == story.id
+                    .fill(isSplitSidebar && selectedStory?.id == story.id
                         ? Color(.secondarySystemFill)
                         : Color.clear)
                     .padding(.horizontal, 6)
@@ -122,17 +122,23 @@ struct StoryFeedView: View {
 
     @ViewBuilder
     private func rowButton(for story: Story) -> some View {
-        let row = StoryRowView(
-            story: story,
-            readingMinutes: readingMinutesByStoryID[story.id],
-            syncStage: container.storySyncStages[story.id],
-            onQuickDownload: { Task { await container.archiveStoryImmediately(story) } }
-        )
-        if horizontalSizeClass == .compact {
-            NavigationLink(value: story) { row }
+        if isSplitSidebar {
+            StoryRowView(
+                story: story,
+                readingMinutes: readingMinutesByStoryID[story.id],
+                syncStage: container.storySyncStages[story.id],
+                onQuickDownload: { Task { await container.archiveStoryImmediately(story) } },
+                onSelectStory: { selectedStory = story }
+            )
         } else {
-            Button { selectedStory = story } label: { row.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
+            NavigationLink(value: story) {
+                StoryRowView(
+                    story: story,
+                    readingMinutes: readingMinutesByStoryID[story.id],
+                    syncStage: container.storySyncStages[story.id],
+                    onQuickDownload: { Task { await container.archiveStoryImmediately(story) } }
+                )
+            }
         }
     }
 

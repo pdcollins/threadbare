@@ -39,6 +39,7 @@ public final class AppContainer {
     public var activeSyncProgress: SyncProgress?
     public let stageAnimator = StoryStageAnimator()
     public var storySyncStages: [Int: StorySyncStage] { stageAnimator.displayedStages }
+    public var bulkSyncStage: StorySyncStage? { stageAnimator.bulkStage }
     public var activeFeed: FeedType = .top
     public var lastCloudSyncDate: Date?
     public var libraryRevision: Int = 0
@@ -128,7 +129,7 @@ public final class AppContainer {
     /// Immediately starts downloading, sanitizing, and processing Top N stories while the app is open
     /// (works on cellular regardless of background Wi-Fi Only preference).
     public func triggerFlightPackDownload(count: Int? = nil) {
-        guard activeSyncProgress == nil else { return }
+        guard activeSyncProgress == nil && bulkSyncStage == nil else { return }
         predictivePrefetchTask?.cancel()
         predictivePrefetchTask = nil
         let targetCount = count ?? downloadSettings.storiesPerSync
@@ -138,6 +139,7 @@ public final class AppContainer {
             total: targetCount,
             currentTitle: "Fetching top \(targetCount) stories..."
         )
+        stageAnimator.reportStage(.downloading(progress: 0.12), for: StoryStageAnimator.bulkTrackID)
 
         activeFlightPackTask = Task { [weak self] in
             let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "ThreadbareBulkDownload") { [weak self] in
@@ -197,8 +199,10 @@ public final class AppContainer {
             effectiveSettings.storiesPerSync = storyCountOverride
         }
         if interactive {
+            effectiveSettings.feedsToSync = [activeFeed]
             effectiveSettings.wifiOnly = false
             effectiveSettings.respectLowDataMode = false
+            effectiveSettings.respectLowPowerMode = false
         }
 
         let initialState = FlightPackActivityAttributes.ContentState(
@@ -224,49 +228,10 @@ public final class AppContainer {
         activeFlightPackActivity = nil
         activeFlightPackTask = nil
         activeSyncProgress = nil
+        for storyID in Array(stageAnimator.displayedStages.keys) {
+            stageAnimator.reportCompleted(for: storyID)
+        }
         notifyLibraryChanged()
-    }
-
-    private func applySyncProgress(_ progress: SyncProgress) {
-        if progress.phase == .complete {
-            activeSyncProgress = nil
-            for storyID in Array(stageAnimator.displayedStages.keys) {
-                stageAnimator.reportCompleted(for: storyID)
-            }
-            notifyLibraryChanged()
-            return
-        }
-
-        if let queuedIDs = progress.queuedStoryIDs {
-            for storyID in queuedIDs where storySyncStages[storyID] == nil {
-                stageAnimator.reportStage(.downloading(progress: 0.18), for: storyID)
-            }
-        }
-
-        if let sid = progress.storyID {
-            if let stage = progress.storyStage {
-                stageAnimator.reportStage(stage, for: sid)
-            } else {
-                stageAnimator.reportCompleted(for: sid)
-                notifyLibraryChanged()
-            }
-        }
-
-        let isNewPhase = activeSyncProgress?.phase != progress.phase
-        let isAdvancing = progress.completed >= (activeSyncProgress?.completed ?? 0)
-        if isNewPhase || isAdvancing {
-            activeSyncProgress = progress
-        }
-    }
-
-    private func updateFlightPackActivity(progress: SyncProgress) async {
-        let label = "\(progress.phase.label): \(progress.currentTitle)"
-        let updated = FlightPackActivityAttributes.ContentState(
-            completedStories: progress.completed,
-            totalStories: max(1, progress.total),
-            currentTitle: label
-        )
-        await activeFlightPackActivity?.update(.init(state: updated, staleDate: nil))
     }
 
     private func persistDownloadSettings() {
@@ -283,110 +248,57 @@ public final class AppContainer {
     }
 }
 
-public extension AppContainer {
-    /// Predictively queues the next uncached unread story (e.g. #11 when reading #1 of Top 10)
-    /// whenever the user is actively reading and no other downloads are running.
-    func schedulePredictivePrefetch(afterReading story: Story) {
-        guard downloadSettings.enablePredictivePrefetch,
-              activeSyncProgress == nil,
-              storySyncStages.isEmpty else { return }
+private extension AppContainer {
+    func updateFlightPackActivity(progress: SyncProgress) async {
+        let label = "\(progress.phase.label): \(progress.currentTitle)"
+        let updated = FlightPackActivityAttributes.ContentState(
+            completedStories: progress.completed,
+            totalStories: max(1, progress.total),
+            currentTitle: label
+        )
+        await activeFlightPackActivity?.update(.init(state: updated, staleDate: nil))
+    }
 
-        predictivePrefetchTask?.cancel()
-        let feed = activeFeed
-        predictivePrefetchTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1_200))
-            guard !Task.isCancelled, let self else { return }
-            guard self.activeSyncProgress == nil, self.storySyncStages.isEmpty else { return }
-
-            let settings = self.downloadSettings
-            guard let nextStory = await self.syncCoordinator.nextPredictiveStoryToPrefetch(
-                in: feed,
-                settings: settings
-            ) else { return }
-            guard !Task.isCancelled, self.activeSyncProgress == nil, self.storySyncStages[nextStory.id] == nil else {
-                return
-            }
-
-            self.stageAnimator.reportStage(.downloading(progress: 0.25), for: nextStory.id)
-            defer {
-                self.stageAnimator.reportCompleted(for: nextStory.id)
-                self.notifyLibraryChanged()
-            }
-            _ = try? await self.syncCoordinator.archiveSingleStory(nextStory, settings: settings) { stage in
-                await MainActor.run {
-                    self.stageAnimator.reportStage(stage, for: nextStory.id)
+    func applySyncProgress(_ progress: SyncProgress) {
+        if progress.phase == .complete {
+            activeSyncProgress = nil
+            if progress.total == 0 {
+                stageAnimator.resetAll()
+            } else {
+                for storyID in Array(stageAnimator.displayedStages.keys) {
+                    stageAnimator.reportCompleted(for: storyID)
                 }
             }
+            notifyLibraryChanged()
+            return
         }
-    }
 
-    /// Runs on-device Apple Intelligence processing on an already-cached article 100% offline.
-    func polishCachedArticleOffline(storyID: Int) async -> ArchivedArticle? {
-        guard let existing = try? await repository.fetchArchive(storyID: storyID),
-              let polished = try? await archiver.enhanceCachedArchiveOffline(
-                  existing,
-                  filterImages: downloadSettings.enableIntelligenceImageFiltering
-              ) else {
-            return nil
-        }
-        try? await repository.saveArchive(polished, status: .readerCached)
-        notifyLibraryChanged()
-        return polished
-    }
-
-    /// Runs scheduled background archive sync while publishing live per-story stages to the UI if foregrounded.
-    func runBackgroundArchiveSync() async {
-        guard activeSyncProgress == nil else { return }
-        await runFlightPackDownload(interactive: false, onSystemProgress: nil)
-    }
-
-    /// Finishes offline processing for any previously downloaded `raw_manifest.json` payloads on disk.
-    func resumePendingOfflineProcessing() async {
-        guard activeSyncProgress == nil else { return }
-        try? await repository.resetStaleDownloadingStatuses()
-        let processed = await syncCoordinator.processAllPendingStagedOffline(settings: downloadSettings)
-        if processed > 0 {
+        if let queuedIDs = progress.queuedStoryIDs {
+            for storyID in queuedIDs where storySyncStages[storyID] == nil {
+                stageAnimator.reportStage(.downloading(progress: 0.18), for: storyID)
+            }
             notifyLibraryChanged()
         }
-    }
 
-    /// Two-way opt-in CloudKit Private DB merge (fetch remote -> merge locally -> push combined).
-    func syncWithPrivateCloud() async throws {
-        guard iCloudSyncEnabled else { return }
-        if let remote = try await cloudSync.fetchMetadataSnapshot() {
-            try await repository.applyRestoredMetadata(
-                bookmarkedStoryIDs: remote.bookmarkedIDs,
-                readStoryIDs: remote.readStoryIDs,
-                highlights: remote.highlights
-            )
-            for domain in remote.mutedDomains where !downloadSettings.mutedDomains.contains(domain) {
-                downloadSettings.mutedDomains.append(domain)
+        if let sid = progress.storyID {
+            if let stage = progress.storyStage {
+                stageAnimator.reportStage(stage, for: sid)
+            } else {
+                stageAnimator.reportCompleted(for: sid)
+                notifyLibraryChanged()
             }
         }
-        let localBundle = try await repository.buildBackupBundle(mutedDomains: downloadSettings.mutedDomains)
-        try await cloudSync.pushMetadata(
-            bookmarkedIDs: localBundle.bookmarkedStoryIDs,
-            readStoryIDs: localBundle.readStoryIDs,
-            highlights: localBundle.highlights,
-            mutedDomains: localBundle.mutedDomains
-        )
-        lastCloudSyncDate = .now
-        notifyLibraryChanged()
-    }
 
-    func restoreJSONBackup(from url: URL) async throws {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        let data = try Data(contentsOf: url)
-        let bundle = try await cloudSync.importJSONBackup(from: data)
-        try await repository.applyRestoredMetadata(
-            bookmarkedStoryIDs: bundle.bookmarkedStoryIDs,
-            readStoryIDs: bundle.readStoryIDs,
-            highlights: bundle.highlights
-        )
-        for domain in bundle.mutedDomains where !downloadSettings.mutedDomains.contains(domain) {
-            downloadSettings.mutedDomains.append(domain)
+        let isNewPhase = activeSyncProgress?.phase != progress.phase
+        let isAdvancing = progress.completed >= (activeSyncProgress?.completed ?? 0)
+        if isNewPhase || isAdvancing {
+            activeSyncProgress = progress
+            let fraction = Double(progress.completed) / Double(max(1, progress.total))
+            if progress.phase == .processing {
+                stageAnimator.reportStage(.processing(progress: max(0.12, fraction)), for: StoryStageAnimator.bulkTrackID)
+            } else {
+                stageAnimator.reportStage(.downloading(progress: max(0.12, fraction)), for: StoryStageAnimator.bulkTrackID)
+            }
         }
-        notifyLibraryChanged()
     }
 }

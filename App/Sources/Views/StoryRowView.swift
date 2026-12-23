@@ -7,6 +7,7 @@ struct StoryRowView: View {
     let readingMinutes: Int?
     let syncStage: StorySyncStage?
     let onQuickDownload: () -> Void
+    var onSelectStory: (() -> Void)?
 
     private var compactAge: String {
         let seconds = max(0, Int(Date.now.timeIntervalSince(story.createdAt)))
@@ -17,71 +18,14 @@ struct StoryRowView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text((story.domain ?? "Hacker News").uppercased())
-                        .font(.caption2.weight(.bold))
-                        .tracking(0.6)
-                        .foregroundStyle(story.domain == nil ? Color.orange : Color.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    Spacer(minLength: 4)
-
-                    if story.isBookmarked {
-                        Image(systemName: "bookmark.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                            .accessibilityHidden(true)
-                    }
-
-                    Text(compactAge)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
-                Text(story.title)
-                    .font(.system(.headline, design: .serif, weight: .semibold))
-                    .lineSpacing(2)
-                    .lineLimit(3)
-                    .foregroundStyle(story.isRead ? .secondary : .primary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 12) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "arrowtriangle.up.fill")
-                            .font(.system(size: 8))
-                            .foregroundStyle(.orange.opacity(0.85))
-                        Text("\(story.score)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                    HStack(spacing: 3) {
-                        Image(systemName: "bubble.right")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                        Text("\(story.commentCount)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                    if let readingMinutes {
-                        Text("\(readingMinutes)m read")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-
-                    Spacer(minLength: 0)
-                }
+            if let onSelectStory {
+                storyContent
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onSelectStory)
+            } else {
+                storyContent
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             quickDownloadAccessory
@@ -93,6 +37,75 @@ struct StoryRowView: View {
         .accessibilityCustomContent("Comments", "\(story.commentCount) comments")
         .accessibilityCustomContent("Author", story.author)
         .accessibilityCustomContent("Posted", story.createdAt.formatted(.relative(presentation: .named)))
+    }
+
+    private var storyContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text((story.domain ?? "Hacker News").uppercased())
+                    .font(.caption2.weight(.bold))
+                    .tracking(0.6)
+                    .foregroundStyle(story.domain == nil ? Color.orange : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
+                if story.isBookmarked {
+                    Image(systemName: "bookmark.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .accessibilityHidden(true)
+                }
+
+                Text(compactAge)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            Text(story.title)
+                .font(.system(.headline, design: .serif, weight: .semibold))
+                .lineSpacing(2)
+                .lineLimit(3)
+                .foregroundStyle(story.isRead ? .secondary : .primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 12) {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrowtriangle.up.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(.orange.opacity(0.85))
+                    Text("\(story.score)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+                HStack(spacing: 3) {
+                    Image(systemName: "bubble.right")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Text("\(story.commentCount)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+                if let readingMinutes {
+                    Text("\(readingMinutes)m read")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                Spacer(minLength: 0)
+            }
+        }
     }
 
     @ViewBuilder
@@ -111,20 +124,12 @@ struct StoryRowView: View {
                 .frame(width: 30, height: 30)
                 .accessibilityLabel("Processing offline \(Int(progress * 100)) percent")
         case nil:
-            if story.offlineStatus == .readerCached
-                || story.offlineStatus == .webArchiveCached
-                || story.offlineStatus == .pdfCached {
+            if story.offlineStatus.isAvailableOffline {
                 Image(systemName: story.offlineStatus == .pdfCached ? "doc.fill" : "checkmark.circle.fill")
                     .font(.system(size: 17))
                     .foregroundStyle(.green)
                     .frame(width: 30, height: 30)
                     .accessibilityLabel("Saved offline")
-            } else if story.offlineStatus == .commentsOnlyPaywalled {
-                Image(systemName: "bubble.left.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.green)
-                    .frame(width: 30, height: 30)
-                    .accessibilityLabel("Comments cached offline")
             } else {
                 Button(action: onQuickDownload) {
                     Image(systemName: "arrow.down.circle")

@@ -12,8 +12,10 @@ import Observation
 @Observable
 public final class StoryStageAnimator {
     public static let minimumFillSeconds: Double = 3.0
+    public static let bulkTrackID: Int = -1
 
     public private(set) var displayedStages: [Int: StorySyncStage] = [:]
+    public var bulkStage: StorySyncStage? { displayedStages[Self.bulkTrackID] }
 
     private struct StoryAnimationTrack {
         var displayedStage: StorySyncStage
