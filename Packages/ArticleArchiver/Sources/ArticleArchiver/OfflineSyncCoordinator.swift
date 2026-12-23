@@ -165,6 +165,7 @@ public actor OfflineSyncCoordinator {
         settings: DownloadSettings,
         onStageChange: (@Sendable (StorySyncStage) async -> Void)? = nil
     ) async throws -> OfflineStatus {
+        try? await repository.ensureStoryExists(story)
         if let offlineStatus = await processStagedStoryIfPresent(story, settings: settings) {
             return offlineStatus
         }

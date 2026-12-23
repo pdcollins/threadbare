@@ -12,11 +12,13 @@ import UIKit
 public struct StoryNavigationTarget: Equatable, Sendable {
     public let storyID: Int
     public let openComments: Bool
+    public let targetCommentID: Int?
     public let nonce: UUID
 
-    public init(storyID: Int, openComments: Bool, nonce: UUID = UUID()) {
+    public init(storyID: Int, openComments: Bool, targetCommentID: Int? = nil, nonce: UUID = UUID()) {
         self.storyID = storyID
         self.openComments = openComments
+        self.targetCommentID = targetCommentID
         self.nonce = nonce
     }
 }
@@ -105,7 +107,7 @@ public final class AppContainer {
         self.downloadSettings = Self.loadDecoded(DownloadSettings.self, key: "downloadSettings") ?? DownloadSettings()
         self.typography = Self.loadDecoded(ReaderTypographySettings.self, key: "readerTypography") ?? ReaderTypographySettings()
         self.stageAnimator.setCompletionHandler { [weak self] in
-            self?.scheduleLibraryRefresh()
+            self?.notifyLibraryChanged()
         }
         startNetworkMonitor()
         warmUpBackgroundAssets()
@@ -207,8 +209,12 @@ public final class AppContainer {
         }
     }
 
-    public func navigateToStory(id storyID: Int, openComments: Bool) {
-        pendingNavigationTarget = StoryNavigationTarget(storyID: storyID, openComments: openComments)
+    public func navigateToStory(id storyID: Int, openComments: Bool, targetCommentID: Int? = nil) {
+        pendingNavigationTarget = StoryNavigationTarget(
+            storyID: storyID,
+            openComments: openComments,
+            targetCommentID: targetCommentID
+        )
     }
 
     private func persistDownloadSettings() {
@@ -305,7 +311,6 @@ public extension AppContainer {
             interactiveSettings.wifiOnly = false
             interactiveSettings.respectLowDataMode = false
             interactiveSettings.includeComments = true
-            interactiveSettings.maxPDFSizeMB = max(interactiveSettings.maxPDFSizeMB, 100)
             _ = try? await self.syncCoordinator.archiveSingleStory(story, settings: interactiveSettings) { stage in
                 await MainActor.run {
                     self.stageAnimator.reportStage(stage, for: storyID)

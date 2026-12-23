@@ -32,6 +32,7 @@ struct SettingsView: View {
                     }
                 }
 
+                feedAndSearchSection(bindable: $bindable)
                 backgroundDownloadsSection(bindable: $bindable)
                 audioReaderSection
                 appleIntelligenceSection(bindable: $bindable)
@@ -102,6 +103,21 @@ struct SettingsView: View {
 }
 
 private extension SettingsView {
+    func feedAndSearchSection(bindable: Bindable<AppContainer>) -> some View {
+        Section {
+            Toggle("Hide Read Articles", isOn: bindable.downloadSettings.hideReadStories)
+            Picker("Search Timeframe", selection: bindable.downloadSettings.searchLookbackWindow) {
+                ForEach(SearchLookbackWindow.allCases) { window in
+                    Text(window.label).tag(window)
+                }
+            }
+        } header: {
+            Text("Feed & Search")
+        } footer: {
+            Text("Hide Read Articles applies across all layouts and feeds. Search Timeframe limits front-page search results to recent Hacker News posts.")
+        }
+    }
+
     func backgroundDownloadsSection(bindable: Bindable<AppContainer>) -> some View {
         Section {
             Picker("Cadence", selection: bindable.downloadSettings.cadence) {

@@ -105,7 +105,44 @@ public actor StoryRepository {
         )
     }
 
-    public func fetchStory(id: Int) async throws -> Story? {
+    /// Ensures a story row exists in `stories` without modifying `feed_entries` rankings,
+    /// so Algolia search results and deep-linked stories satisfy archive/comment foreign keys.
+    public func ensureStoryExists(_ story: Story) async throws {
+        let feedData = try JSONEncoder().encode(story.feedTypes)
+        let feedJSON = String(bytes: feedData, encoding: .utf8) ?? "[]"
+        try await database.dbPool.write { dbConn in
+            try dbConn.execute(
+                sql: """
+                INSERT OR IGNORE INTO stories (
+                    id, title, url, textHTML, author, score, commentCount, createdAt,
+                    feedTypesJSON, isRead, isBookmarked, offlineStatus
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                arguments: [
+                    story.id, story.title, story.url?.absoluteString, story.textHTML,
+                    story.author, story.score, story.commentCount, story.createdAt,
+                    feedJSON, story.isRead, story.isBookmarked, story.offlineStatus.rawValue
+                ]
+            )
+        }
+    }
+}
+
+public extension StoryRepository {
+    func fetchStories(byIDs ids: [Int]) async throws -> [Int: Story] {
+        guard !ids.isEmpty else { return [:] }
+        return try await database.dbPool.read { dbConn in
+            let placeholders = ids.map { _ in "?" }.joined(separator: ",")
+            let rows = try Row.fetchAll(
+                dbConn,
+                sql: "SELECT * FROM stories WHERE id IN (\(placeholders))",
+                arguments: StatementArguments(ids)
+            )
+            return Dictionary(uniqueKeysWithValues: rows.compactMap(Self.storyFromRow).map { ($0.id, $0) })
+        }
+    }
+
+    func fetchStory(id: Int) async throws -> Story? {
         try await database.dbPool.read { dbConn in
             guard let row = try Row.fetchOne(dbConn, sql: "SELECT * FROM stories WHERE id = ?", arguments: [id]) else {
                 return nil
@@ -114,22 +151,20 @@ public actor StoryRepository {
         }
     }
 
-    public func fetchStories(
+    func fetchStories(
         feed: FeedType? = nil,
         onlyOfflineReady: Bool = false,
         onlyBookmarked: Bool = false,
+        hideRead: Bool = false,
         mutedDomains: [String] = [],
         limit: Int = 100
     ) async throws -> [Story] {
         let fetchLimit = mutedDomains.isEmpty ? limit : limit * 3
+        let filter = StoryQueryFilter(
+            feed: feed, onlyOfflineReady: onlyOfflineReady, onlyBookmarked: onlyBookmarked, hideRead: hideRead, limit: fetchLimit
+        )
         let fetchedStories = try await database.dbPool.read { dbConn -> [Story] in
-            let query = try Self.makeFetchQuery(
-                in: dbConn,
-                feed: feed,
-                onlyOfflineReady: onlyOfflineReady,
-                onlyBookmarked: onlyBookmarked,
-                limit: fetchLimit
-            )
+            let query = try Self.makeFetchQuery(in: dbConn, filter: filter)
             let rows = try Row.fetchAll(dbConn, sql: query.sql, arguments: StatementArguments(query.args))
             return rows.compactMap(Self.storyFromRow)
         }
@@ -146,42 +181,38 @@ public actor StoryRepository {
         )
     }
 
+    private struct StoryQueryFilter {
+        let feed: FeedType?
+        let onlyOfflineReady: Bool
+        let onlyBookmarked: Bool
+        let hideRead: Bool
+        let limit: Int
+    }
+
     private static func makeFetchQuery(
         in dbConn: Database,
-        feed: FeedType?,
-        onlyOfflineReady: Bool,
-        onlyBookmarked: Bool,
-        limit: Int
+        filter: StoryQueryFilter
     ) throws -> (sql: String, args: [DatabaseValueConvertible]) {
         var clauses: [String] = []
         var args: [DatabaseValueConvertible] = []
 
-        if onlyBookmarked {
-            clauses.append("s.isBookmarked = 1")
-        }
-        if onlyOfflineReady {
+        if filter.onlyBookmarked { clauses.append("s.isBookmarked = 1") }
+        if filter.onlyOfflineReady {
             clauses.append("s.offlineStatus IN ('readerCached', 'webArchiveCached', 'pdfCached', 'commentsOnlyPaywalled')")
         }
+        if filter.hideRead { clauses.append("s.isRead = 0") }
 
         let sql: String
-        if let feed {
+        if let feed = filter.feed {
             let hasFeedEntries = (try Int.fetchOne(
-                dbConn,
-                sql: "SELECT COUNT(*) FROM feed_entries WHERE feed = ?",
-                arguments: [feed.rawValue]
+                dbConn, sql: "SELECT COUNT(*) FROM feed_entries WHERE feed = ?", arguments: [feed.rawValue]
             ) ?? 0) > 0
 
             if hasFeedEntries {
                 clauses.append("fe.feed = ?")
                 args.append(feed.rawValue)
                 let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
-                sql = """
-                    SELECT s.* FROM stories s
-                    JOIN feed_entries fe ON fe.storyID = s.id
-                    \(whereClause)
-                    ORDER BY fe.rank ASC
-                    LIMIT ?
-                    """
+                sql = "SELECT s.* FROM stories s JOIN feed_entries fe ON fe.storyID = s.id \(whereClause) ORDER BY fe.rank ASC LIMIT ?"
             } else {
                 clauses.append("s.feedTypesJSON LIKE ?")
                 args.append("%\"\(feed.rawValue)\"%")
@@ -193,11 +224,11 @@ public actor StoryRepository {
             sql = "SELECT s.* FROM stories s \(whereClause) ORDER BY s.createdAt DESC LIMIT ?"
         }
 
-        args.append(limit)
+        args.append(filter.limit)
         return (sql, args)
     }
 
-    public func searchOfflineStories(query: String, limit: Int = 50) async throws -> [Story] {
+    func searchOfflineStories(query: String, since: Date? = nil, limit: Int = 50) async throws -> [Story] {
         let ids = try await database.searchOfflineStoryIDs(matching: query, limit: limit)
         guard !ids.isEmpty else { return [] }
         return try await database.dbPool.read { dbConn in
@@ -208,17 +239,19 @@ public actor StoryRepository {
                 arguments: StatementArguments(ids)
             )
             let byID = Dictionary(uniqueKeysWithValues: rows.compactMap(Self.storyFromRow).map { ($0.id, $0) })
-            return ids.compactMap { byID[$0] }
+            let matched = ids.compactMap { byID[$0] }
+            guard let since else { return matched }
+            return matched.filter { $0.createdAt >= since }
         }
     }
 
-    public func markRead(storyID: Int, isRead: Bool = true) async throws {
+    func markRead(storyID: Int, isRead: Bool = true) async throws {
         try await database.dbPool.write { dbConn in
             try dbConn.execute(sql: "UPDATE stories SET isRead = ? WHERE id = ?", arguments: [isRead, storyID])
         }
     }
 
-    public func toggleBookmark(storyID: Int) async throws -> Bool {
+    func toggleBookmark(storyID: Int) async throws -> Bool {
         try await database.dbPool.write { dbConn in
             let current = try Bool.fetchOne(dbConn, sql: "SELECT isBookmarked FROM stories WHERE id = ?", arguments: [storyID]) ?? false
             let next = !current
@@ -227,7 +260,7 @@ public actor StoryRepository {
         }
     }
 
-    public func updateOfflineStatus(storyID: Int, status: OfflineStatus) async throws {
+    func updateOfflineStatus(storyID: Int, status: OfflineStatus) async throws {
         try await database.dbPool.write { dbConn in
             try dbConn.execute(
                 sql: "UPDATE stories SET offlineStatus = ? WHERE id = ?",
@@ -237,7 +270,7 @@ public actor StoryRepository {
     }
 
     /// Clears any stale `.downloading` rows left behind after a crash or cancelled sync.
-    public func resetStaleDownloadingStatuses() async throws {
+    func resetStaleDownloadingStatuses() async throws {
         try await database.dbPool.write { dbConn in
             try dbConn.execute(
                 sql: "UPDATE stories SET offlineStatus = 'notDownloaded' WHERE offlineStatus = 'downloading'"
@@ -245,13 +278,13 @@ public actor StoryRepository {
         }
     }
 
-    public func updateBookmarkFlag(storyID: Int, isBookmarked: Bool) async throws {
+    func updateBookmarkFlag(storyID: Int, isBookmarked: Bool) async throws {
         try await database.dbPool.write { dbConn in
             try dbConn.execute(sql: "UPDATE stories SET isBookmarked = ? WHERE id = ?", arguments: [isBookmarked, storyID])
         }
     }
 
-    public func fetchEstimatedReadingMinutes(storyIDs: [Int]) async throws -> [Int: Int] {
+    func fetchEstimatedReadingMinutes(storyIDs: [Int]) async throws -> [Int: Int] {
         guard !storyIDs.isEmpty else { return [:] }
         return try await database.dbPool.read { dbConn in
             let placeholders = storyIDs.map { _ in "?" }.joined(separator: ",")

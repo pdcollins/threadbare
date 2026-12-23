@@ -48,6 +48,36 @@ public enum ArchiveMode: String, CaseIterable, Codable, Sendable, Identifiable {
     }
 }
 
+public enum SearchLookbackWindow: String, CaseIterable, Codable, Sendable, Identifiable {
+    case last24Hours
+    case last7Days
+    case last30Days
+    case last365Days
+    case allTime
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .last24Hours: "24 Hours"
+        case .last7Days: "7 Days"
+        case .last30Days: "30 Days"
+        case .last365Days: "1 Year"
+        case .allTime: "All Time"
+        }
+    }
+
+    public func cutoffDate(relativeTo now: Date = .now) -> Date? {
+        switch self {
+        case .last24Hours: now.addingTimeInterval(-86_400)
+        case .last7Days: now.addingTimeInterval(-7 * 86_400)
+        case .last30Days: now.addingTimeInterval(-30 * 86_400)
+        case .last365Days: now.addingTimeInterval(-365 * 86_400)
+        case .allTime: nil
+        }
+    }
+}
+
 public struct DownloadSettings: Codable, Sendable, Equatable {
     public var cadence: BackgroundCadence = .daily
     public var storiesPerSync: Int = 10
@@ -67,6 +97,8 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
     public var maxVideoSizeMB: Int = 25
     public var maxPDFSizeMB: Int = 35
     public var maxStorageBudgetMB: Int = 500
+    public var searchLookbackWindow: SearchLookbackWindow = .last24Hours
+    public var hideReadStories: Bool = false
     public var mutedDomains: [String] = []
 
     public init() {}
@@ -91,6 +123,8 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
         maxVideoSizeMB = try container.decodeIfPresent(Int.self, forKey: .maxVideoSizeMB) ?? 25
         maxPDFSizeMB = try container.decodeIfPresent(Int.self, forKey: .maxPDFSizeMB) ?? 35
         maxStorageBudgetMB = try container.decodeIfPresent(Int.self, forKey: .maxStorageBudgetMB) ?? 500
+        searchLookbackWindow = try container.decodeIfPresent(SearchLookbackWindow.self, forKey: .searchLookbackWindow) ?? .last24Hours
+        hideReadStories = try container.decodeIfPresent(Bool.self, forKey: .hideReadStories) ?? false
         mutedDomains = try container.decodeIfPresent([String].self, forKey: .mutedDomains) ?? []
     }
 

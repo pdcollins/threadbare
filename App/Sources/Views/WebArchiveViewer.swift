@@ -2,7 +2,13 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// Keeps a small LRU pool of warm `WKWebView` instances keyed by `storyID` so:
+struct ReaderWebViewPoolKey: Hashable, Sendable {
+    let storyID: Int
+    let isWebArchive: Bool
+}
+
+/// Keeps a small LRU pool of warm `WKWebView` instances keyed by `(storyID, isWebArchive)` so:
+/// - Reader and Web views are 100% isolated (Web JS/archives can never bleed into or overwrite Reader).
 /// - Folding/unfolding iPhone Duo reparents the live rendered `WKWebView` on Frame 0 (zero black screen, preserves scroll).
 /// - Switching back and forth between recently read articles renders instantaneously with zero flash.
 @MainActor
@@ -19,37 +25,32 @@ final class ReaderWebViewPool {
         }
     }
 
-    private var entries: [Int: Entry] = [:]
-    private var accessOrder: [Int] = []
-    private let maxEntries = 3
-    /// Tracks the currently visible story across fold/unfold transitions so reparenting
-    /// the same open article stays instant, while cleared whenever no story is selected.
-    public var activeVisibleStoryID: Int?
+    private var entries: [ReaderWebViewPoolKey: Entry] = [:]
+    private var accessOrder: [ReaderWebViewPoolKey] = []
+    private let maxEntries = 6
+    /// Tracks the currently visible `(storyID, mode)` across fold/unfold transitions so reparenting
+    /// the same open article stays instant, while cleared whenever switching stories or Reader/Web modes.
+    public var activeVisibleRenderKey: String?
 
-    func acquire(
-        for key: Int,
-        makeEntry: () -> Entry
-    ) -> Entry {
-        if let existing = entries[key] {
-            touch(key)
-            return existing
-        }
+    func acquire(for key: ReaderWebViewPoolKey, makeEntry: () -> Entry) -> Entry {
+        if let existing = entries[key] { touch(key); return existing }
         let created = makeEntry()
-        entries[key] = created
-        touch(key)
-        evictIfNeeded()
+        entries[key] = created; touch(key); evictIfNeeded()
         return created
     }
 
-    func invalidate(for key: Int) {
-        if let removed = entries.removeValue(forKey: key) {
-            removed.webView.stopLoading()
-            removed.webView.removeFromSuperview()
+    func invalidate(for storyID: Int) {
+        for isWebArchive in [false, true] {
+            let key = ReaderWebViewPoolKey(storyID: storyID, isWebArchive: isWebArchive)
+            if let removed = entries.removeValue(forKey: key) {
+                removed.webView.stopLoading()
+                removed.webView.removeFromSuperview()
+            }
+            accessOrder.removeAll { $0 == key }
         }
-        accessOrder.removeAll { $0 == key }
     }
 
-    private func touch(_ key: Int) {
+    private func touch(_ key: ReaderWebViewPoolKey) {
         accessOrder.removeAll { $0 == key }
         accessOrder.append(key)
     }
@@ -71,16 +72,12 @@ final class WebViewHostContainerView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil && bounds.width > 0 {
-            onReadyInWindow?()
-        }
+        if window != nil && bounds.width > 0 { onReadyInWindow?() }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if window != nil && bounds.width > 0 {
-            onReadyInWindow?()
-        }
+        if window != nil && bounds.width > 0 { onReadyInWindow?() }
     }
 
     func attach(_ webView: WKWebView) {
@@ -116,7 +113,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     }
 
     let content: Content
-    var poolKey: Int?
+    var poolKey: ReaderWebViewPoolKey?
     var backgroundColor: UIColor = .systemBackground
     var onLinkTapped: ((URL) -> Void)?
     var onImageTapped: ((ExpandedImageItem) -> Void)?
@@ -251,17 +248,19 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     }
 
     private func resolveEntry(fallbackCoordinator: Coordinator) -> ReaderWebViewPool.Entry {
+        let isWebArchive: Bool
+        if case .webArchive = content { isWebArchive = true } else { isWebArchive = false }
         if let poolKey {
             return ReaderWebViewPool.shared.acquire(for: poolKey) {
                 let coordinator = Coordinator(onLinkTapped: onLinkTapped, onImageTapped: onImageTapped)
-                let webView = Self.makeWebView(coordinator: coordinator)
+                let webView = Self.makeWebView(coordinator: coordinator, isWebArchive: isWebArchive)
                 return ReaderWebViewPool.Entry(webView: webView, coordinator: coordinator)
             }
         }
         if let unpooled = fallbackCoordinator.unpooledEntry {
             return unpooled
         }
-        let webView = Self.makeWebView(coordinator: fallbackCoordinator)
+        let webView = Self.makeWebView(coordinator: fallbackCoordinator, isWebArchive: isWebArchive)
         let entry = ReaderWebViewPool.Entry(webView: webView, coordinator: fallbackCoordinator)
         fallbackCoordinator.unpooledEntry = entry
         return entry
@@ -272,15 +271,20 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         webView.scrollView.backgroundColor = color
     }
 
-    private static func makeWebView(coordinator: Coordinator) -> WKWebView {
+    private static func makeWebView(coordinator: Coordinator, isWebArchive: Bool) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = .all
-        config.userContentController.add(WeakMessageHandler(delegate: coordinator), name: imageTapHandlerName)
-        config.userContentController.addUserScript(
-            WKUserScript(source: imageTapScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        )
+        if isWebArchive {
+            // Keep offline WebArchives static so archived anti-adblock overlays/redirects cannot hijack the page.
+            config.defaultWebpagePreferences.allowsContentJavaScript = false
+        } else {
+            config.userContentController.add(WeakMessageHandler(delegate: coordinator), name: imageTapHandlerName)
+            config.userContentController.addUserScript(
+                WKUserScript(source: imageTapScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            )
+        }
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         webView.isOpaque = false
         webView.backgroundColor = .clear

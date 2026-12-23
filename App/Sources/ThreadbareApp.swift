@@ -67,8 +67,12 @@ struct ThreadbareApp: App {
         Task {
             if let cached = try? await container.repository.fetchStory(id: id) {
                 selectedStory = cached
-            } else if let fetched = try? await container.firebase.fetchStory(id: id, feed: .top) {
-                selectedStory = fetched
+            } else if let resolved = try? await container.firebase.fetchStoryResolvingComment(id: id) {
+                try? await container.repository.ensureStoryExists(resolved.story)
+                if let commentID = resolved.linkedCommentID {
+                    container.navigateToStory(id: resolved.story.id, openComments: true, targetCommentID: commentID)
+                }
+                selectedStory = resolved.story
             }
         }
     }
@@ -141,10 +145,11 @@ struct ThreadbareApp: App {
         guard !queued.isEmpty else { return }
         for item in queued {
             if let hnID = URLSanitizer.extractHackerNewsItemID(from: item.url),
-               let fetched = try? await container.firebase.fetchStory(id: hnID, feed: .top) {
-                var bookmarked = fetched
+               let resolved = try? await container.firebase.fetchStoryResolvingComment(id: hnID) {
+                var bookmarked = resolved.story
                 bookmarked.isBookmarked = true
-                try? await container.repository.upsertStories([bookmarked], for: .top)
+                try? await container.repository.ensureStoryExists(bookmarked)
+                try? await container.repository.updateBookmarkFlag(storyID: bookmarked.id, isBookmarked: true)
                 _ = try? await container.syncCoordinator.archiveSingleStory(
                     bookmarked,
                     settings: container.downloadSettings

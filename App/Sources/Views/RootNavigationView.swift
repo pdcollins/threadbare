@@ -60,7 +60,7 @@ struct RootNavigationView: View {
         }
         .onChange(of: selectedStory) { _, newStory in
             if newStory == nil {
-                ReaderWebViewPool.shared.activeVisibleStoryID = nil
+                ReaderWebViewPool.shared.activeVisibleRenderKey = nil
                 isShowingComments = false
             }
             guard horizontalSizeClass == .compact else { return }
@@ -112,11 +112,18 @@ struct RootNavigationView: View {
                 if horizontalSizeClass == .compact {
                     compactPath = [cached]
                 }
-            } else if let fetched = try? await container.firebase.fetchStory(id: target.storyID, feed: .top) {
-                try? await container.repository.upsertStories([fetched], for: .top)
-                selectedStory = fetched
+            } else if let resolved = try? await container.firebase.fetchStoryResolvingComment(id: target.storyID) {
+                try? await container.repository.ensureStoryExists(resolved.story)
+                if let commentID = resolved.linkedCommentID {
+                    container.pendingNavigationTarget = StoryNavigationTarget(
+                        storyID: resolved.story.id,
+                        openComments: true,
+                        targetCommentID: commentID
+                    )
+                }
+                selectedStory = resolved.story
                 if horizontalSizeClass == .compact {
-                    compactPath = [fetched]
+                    compactPath = [resolved.story]
                 }
             }
         }

@@ -195,29 +195,30 @@ public actor AlgoliaHNClient {
     public func searchStories(
         query: String,
         byDate: Bool = false,
+        since: Date? = nil,
         page: Int = 0,
         hitsPerPage: Int = 30
     ) async throws -> [Story] {
         let path = byDate ? "search_by_date" : "search"
         var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
-        components.queryItems = [
+        var items = [
             URLQueryItem(name: "query", value: query),
             URLQueryItem(name: "tags", value: "story"),
             URLQueryItem(name: "page", value: String(page)),
             URLQueryItem(name: "hitsPerPage", value: String(hitsPerPage))
         ]
+        if let since {
+            items.append(URLQueryItem(name: "numericFilters", value: "created_at_i>\(Int(since.timeIntervalSince1970))"))
+        }
+        components.queryItems = items
         let (data, _) = try await session.data(from: components.url!)
         let response = try JSONDecoder().decode(AlgoliaSearchResponseDTO.self, from: data)
         return response.hits.compactMap { hit in
             guard let id = Int(hit.objectID), let title = hit.title else { return nil }
             let sanitizedURL = hit.url.flatMap(URL.init(string:)).map(URLSanitizer.sanitize)
             return Story(
-                id: id,
-                title: title,
-                url: sanitizedURL,
-                textHTML: hit.storyText,
-                author: hit.author ?? "[unknown]",
-                score: hit.points ?? 0,
+                id: id, title: title, url: sanitizedURL, textHTML: hit.storyText,
+                author: hit.author ?? "[unknown]", score: hit.points ?? 0,
                 commentCount: hit.numComments ?? 0,
                 createdAt: Date(timeIntervalSince1970: TimeInterval(hit.createdAtEpoch ?? 0))
             )

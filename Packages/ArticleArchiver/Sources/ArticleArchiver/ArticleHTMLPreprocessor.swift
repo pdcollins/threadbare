@@ -274,12 +274,12 @@ private extension ArticleHTMLPreprocessor {
             let rawPoster = ((try? video.attr("poster")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let poster = rawPoster.isEmpty ? "" : (URL(string: rawPoster, relativeTo: baseURL)?.absoluteURL.absoluteString ?? "")
             let slotHTML = """
-            <div class="tb-embed tb-embed-video tb-video-slot">
+            <figure class="tb-embed tb-embed-video tb-video-slot">
               <a class="tb-embed-link" href="\(escapeHTML(directVideoURL.absoluteString))" title="\(escapeHTML(poster))">
                 <span class="tb-embed-badge">▶ VIDEO</span><p class="tb-embed-title">\(escapeHTML(title))</p>
                 <span class="tb-embed-sub">Tap to watch online when connected</span>
               </a>
-            </div>
+            </figure>
             """
             replaceElement(video, withHTML: slotHTML)
             return
@@ -364,13 +364,13 @@ private extension ArticleHTMLPreprocessor {
         let safeSub = escapeHTML(subtitle)
         let safeHref = escapeHTML(href)
         return """
-        <div class="tb-embed \(kindClass)">
+        <figure class="tb-embed \(kindClass)">
           <a class="tb-embed-link" href="\(safeHref)">
             <span class="tb-embed-badge">\(safeBadge)</span>
             <p class="tb-embed-title">\(safeTitle)</p>
             <span class="tb-embed-sub">\(safeSub)</span>
           </a>
-        </div>
+        </figure>
         """
     }
 

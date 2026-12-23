@@ -27,8 +27,8 @@ struct ArticleReaderView: View {
     @State private var isDownloading = false
     @State private var downloadFailedOffline = false
     @State private var checkedStoryID: Int?
-    @State private var visibleArticleStoryID: Int?
-    @State private var paintedStoryID: Int?
+    @State private var visibleRenderKey: String?
+    @State private var showSettingsSheet = false
     @State private var tappedLinkURL: URL?
     @State private var expandedImage: ExpandedImageItem?
     @State private var embeddedLinks: [URL] = []
@@ -48,11 +48,9 @@ struct ArticleReaderView: View {
         self._archive = archive
         self._storyDirectory = storyDirectory
         self.onOpenComments = onOpenComments
-        // Keep the same story immediately visible across iPhone Duo fold/unfold transitions;
-        // every fresh open (including Return to Article from an empty screen) starts at 0 and fades in.
-        let isSameStoryUnfold = ReaderWebViewPool.shared.activeVisibleStoryID == story.id
-        self._visibleArticleStoryID = State(initialValue: isSameStoryUnfold ? story.id : nil)
-        self._paintedStoryID = State(initialValue: isSameStoryUnfold ? story.id : nil)
+        let initialKey = "\(story.id)-\(viewMode.wrappedValue.rawValue)"
+        let isSameUnfold = ReaderWebViewPool.shared.activeVisibleRenderKey == initialKey
+        self._visibleRenderKey = State(initialValue: isSameUnfold ? initialKey : nil)
     }
 
     private var activeArchive: ArchivedArticle? {
@@ -71,12 +69,14 @@ struct ArticleReaderView: View {
 
     private var themeBackgroundUIColor: UIColor { container.typography.theme.swiftUIBackgroundColor.map { UIColor($0) } ?? .systemBackground }
     private var stageBox: StoryStageBox { container.stageAnimator.box(for: story.id) }
-    private var isAwaitingFadeIn: Bool { visibleArticleStoryID != story.id && viewMode != .pdf }
-    private var fadeInWatchdogKey: String { "\(story.id)-\(viewMode.rawValue)-\(activeArchive?.archivedAt.timeIntervalSince1970 ?? 0)" }
+    private var currentRenderKey: String { "\(story.id)-\(viewMode.rawValue)" }
+    private var isAwaitingFadeIn: Bool { visibleRenderKey != currentRenderKey && viewMode != .pdf }
+    private var fadeInWatchdogKey: String { "\(currentRenderKey)-\(activeArchive?.archivedAt.timeIntervalSince1970 ?? 0)" }
+    private var isOversizedPDF: Bool { story.url?.pathExtension.lowercased() == "pdf" && currentStatus == .commentsOnlyPaywalled && activeArchive == nil }
 
     var body: some View {
         VStack(spacing: 0) {
-            if currentStatus == .commentsOnlyPaywalled && story.url != nil && activeArchive == nil {
+            if currentStatus == .commentsOnlyPaywalled && story.url != nil && activeArchive == nil && !isOversizedPDF {
                 ArticlePaywallBanner(articleURL: story.url) { openURL($0) }
             }
             if !embeddedLinks.isEmpty {
@@ -91,23 +91,21 @@ struct ArticleReaderView: View {
         }
         .background(container.typography.theme.swiftUIBackgroundColor ?? Color(.systemBackground))
         .sheet(item: $tappedLinkURL) { linkURL in LinkedArticleReaderSheet(url: linkURL) }
+        .sheet(isPresented: $showSettingsSheet) { SettingsView() }
         .fullScreenCover(item: $expandedImage) { imageItem in ImageLightboxView(item: imageItem) }
         .task(id: story.id) { await loadOrDownloadOnTheFly() }
         .task(id: fadeInWatchdogKey) {
             // Failsafe: never leave a loaded article invisible if WebKit drops a paint callback.
             guard activeArchive != nil || story.url == nil else { return }
+            let targetKey = currentRenderKey
             try? await Task.sleep(for: .milliseconds(450))
-            guard !Task.isCancelled, visibleArticleStoryID != story.id else { return }
-            visibleArticleStoryID = story.id
-            ReaderWebViewPool.shared.activeVisibleStoryID = story.id
+            guard !Task.isCancelled, visibleRenderKey != targetKey, currentRenderKey == targetKey else { return }
+            visibleRenderKey = targetKey
+            ReaderWebViewPool.shared.activeVisibleRenderKey = targetKey
         }
-        .onChange(of: story.id) { _, _ in
-            if visibleArticleStoryID != story.id { paintedStoryID = nil }
-        }
+        .onChange(of: viewMode) { _, _ in if visibleRenderKey != currentRenderKey { visibleRenderKey = nil } }
         .onChange(of: container.libraryRevision) { _, _ in reloadCachedArchiveIfAvailable() }
-        .onChange(of: stageBox.stage) { _, newStage in
-            if newStage == nil { reloadCachedArchiveIfAvailable() }
-        }
+        .onChange(of: stageBox.stage) { _, newStage in if newStage == nil { reloadCachedArchiveIfAvailable() } }
     }
 
     @ViewBuilder
@@ -132,8 +130,13 @@ struct ArticleReaderView: View {
                     ArticleUnsupportedSourceView(story: story, platformName: platform, onOpenInBrowser: { openURL($0) }, onOpenComments: onOpenComments)
                         .transition(.opacity)
                 } else {
-                    ArticleOfflineFallbackView(story: story, isOfflineError: downloadFailedOffline, onRetry: { Task { await downloadOnDemand() } }, onOpenInBrowser: { openURL($0) })
-                        .transition(.opacity)
+                    ArticleOfflineFallbackView(
+                        story: story, isOfflineError: downloadFailedOffline,
+                        pdfSizeLimitMB: isOversizedPDF ? container.downloadSettings.maxPDFSizeMB : nil,
+                        onRetry: { Task { await downloadOnDemand() } },
+                        onOpenSettings: { showSettingsSheet = true }, onOpenInBrowser: { openURL($0) }
+                    )
+                    .transition(.opacity)
                 }
             }
 
@@ -145,7 +148,7 @@ struct ArticleReaderView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: isStillLoading)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: visibleArticleStoryID)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: visibleRenderKey)
     }
 
     private var loadingStatusText: String {
@@ -167,8 +170,8 @@ struct ArticleReaderView: View {
             if let waPath = resolvedArchive.webArchivePath {
                 OfflineHTMLWebView(
                     content: .webArchive(fileURL: dir.appendingPathComponent(waPath), originalURL: resolvedArchive.sourceURL),
-                    poolKey: story.id, backgroundColor: themeBackgroundUIColor,
-                    onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted() }
+                    poolKey: ReaderWebViewPoolKey(storyID: story.id, isWebArchive: true), backgroundColor: themeBackgroundUIColor,
+                    onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted(for: currentRenderKey) }
                 )
             } else { renderedReaderArchive(resolvedArchive, dir: dir) }
         case .reader:
@@ -188,8 +191,8 @@ private extension ArticleReaderView {
         } else if let waPath = resolvedArchive.webArchivePath {
             OfflineHTMLWebView(
                 content: .webArchive(fileURL: dir.appendingPathComponent(waPath), originalURL: resolvedArchive.sourceURL),
-                poolKey: story.id, backgroundColor: themeBackgroundUIColor,
-                onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted() }
+                poolKey: ReaderWebViewPoolKey(storyID: story.id, isWebArchive: true), backgroundColor: themeBackgroundUIColor,
+                onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted(for: currentRenderKey) }
             )
         } else if !resolvedArchive.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let escaped = resolvedArchive.plainText
@@ -200,7 +203,8 @@ private extension ArticleReaderView {
         } else {
             ArticleOfflineFallbackView(
                 story: story, isOfflineError: downloadFailedOffline,
-                onRetry: { Task { await downloadOnDemand() } }, onOpenInBrowser: { openURL($0) }
+                pdfSizeLimitMB: isOversizedPDF ? container.downloadSettings.maxPDFSizeMB : nil,
+                onRetry: { Task { await downloadOnDemand() } }, onOpenSettings: { showSettingsSheet = true }, onOpenInBrowser: { openURL($0) }
             )
         }
     }
@@ -215,9 +219,9 @@ private extension ArticleReaderView {
             bodyHTML: bodyHTML
         )
         return OfflineHTMLWebView(
-            content: .readerHTML(html: styled, baseDirectory: dir), poolKey: story.id,
+            content: .readerHTML(html: styled, baseDirectory: dir), poolKey: ReaderWebViewPoolKey(storyID: story.id, isWebArchive: false),
             backgroundColor: themeBackgroundUIColor, onLinkTapped: { handleReaderLinkTap($0) },
-            onImageTapped: { expandedImage = $0 }, onFirstPaint: { markPainted() }
+            onImageTapped: { expandedImage = $0 }, onFirstPaint: { markPainted(for: currentRenderKey) }
         )
     }
 
@@ -227,23 +231,21 @@ private extension ArticleReaderView {
             bodyHTML: selfText
         )
         return OfflineHTMLWebView(
-            content: .readerHTML(html: styled, baseDirectory: activeDirectory), poolKey: story.id,
-            backgroundColor: themeBackgroundUIColor, onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted() }
+            content: .readerHTML(html: styled, baseDirectory: activeDirectory), poolKey: ReaderWebViewPoolKey(storyID: story.id, isWebArchive: false),
+            backgroundColor: themeBackgroundUIColor, onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted(for: currentRenderKey) }
         )
     }
 
-    func markPainted() {
-        let targetID = story.id
-        paintedStoryID = targetID
-        guard visibleArticleStoryID != targetID else {
-            ReaderWebViewPool.shared.activeVisibleStoryID = targetID
+    func markPainted(for targetKey: String) {
+        guard visibleRenderKey != targetKey else {
+            ReaderWebViewPool.shared.activeVisibleRenderKey = targetKey
             return
         }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(20))
-            guard story.id == targetID else { return }
-            visibleArticleStoryID = targetID
-            ReaderWebViewPool.shared.activeVisibleStoryID = targetID
+            guard currentRenderKey == targetKey else { return }
+            visibleRenderKey = targetKey
+            ReaderWebViewPool.shared.activeVisibleRenderKey = targetKey
         }
     }
     func loadOrDownloadOnTheFly() async {
@@ -286,8 +288,7 @@ private extension ArticleReaderView {
                 container.notifyLibraryChanged()
             }
         } else {
-            visibleArticleStoryID = nil
-            paintedStoryID = nil
+            visibleRenderKey = nil
         }
     }
 

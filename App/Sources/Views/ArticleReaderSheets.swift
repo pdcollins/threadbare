@@ -275,46 +275,44 @@ struct ArticleUnsupportedSourceView: View {
 struct ArticleOfflineFallbackView: View {
     let story: Story
     let isOfflineError: Bool
+    var pdfSizeLimitMB: Int?
     let onRetry: () -> Void
+    var onOpenSettings: (() -> Void)?
     let onOpenInBrowser: (URL) -> Void
+
+    private var iconName: String { pdfSizeLimitMB != nil ? "doc.badge.ellipsis" : (isOfflineError ? "wifi.slash" : "arrow.down.circle") }
+    private var headlineText: String { pdfSizeLimitMB != nil ? "PDF Exceeds Size Limit" : (isOfflineError ? "Article Unavailable Offline" : "Couldn't Extract Clean Reader View") }
+    private var detailText: String {
+        if let limit = pdfSizeLimitMB {
+            return "This PDF is larger than your current \(limit) MB Max PDF Size setting. Raise the limit in Settings and tap Retry Download."
+        }
+        return "You can retry fetching the article or open the original page in your browser."
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let domain = story.domain {
-                    Text(domain.uppercased())
-                        .font(.caption2.bold())
-                        .tracking(1.1)
-                        .foregroundStyle(.orange)
+                    Text(domain.uppercased()).font(.caption2.bold()).tracking(1.1).foregroundStyle(.orange)
                 }
-                Text(story.title)
-                    .font(.system(.title2, design: .serif, weight: .bold))
-                    .accessibilityAddTraits(.isHeader)
-                Text("by \(story.author) · ▲ \(story.score)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(story.title).font(.system(.title2, design: .serif, weight: .bold)).accessibilityAddTraits(.isHeader)
+                Text("by \(story.author) · ▲ \(story.score)").font(.caption).foregroundStyle(.secondary)
                 Divider()
                 VStack(spacing: 12) {
-                    Image(systemName: isOfflineError ? "wifi.slash" : "arrow.down.circle")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                    Text(isOfflineError ? "Article Unavailable Offline" : "Couldn't Extract Clean Reader View")
-                        .font(.headline)
-                    Text("You can retry fetching the article or open the original page in your browser.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 12) {
-                        Button("Retry Download", action: onRetry)
-                            .buttonStyle(.borderedProminent)
+                    Image(systemName: iconName).font(.largeTitle).foregroundStyle(pdfSizeLimitMB != nil ? Color.orange : Color.secondary)
+                    Text(headlineText).font(.headline)
+                    Text(detailText).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    HStack(spacing: 10) {
+                        if pdfSizeLimitMB != nil, let onOpenSettings {
+                            Button("Settings", action: onOpenSettings).buttonStyle(.borderedProminent).tint(.orange)
+                        }
+                        Button("Retry Download", action: onRetry).buttonStyle(.borderedProminent)
                         if let articleURL = story.url {
-                            Button("Open in Browser") { onOpenInBrowser(articleURL) }
-                                .buttonStyle(.bordered)
+                            Button("Open in Browser") { onOpenInBrowser(articleURL) }.buttonStyle(.bordered)
                         }
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 20)
+                .frame(maxWidth: .infinity).padding(.top, 20)
             }
             .padding(22)
         }

@@ -262,25 +262,25 @@ private extension SocialPostArchiver {
             let safeSrc = escapeHTML(videoURL)
             let safePoster = escapeHTML(tweet.videoThumbnailURL ?? "")
             return """
-            <div class="tb-embed tb-embed-video tb-video-slot">
+            <figure class="tb-embed tb-embed-video tb-video-slot">
               <a class="tb-embed-link" href="\(safeSrc)" title="\(safePoster)">
                 <span class="tb-embed-badge">▶ VIDEO · X</span>
                 <p class="tb-embed-title">Watch Video</p>
                 <span class="tb-embed-sub">Tap to watch online when connected</span>
               </a>
-            </div>
+            </figure>
             """
         }
         let thumb = tweet.videoThumbnailURL.map { "<figure><img src=\"\(escapeHTML($0))\" alt=\"Video thumbnail\" /></figure>" } ?? ""
         return """
         \(thumb)
-        <div class="tb-embed tb-embed-video">
+        <figure class="tb-embed tb-embed-video">
           <a class="tb-embed-link" href="\(escapeHTML(tweet.permalink))">
             <span class="tb-embed-badge">▶ VIDEO · X</span>
             <p class="tb-embed-title">Video on X</p>
             <span class="tb-embed-sub">Tap to watch online when connected</span>
           </a>
-        </div>
+        </figure>
         """
     }
 

@@ -19,8 +19,10 @@ struct DuoStoryDetailView: View {
     @AppStorage("commentsPaneSide") private var commentsSideRaw: String = CommentsPaneSide.trailing.rawValue
     @State private var containerSize: CGSize = .zero
     @State private var isSwappingSide = false
-    @State private var portraitSheetDetent: PresentationDetent = .fraction(0.68)
+    @State private var isPortraitExpanded = false
+    @State private var targetCommentID: Int?
     @GestureState private var headerDragOffset: CGFloat = 0
+    @GestureState private var portraitDragOffset: CGFloat = 0
     @State private var comments: [Comment] = []
     @State private var isRefreshingComments = false
     @State private var commentsRefreshTask: Task<Void, Never>?
@@ -40,65 +42,35 @@ struct DuoStoryDetailView: View {
     }
 
     private var displayedCommentCount: Int { max(comments.count, story.commentCount) }
-
-    private var portraitSheetBinding: Binding<Bool> {
-        Binding(
-            get: { containerSize.width > 0 && isShowingComments && !isLandscapeWide },
-            set: { newValue in
-                guard !newValue, !isLandscapeWide else { return }
-                if let expectedSizeClass, horizontalSizeClass != expectedSizeClass { return }
-                isShowingComments = false
-            }
-        )
-    }
-
-    private var drawerSpring: Animation { .spring(response: 0.32, dampingFraction: 0.88, blendDuration: 0.08) }
+    private var openDrawerAnim: Animation { .spring(response: 0.30, dampingFraction: 1.0) }
+    private var closeDrawerAnim: Animation { .easeIn(duration: 0.22) }
 
     var body: some View {
         let drawerWidth = min(430, max(320, containerSize.width * 0.45))
 
-        ZStack(alignment: commentsSide == .leading ? .leading : .trailing) {
+        ZStack(alignment: isLandscapeWide ? (commentsSide == .leading ? .leading : .trailing) : .bottom) {
             ArticleReaderView(
-                story: story,
-                viewMode: $readerMode,
-                hasWebArchive: $hasWebArchive,
-                archive: $archive,
-                storyDirectory: $storyDirectory,
+                story: story, viewMode: $readerMode, hasWebArchive: $hasWebArchive,
+                archive: $archive, storyDirectory: $storyDirectory,
                 onOpenComments: { toggleComments(open: true) }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if isLandscapeWide {
-                Color.black
-                    .opacity(isShowingComments ? 0.30 : 0)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(isShowingComments)
-                    .onTapGesture { dismissComments() }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isShowingComments)
+            Color.black
+                .opacity(isShowingComments ? 0.32 : 0)
+                .ignoresSafeArea()
+                .allowsHitTesting(isShowingComments)
+                .onTapGesture { dismissComments() }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isShowingComments)
 
+            if isLandscapeWide {
                 landscapeFloatingDrawer(width: drawerWidth, containerWidth: containerSize.width)
+            } else {
+                portraitFloatingDrawer(containerHeight: containerSize.height)
             }
         }
         .clipped()
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
-            containerSize = newSize
-        }
-        .sheet(
-            isPresented: portraitSheetBinding,
-            onDismiss: { portraitSheetDetent = .fraction(0.68) },
-            content: {
-                CommentTreeView(
-                    story: story, comments: comments, canSwapSide: false, commentsSide: commentsSide,
-                    isRefreshing: isRefreshingComments, onRefresh: { triggerManualCommentsRefresh() },
-                    onListenNow: { listenToCommentsNow() }, onAddToQueue: { enqueueCommentsForListening() },
-                    onSwapSide: nil, onClose: { isShowingComments = false }
-                )
-                .presentationDetents([.fraction(0.68), .large], selection: $portraitSheetDetent)
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
-                .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.68)))
-            }
-        )
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { containerSize = $0 }
         .sheet(isPresented: $showThemeSheet) { ReaderThemeSheet() }
         .sheet(isPresented: $showHighlightSheet) { HighlightComposerSheet(storyID: story.id) {} }
         .sheet(item: $sharePayload) { payload in
@@ -154,36 +126,67 @@ struct DuoStoryDetailView: View {
 
     private func landscapeFloatingDrawer(width: CGFloat, containerWidth: CGFloat) -> some View {
         let trailingClearance: CGFloat = commentsSide == .trailing ? 72 : 12
-        let leadingClearance: CGFloat = commentsSide == .leading ? 12 : 12
-        let hiddenOffset: CGFloat = commentsSide == .leading
-            ? -(width + leadingClearance + 24)
-            : (width + trailingClearance + 24)
+        let leadingClearance: CGFloat = 12
+        let hiddenOffset: CGFloat = commentsSide == .leading ? -(width + leadingClearance + 100) : (width + trailingClearance + 100)
         let effectiveWidth = min(width, max(280, containerWidth - leadingClearance - trailingClearance))
-        let activeOffset = isShowingComments ? headerDragOffset : hiddenOffset
+        let drawerAnim = isShowingComments ? openDrawerAnim : closeDrawerAnim
 
         return CommentTreeView(
             story: story, comments: comments, canSwapSide: true, commentsSide: commentsSide,
-            isRefreshing: isRefreshingComments, onRefresh: { triggerManualCommentsRefresh() },
-            onListenNow: { listenToCommentsNow() }, onAddToQueue: { enqueueCommentsForListening() },
-            onSwapSide: { swapCommentsSide() }, onClose: { dismissComments() },
-            headerDragGesture: AnyGesture(headerSwipeDismissGesture.map { _ in () })
+            isRefreshing: isRefreshingComments, highlightedCommentID: targetCommentID,
+            onRefresh: { triggerManualCommentsRefresh() }, onListenNow: { listenToCommentsNow() },
+            onAddToQueue: { enqueueCommentsForListening() }, onSwapSide: { swapCommentsSide() },
+            onClose: { dismissComments() }, headerDragGesture: AnyGesture(headerSwipeDismissGesture.map { _ in () })
         )
         .frame(width: effectiveWidth)
         .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
-        )
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
         .shadow(color: .black.opacity(isShowingComments ? 0.38 : 0), radius: 22, x: 0, y: 8)
         .padding(.vertical, 10)
         .padding(.leading, commentsSide == .leading ? leadingClearance : 0)
         .padding(.trailing, commentsSide == .trailing ? trailingClearance : 0)
-        .offset(x: activeOffset)
+        .offset(x: isShowingComments ? headerDragOffset : hiddenOffset)
         .allowsHitTesting(isShowingComments)
         .accessibilityHidden(!isShowingComments)
-        .animation(reduceMotion ? nil : drawerSpring, value: isShowingComments)
+        .animation(reduceMotion ? nil : drawerAnim, value: isShowingComments)
         .animation(reduceMotion ? nil : .interactiveSpring(), value: headerDragOffset)
+    }
+
+    private func portraitFloatingDrawer(containerHeight: CGFloat) -> some View {
+        let targetHeight = max(420, containerHeight) * (isPortraitExpanded ? 0.90 : 0.72)
+        let drawerAnim = isShowingComments ? openDrawerAnim : closeDrawerAnim
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 24, style: .continuous)
+
+        return VStack(spacing: 0) {
+            Capsule().fill(Color.secondary.opacity(0.45)).frame(width: 38, height: 5).padding(.top, 9).padding(.bottom, 2)
+            CommentTreeView(
+                story: story, comments: comments, canSwapSide: false, commentsSide: commentsSide,
+                isRefreshing: isRefreshingComments, highlightedCommentID: targetCommentID,
+                onRefresh: { triggerManualCommentsRefresh() }, onListenNow: { listenToCommentsNow() },
+                onAddToQueue: { enqueueCommentsForListening() }, onSwapSide: nil,
+                onClose: { dismissComments() }, headerDragGesture: AnyGesture(portraitDragGesture.map { _ in () })
+            )
+        }
+        .frame(maxWidth: .infinity).frame(height: targetHeight)
+        .background(Color(.secondarySystemBackground)).clipShape(shape)
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
+        .shadow(color: .black.opacity(isShowingComments ? 0.36 : 0), radius: 20, x: 0, y: -4)
+        .offset(y: isShowingComments ? max(-40, portraitDragOffset) : targetHeight + 120)
+        .allowsHitTesting(isShowingComments)
+        .accessibilityHidden(!isShowingComments)
+        .animation(reduceMotion ? nil : drawerAnim, value: isShowingComments)
+        .animation(reduceMotion ? nil : openDrawerAnim, value: isPortraitExpanded)
+        .animation(reduceMotion ? nil : .interactiveSpring(), value: portraitDragOffset)
+    }
+
+    private var portraitDragGesture: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .updating($portraitDragOffset) { value, state, _ in state = value.translation.height }
+            .onEnded { value in
+                let delta = value.translation.height
+                if delta > 90 || value.predictedEndTranslation.height > 180 { dismissComments() } else if delta < -55 { isPortraitExpanded = true } else if delta > 45 && isPortraitExpanded { isPortraitExpanded = false }
+            }
     }
 
     private var headerSwipeDismissGesture: some Gesture {
@@ -252,16 +255,12 @@ private extension DuoStoryDetailView {
     var listenToolbarButton: some View {
         Menu {
             if audioReader.hasLoadedContent && !audioReader.isPlayerVisible {
-                Button { audioReader.togglePlayerVisibility() } label: {
-                    Label("Show Audio Player", systemImage: "waveform")
-                }
+                Button { audioReader.togglePlayerVisibility() } label: { Label("Show Audio Player", systemImage: "waveform") }
                 Divider()
             }
             Button { container.startListening(to: story) } label: { Label("Listen Now", systemImage: "play.circle") }
             Button { container.enqueueForListening(story) } label: { Label("Add to Queue", systemImage: "text.badge.plus") }
-        } label: {
-            Label("Listen", systemImage: audioReader.isPlaying ? "waveform" : "headphones")
-        }
+        } label: { Label("Listen", systemImage: audioReader.isPlaying ? "waveform" : "headphones") }
     }
 
     var shareToolbarMenu: some View {
@@ -313,12 +312,13 @@ private extension DuoStoryDetailView {
         sharePayload = ShareSheetPayload(items: [markdown])
     }
 
-    func dismissComments() {
-        toggleComments(open: false)
-    }
+    func dismissComments() { toggleComments(open: false) }
 
     func toggleComments(open: Bool) {
-        if isLandscapeWide { performAnimated { isShowingComments = open } } else { isShowingComments = open }
+        if !open { isPortraitExpanded = false }
+        if reduceMotion { isShowingComments = open } else {
+            withAnimation(open ? openDrawerAnim : closeDrawerAnim) { isShowingComments = open }
+        }
     }
 
     func swapCommentsSide() {
@@ -331,7 +331,7 @@ private extension DuoStoryDetailView {
             var noAnimation = Transaction()
             noAnimation.disablesAnimations = true
             withTransaction(noAnimation) { commentsSide = commentsSide.toggled }
-            withAnimation(drawerSpring) { isShowingComments = true }
+            withAnimation(openDrawerAnim) { isShowingComments = true }
             isSwappingSide = false
         }
     }
@@ -341,11 +341,7 @@ private extension DuoStoryDetailView {
         var noAnimation = Transaction()
         noAnimation.disablesAnimations = true
         withTransaction(noAnimation) { commentsSide = side }
-        performAnimated { isShowingComments = true }
-    }
-
-    func performAnimated(_ updates: @escaping () -> Void) {
-        if reduceMotion { updates() } else { withAnimation(drawerSpring, updates) }
+        toggleComments(open: true)
     }
 
     func listenToCommentsNow() {
@@ -361,6 +357,7 @@ private extension DuoStoryDetailView {
     func applyPendingNavigationIfMatching() {
         guard let target = container.pendingNavigationTarget, target.storyID == story.id else { return }
         container.pendingNavigationTarget = nil
+        targetCommentID = target.targetCommentID
         toggleComments(open: target.openComments)
     }
 
@@ -389,6 +386,7 @@ private extension DuoStoryDetailView {
             ), !fresh.isEmpty {
                 guard !Task.isCancelled else { return }
                 if story.id == targetStoryID { comments = fresh }
+                try? await container.repository.ensureStoryExists(story)
                 try? await container.repository.saveComments(fresh, for: targetStoryID)
             } else {
                 let cached = (try? await container.repository.fetchComments(for: targetStoryID)) ?? []

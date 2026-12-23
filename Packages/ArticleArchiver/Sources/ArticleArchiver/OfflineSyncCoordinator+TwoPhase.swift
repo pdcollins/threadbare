@@ -179,6 +179,7 @@ extension OfflineSyncCoordinator {
         _ story: Story,
         settings: DownloadSettings
     ) async -> QueuedDownloadOutcome {
+        try? await repository.ensureStoryExists(story)
         try? await repository.updateOfflineStatus(storyID: story.id, status: .downloading)
 
         if settings.includeComments {

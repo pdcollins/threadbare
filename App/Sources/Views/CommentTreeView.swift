@@ -20,6 +20,7 @@ struct CommentTreeView: View {
     var canSwapSide: Bool = false
     var commentsSide: CommentsPaneSide = .trailing
     var isRefreshing: Bool = false
+    var highlightedCommentID: Int?
     var onRefresh: (() -> Void)?
     var onListenNow: (() -> Void)?
     var onAddToQueue: (() -> Void)?
@@ -86,6 +87,14 @@ struct CommentTreeView: View {
                 .accessibilityRotor("Top-Level Comments") {
                     ForEach(topLevelComments) { root in
                         AccessibilityRotorEntry("Comment by \(root.author)", id: root.id)
+                    }
+                }
+            }
+            .onChange(of: comments.count) { _, _ in
+                if let target = highlightedCommentID, visibleComments.contains(where: { $0.id == target }) {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(120))
+                        withAnimation(.easeInOut(duration: 0.3)) { scrollProxy.scrollTo(target, anchor: .top) }
                     }
                 }
             }

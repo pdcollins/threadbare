@@ -372,3 +372,26 @@ import Testing
     #expect(parsedFX.thread.count == 1)
     #expect(parsedFX.thread[0].text == "Follow-up tweet")
 }
+
+@Test @MainActor func shellveticaVideoSlotSurvivesReadabilityAndSearchLookbackDefaults() async throws {
+    let shellveticaHTML = """
+    <!doctype html><html lang="en"><head><title>The Shellvetica Font Operating System</title></head><body>
+      <h1>The Shellvetica Font Operating System</h1>
+      <p>Shellvetica is a modern, portable, Unix-like operating system that runs in a font using TrueType shaping.</p>
+      <p>Unix users will feel at home with Shellvetica. It is appropriate for basic data processing and text editing.</p>
+      <h2>Demo Video</h2>
+      <p>Here is a video of Shellvetica running in Apple's "Pages" app.</p>
+      <video src="demo.mp4?v=889323e4" controls></video>
+      <h2>Using Shellvetica</h2>
+      <p>For a full list of available commands, run help. Limits imposed by your text editor may cause very long sessions to run out of memory.</p>
+    </body></html>
+    """
+    let bridge = ReadabilityBridge()
+    let extracted = try await bridge.extract(html: shellveticaHTML, baseURL: URL(string: "https://eieio.games/shellvetica/")!, preserveDirectVideos: true)
+    let content = try #require(extracted?.contentHTML)
+    #expect(content.contains("tb-video-slot"))
+    #expect(content.contains("https://eieio.games/shellvetica/demo.mp4?v=889323e4"))
+    #expect(DownloadSettings().searchLookbackWindow == .last24Hours)
+    #expect(SearchLookbackWindow.allTime.cutoffDate() == nil)
+    #expect(SearchLookbackWindow.last24Hours.cutoffDate() != nil)
+}

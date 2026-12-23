@@ -71,6 +71,12 @@ struct StoryFeedView: View {
                 .listStyle(.plain)
                 .refreshable { await refreshFromNetwork(animated: true) }
             }
+            .onChange(of: selectedFeed) { _, _ in
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(60))
+                    scrollToTop(using: scrollProxy)
+                }
+            }
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
@@ -102,21 +108,22 @@ struct StoryFeedView: View {
                 await refreshFromNetwork(animated: !stories.isEmpty)
             }
         }
-        .onChange(of: filterMode) { _, _ in
-            Task { await reloadLocal(preserveOrder: false, animated: true) }
-        }
+        .onChange(of: filterMode) { _, _ in Task { await reloadLocal(preserveOrder: false, animated: true) } }
         .onChange(of: container.libraryRevision) { _, _ in
             if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
                 Task { await reloadLocal(preserveOrder: filterMode == .all, animated: filterMode != .all) }
+            } else {
+                Task { await refreshDisplayedStoryStatesFromDisk() }
             }
         }
-        .onChange(of: searchText) { _, newValue in
-            performSearch(query: newValue)
+        .onChange(of: container.downloadSettings.searchLookbackWindow) { _, _ in
+            if !searchText.trimmingCharacters(in: .whitespaces).isEmpty { performSearch(query: searchText) }
         }
-        .sheet(item: $sharePayload) { payload in
-            ActivityShareSheet(items: payload.items)
-                .presentationDetents([.medium, .large])
+        .onChange(of: container.downloadSettings.hideReadStories) { _, _ in
+            Task { await reloadLocal(preserveOrder: false, animated: true) }
         }
+        .onChange(of: searchText) { _, newValue in performSearch(query: newValue) }
+        .sheet(item: $sharePayload) { ActivityShareSheet(items: $0.items).presentationDetents([.medium, .large]) }
     }
 
     private func storyRow(for story: Story) -> some View {
@@ -133,35 +140,18 @@ struct StoryFeedView: View {
             .contextMenu { storyContextMenu(for: story) }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 Button { Task { await toggleReadState(story) } } label: {
-                    Label(
-                        story.isRead ? "Unread" : "Read",
-                        systemImage: story.isRead ? "envelope.badge" : "checkmark.circle"
-                    )
-                }
-                .tint(.blue)
-                Button { container.enqueueForListening(story) } label: {
-                    Label("Queue Audio", systemImage: "headphones")
-                }
-                .tint(.indigo)
+                    Label(story.isRead ? "Unread" : "Read", systemImage: story.isRead ? "envelope.badge" : "checkmark.circle")
+                }.tint(.blue)
+                Button { container.enqueueForListening(story) } label: { Label("Queue Audio", systemImage: "headphones") }.tint(.indigo)
             }
             .swipeActions(edge: .leading) {
                 Button { Task { await toggleBookmark(story) } } label: {
-                    Label(
-                        story.isBookmarked ? "Unsave" : "Bookmark",
-                        systemImage: story.isBookmarked ? "bookmark.slash" : "bookmark"
-                    )
-                }
-                .tint(.orange)
+                    Label(story.isBookmarked ? "Unsave" : "Bookmark", systemImage: story.isBookmarked ? "bookmark.slash" : "bookmark")
+                }.tint(.orange)
             }
-            .accessibilityAction(named: "Save for Offline Reading") {
-                Task { await container.archiveStoryImmediately(story) }
-            }
-            .accessibilityAction(named: story.isBookmarked ? "Remove Bookmark" : "Bookmark Story") {
-                Task { await toggleBookmark(story) }
-            }
-            .accessibilityAction(named: "Listen") {
-                container.startListening(to: story)
-            }
+            .accessibilityAction(named: "Save for Offline Reading") { Task { await container.archiveStoryImmediately(story) } }
+            .accessibilityAction(named: story.isBookmarked ? "Remove Bookmark" : "Bookmark Story") { Task { await toggleBookmark(story) } }
+            .accessibilityAction(named: "Listen") { container.startListening(to: story) }
     }
 
     @ViewBuilder
@@ -284,21 +274,31 @@ private extension StoryFeedView {
         guard !trimmed.isEmpty else { Task { await reloadLocal(preserveOrder: false, animated: true) }; return }
 
         searchTask = Task {
-            let offlineMatches = (try? await container.repository.searchOfflineStories(query: trimmed)) ?? []
+            let cutoff = container.downloadSettings.searchLookbackWindow.cutoffDate()
+            let offlineMatches = (try? await container.repository.searchOfflineStories(query: trimmed, since: cutoff)) ?? []
             guard !Task.isCancelled else { return }
             stories = offlineMatches
             await loadReadingMinutes(for: offlineMatches)
             guard filterMode != .offlineOnly else { return }
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
-            if let onlineMatches = try? await container.algolia.searchStories(query: trimmed) {
+            if let onlineMatches = try? await container.algolia.searchStories(query: trimmed, since: cutoff) {
                 guard !Task.isCancelled else { return }
                 let existingIDs = Set(offlineMatches.map(\.id))
-                let merged = offlineMatches + onlineMatches.filter { !existingIDs.contains($0.id) }
+                let rawMerged = offlineMatches + onlineMatches.filter { !existingIDs.contains($0.id) }
+                let persisted = (try? await container.repository.fetchStories(byIDs: rawMerged.map(\.id))) ?? [:]
+                let merged = rawMerged.map { persisted[$0.id] ?? $0 }
                 stories = merged
                 await loadReadingMinutes(for: merged)
             }
         }
+    }
+
+    func refreshDisplayedStoryStatesFromDisk() async {
+        guard !stories.isEmpty else { return }
+        let persisted = (try? await container.repository.fetchStories(byIDs: stories.map(\.id))) ?? [:]
+        stories = stories.map { persisted[$0.id] ?? $0 }
+        await loadReadingMinutes(for: stories)
     }
 
     func toggleBookmark(_ story: Story) async {
@@ -345,6 +345,7 @@ private extension StoryFeedView {
             feed: filterMode == .bookmarked ? nil : selectedFeed,
             onlyOfflineReady: filterMode == .offlineOnly,
             onlyBookmarked: filterMode == .bookmarked,
+            hideRead: container.downloadSettings.hideReadStories && filterMode != .bookmarked,
             mutedDomains: container.downloadSettings.mutedDomains,
             limit: limit
         )) ?? []
