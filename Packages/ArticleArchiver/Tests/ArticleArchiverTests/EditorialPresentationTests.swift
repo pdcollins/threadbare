@@ -341,3 +341,34 @@ import Testing
     #expect(parsed.contains("offline-first iOS architecture"))
     #expect(parsed.contains("instant on flights"))
 }
+
+@Test func stripsLeadingSiteNavBarsPreservesVideoSlotsAndParsesFXTwitterThreads() throws {
+    let navHTML = """
+    <div>
+      <p><a href="/">Home</a> | <a href="/benchmarks">Benchmarks</a> | <a href="/categories">Categories</a> | <a href="/atom.xml">Atom Feed</a></p>
+      <p><a href="/posts/buildings">Microsoft's 1.4B Buildings</a></p>
+      <p>The <a href="https://github.com/microsoft/GlobalMLBuildingFootprints">GlobalMLBuildingFootprints</a> dataset contains over 1.4 billion building polygons extracted from satellite imagery worldwide.</p>
+    </div>
+    """
+    let doc = try SwiftSoup.parse(navHTML)
+    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Microsoft's 1.4B Buildings")
+    let cleaned = try doc.body()?.html() ?? ""
+    #expect(!cleaned.contains("Benchmarks"))
+    #expect(!cleaned.contains("Atom Feed"))
+    #expect(cleaned.contains("GlobalMLBuildingFootprints"))
+
+    let videoHTML = "<article><video controls poster=\"poster.jpg\"><source src=\"demo.mp4\" type=\"video/mp4\"></video></article>"
+    let base = URL(string: "https://simonwillison.net/2026/Dec/21/claude-5-6/")!
+    let preparedSlot = ArticleHTMLPreprocessor.prepareForReadability(html: videoHTML, baseURL: base, preserveDirectVideos: true)
+    #expect(preparedSlot.contains("tb-video-slot"))
+    #expect(preparedSlot.contains("https://simonwillison.net/2026/Dec/21/claude-5-6/demo.mp4"))
+
+    let fxJSON = """
+    {"status":{"id":"100","text":"Root post","author":{"name":"Alice","screen_name":"alice"},"media":{"photos":[{"url":"https://pbs.twimg.com/media/abc.jpg"}]},"replying_to":{"post":"99"}},"thread":[{"id":"101","text":"Follow-up tweet","author":{"name":"Alice","screen_name":"alice"}}]}
+    """
+    let parsedFX = try #require(SocialPostArchiver.parseFXTwitterV2JSON(Data(fxJSON.utf8)))
+    #expect(parsedFX.status.photoURLs == ["https://pbs.twimg.com/media/abc.jpg"])
+    #expect(parsedFX.status.replyingToPostID == "99")
+    #expect(parsedFX.thread.count == 1)
+    #expect(parsedFX.thread[0].text == "Follow-up tweet")
+}

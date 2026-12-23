@@ -117,7 +117,7 @@ struct EmbeddedLinksStripView: View {
 
 struct ArticleEditorialLoadingView: View {
     let story: Story
-    var statusText: String = "Fetching clean article & images..."
+    var statusText: String = "Downloading..."
 
     var body: some View {
         ScrollView {

@@ -8,8 +8,10 @@ public enum ArticleHTMLPreprocessor {
     /// CSS classes whitelisted through BOTH `Readability(doc, { classesToPreserve })` and `ArticleHTMLSanitizer`.
     public static let preservedClasses: [String] = [
         "tb-hero", "tb-card", "tb-post-card", "tb-live-entry", "tb-entry-time", "tb-table-wrap",
+        "tb-video", "tb-video-slot",
         "tb-embed", "tb-embed-video", "tb-embed-interactive",
         "tb-embed-link", "tb-embed-badge", "tb-embed-title", "tb-embed-sub",
+        "tb-tweet-thread", "tb-tweet-connector", "tb-tweet-quote", "tb-tweet-stats",
         "tb-chat-thread", "tb-chat-turn", "tb-chat-human", "tb-chat-assistant",
         "tb-chat-header", "tb-chat-role", "tb-chat-body", "tb-chat-thinking",
         "tb-yt-card", "tb-yt-meta", "tb-yt-note", "tb-yt-watch-btn", "tb-yt-summary", "tb-yt-desc"
@@ -49,14 +51,18 @@ public enum ArticleHTMLPreprocessor {
 
     /// Prepares raw HTML prior to `Readability.js` extraction so videos, interactive widgets
     /// (like Mistral's Magnonatlas), embedded tweets, and bounded cards/sections survive cleanly.
-    public static func prepareForReadability(html: String, baseURL: URL) -> String {
+    public static func prepareForReadability(
+        html: String,
+        baseURL: URL,
+        preserveDirectVideos: Bool = false
+    ) -> String {
         guard let doc = try? SwiftSoup.parse(html, baseURL.absoluteString) else { return html }
         normalizeCustomArticleElements(in: doc)
         for selector in nonArticlePreStripSelectors {
             _ = try? doc.select(selector).remove()
         }
         ArticleHTMLSanitizer.removeChromeByClassTokens(in: doc, keywords: nonArticlePreStripTokens)
-        replaceMediaAndInteractiveElements(in: doc, baseURL: baseURL)
+        replaceMediaAndInteractiveElements(in: doc, baseURL: baseURL, preserveDirectVideos: preserveDirectVideos)
         preserveTableIconSemantics(in: doc)
         tagEmbeddedSocialPosts(in: doc)
         tagBoundedSectionCards(in: doc)
@@ -80,7 +86,11 @@ public enum ArticleHTMLPreprocessor {
         }
     }
 
-    private static func replaceMediaAndInteractiveElements(in doc: Document, baseURL: URL) {
+    private static func replaceMediaAndInteractiveElements(
+        in doc: Document,
+        baseURL: URL,
+        preserveDirectVideos: Bool
+    ) {
         let iframes = (try? doc.select("iframe").array()) ?? []
         for iframe in iframes {
             replaceIframeWithPlaceholder(iframe, baseURL: baseURL)
@@ -88,7 +98,7 @@ public enum ArticleHTMLPreprocessor {
 
         let videos = (try? doc.select("video").array()) ?? []
         for video in videos {
-            replaceVideoWithPlaceholder(video, baseURL: baseURL)
+            replaceVideoWithPlaceholder(video, baseURL: baseURL, preserveDirectVideo: preserveDirectVideos)
         }
 
         let canvases = (try? doc.select("canvas").array()) ?? []
@@ -133,26 +143,6 @@ public enum ArticleHTMLPreprocessor {
             )
         }
         replaceElement(iframe, withHTML: cardHTML)
-    }
-
-    private static func replaceVideoWithPlaceholder(_ video: Element, baseURL: URL) {
-        guard !isTinyOrHidden(video) else {
-            try? video.remove()
-            return
-        }
-        let directSrc = (try? video.attr("src")) ?? ""
-        let sourceSrc = (try? video.select("source[src]").first()?.attr("src")) ?? ""
-        let rawSrc = !directSrc.isEmpty ? directSrc : sourceSrc
-        let resolvedURL = URL(string: rawSrc, relativeTo: baseURL)?.absoluteURL ?? baseURL
-        let title = bestLabel(for: video, fallbackURL: resolvedURL, defaultLabel: "Embedded Video")
-        let cardHTML = makeEmbedCardHTML(
-            kindClass: "tb-embed-video",
-            badge: "▶ VIDEO",
-            title: title,
-            subtitle: "Tap to watch online when connected",
-            href: resolvedURL.absoluteString
-        )
-        replaceElement(video, withHTML: cardHTML)
     }
 
     private static func replaceInteractiveCanvasWithPlaceholder(_ canvas: Element, baseURL: URL) {
@@ -253,7 +243,52 @@ public enum ArticleHTMLPreprocessor {
     }
 }
 
+public extension ArticleHTMLPreprocessor {
+    static func extractDirectVideoSourceURL(from video: Element, baseURL: URL) -> URL? {
+        let directSrc = ((try? video.attr("src")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let sources = ((try? video.select("source[src]").array()) ?? []).compactMap { source -> (URL, String)? in
+            let raw = ((try? source.attr("src")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty, let url = URL(string: raw, relativeTo: baseURL)?.absoluteURL else { return nil }
+            return (url, ((try? source.attr("type")) ?? "").lowercased())
+        }
+        if let mp4 = sources.first(where: { $0.1.contains("mp4") || ["mp4", "m4v", "mov"].contains($0.0.pathExtension.lowercased()) }) {
+            return mp4.0
+        }
+        if !directSrc.isEmpty, let url = URL(string: directSrc, relativeTo: baseURL)?.absoluteURL,
+           ["mp4", "m4v", "mov", "webm"].contains(url.pathExtension.lowercased()) {
+            return url
+        }
+        return sources.first(where: { ["mp4", "m4v", "mov", "webm"].contains($0.0.pathExtension.lowercased()) || $0.1.hasPrefix("video/") })?.0
+    }
+}
+
 private extension ArticleHTMLPreprocessor {
+    static func replaceVideoWithPlaceholder(_ video: Element, baseURL: URL, preserveDirectVideo: Bool) {
+        guard !isTinyOrHidden(video) else { try? video.remove(); return }
+        let directVideoURL = extractDirectVideoSourceURL(from: video, baseURL: baseURL)
+        let directSrc = (try? video.attr("src")) ?? ""
+        let sourceSrc = (try? video.select("source[src]").first()?.attr("src")) ?? ""
+        let resolvedURL = directVideoURL ?? URL(string: !directSrc.isEmpty ? directSrc : sourceSrc, relativeTo: baseURL)?.absoluteURL ?? baseURL
+        let title = bestLabel(for: video, fallbackURL: resolvedURL, defaultLabel: "Embedded Video")
+        if preserveDirectVideo, let directVideoURL {
+            let rawPoster = ((try? video.attr("poster")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let poster = rawPoster.isEmpty ? "" : (URL(string: rawPoster, relativeTo: baseURL)?.absoluteURL.absoluteString ?? "")
+            let slotHTML = """
+            <div class="tb-embed tb-embed-video tb-video-slot">
+              <a class="tb-embed-link" href="\(escapeHTML(directVideoURL.absoluteString))" title="\(escapeHTML(poster))">
+                <span class="tb-embed-badge">▶ VIDEO</span><p class="tb-embed-title">\(escapeHTML(title))</p>
+                <span class="tb-embed-sub">Tap to watch online when connected</span>
+              </a>
+            </div>
+            """
+            replaceElement(video, withHTML: slotHTML)
+            return
+        }
+        replaceElement(video, withHTML: makeEmbedCardHTML(
+            kindClass: "tb-embed-video", badge: "▶ VIDEO", title: title,
+            subtitle: "Tap to watch online when connected", href: resolvedURL.absoluteString
+        ))
+    }
     static func bestLabel(for element: Element, fallbackURL: URL?, defaultLabel: String) -> String {
         for attr in ["title", "aria-label", "data-title", "alt", "name"] {
             let value = ((try? element.attr(attr)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

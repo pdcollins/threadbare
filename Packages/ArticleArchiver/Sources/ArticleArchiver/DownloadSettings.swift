@@ -63,7 +63,9 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
     public var stripTrackersBeforeArchive: Bool = true
     public var enableOnDeviceIntelligenceCleaning: Bool = false
     public var enableIntelligenceImageFiltering: Bool = true
-    public var maxPDFSizeMB: Int = 15
+    public var enableOfflineVideoDownloads: Bool = false
+    public var maxVideoSizeMB: Int = 25
+    public var maxPDFSizeMB: Int = 35
     public var maxStorageBudgetMB: Int = 500
     public var mutedDomains: [String] = []
 
@@ -85,13 +87,16 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
         stripTrackersBeforeArchive = try container.decodeIfPresent(Bool.self, forKey: .stripTrackersBeforeArchive) ?? true
         enableOnDeviceIntelligenceCleaning = try container.decodeIfPresent(Bool.self, forKey: .enableOnDeviceIntelligenceCleaning) ?? false
         enableIntelligenceImageFiltering = try container.decodeIfPresent(Bool.self, forKey: .enableIntelligenceImageFiltering) ?? true
-        maxPDFSizeMB = try container.decodeIfPresent(Int.self, forKey: .maxPDFSizeMB) ?? 15
+        enableOfflineVideoDownloads = try container.decodeIfPresent(Bool.self, forKey: .enableOfflineVideoDownloads) ?? false
+        maxVideoSizeMB = try container.decodeIfPresent(Int.self, forKey: .maxVideoSizeMB) ?? 25
+        maxPDFSizeMB = try container.decodeIfPresent(Int.self, forKey: .maxPDFSizeMB) ?? 35
         maxStorageBudgetMB = try container.decodeIfPresent(Int.self, forKey: .maxStorageBudgetMB) ?? 500
         mutedDomains = try container.decodeIfPresent([String].self, forKey: .mutedDomains) ?? []
     }
 
     public var maxStorageBytes: Int64 { Int64(maxStorageBudgetMB) * 1_024 * 1_024 }
     public var maxPDFBytes: Int64 { Int64(maxPDFSizeMB) * 1_024 * 1_024 }
+    public var maxVideoBytes: Int64 { Int64(maxVideoSizeMB) * 1_024 * 1_024 }
 
     /// Formats the storage cap cleanly: `100 MB`…`900 MB`, rolling over to `1 GB`, `1.1 GB`, `1.2 GB`, etc.
     public static func formattedStorageCap(megabytes: Int) -> String {

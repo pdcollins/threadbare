@@ -36,6 +36,35 @@ public enum URLSanitizer {
         // Keep synthetic IDs cleanly separated from HN's real item ID range (~1..99_999_999)
         return Int(hash % 800_000_000) + 100_000_000
     }
+
+    /// Extracts a Hacker News item ID from `news.ycombinator.com/item?id=<id>` or `threadbare://story/<id>`.
+    public static func extractHackerNewsItemID(from url: URL) -> Int? {
+        if url.scheme?.lowercased() == "threadbare", url.host?.lowercased() == "story",
+           let id = Int(url.lastPathComponent), id > 0 {
+            return id
+        }
+        guard let host = url.host?.lowercased(),
+              host == "news.ycombinator.com" || host == "ycombinator.com" || host == "www.ycombinator.com",
+              url.path.lowercased().hasPrefix("/item"),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let idString = components.queryItems?.first(where: { $0.name.lowercased() == "id" })?.value,
+              let id = Int(idString), id > 0 else {
+            return nil
+        }
+        return id
+    }
+
+    /// Extracts a 1-indexed PDF page number from fragments like `#page=149` or `#page=12&zoom=auto`.
+    public static func extractPDFPageNumber(from url: URL) -> Int? {
+        guard let fragment = url.fragment, !fragment.isEmpty else { return nil }
+        for part in fragment.split(separator: "&") {
+            let pair = part.split(separator: "=", maxSplits: 1)
+            if pair.count == 2, pair[0].lowercased() == "page", let page = Int(pair[1]), page >= 1 {
+                return page
+            }
+        }
+        return nil
+    }
 }
 
 /// Extracts external article URLs embedded in Hacker News post bodies (`story.textHTML`),

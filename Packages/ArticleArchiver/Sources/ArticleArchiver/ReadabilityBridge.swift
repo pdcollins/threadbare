@@ -58,11 +58,19 @@ public final class ReadabilityBridge {
     };
     """
 
-    public func extract(html: String, baseURL: URL) async throws -> ReadabilityExtraction? {
+    public func extract(
+        html: String,
+        baseURL: URL,
+        preserveDirectVideos: Bool = false
+    ) async throws -> ReadabilityExtraction? {
         guard let readabilityJS else { return nil }
         // Run heavy SwiftSoup + regex HTML preprocessing off the main thread so scrolling stays 120Hz smooth.
         let preparedHTML = await Task.detached(priority: .utility) {
-            ArticleHTMLPreprocessor.prepareForReadability(html: html, baseURL: baseURL)
+            ArticleHTMLPreprocessor.prepareForReadability(
+                html: html,
+                baseURL: baseURL,
+                preserveDirectVideos: preserveDirectVideos
+            )
         }.value
         let webView = try await ensureReadyWebView(with: readabilityJS)
 

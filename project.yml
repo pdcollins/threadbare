@@ -55,6 +55,8 @@ targets:
       properties:
         CFBundleDisplayName: $(APP_DISPLAY_NAME)
         ITSAppUsesNonExemptEncryption: false
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

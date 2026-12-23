@@ -64,7 +64,7 @@ struct DuoStoryDetailView: View {
                 hasWebArchive: $hasWebArchive,
                 archive: $archive,
                 storyDirectory: $storyDirectory,
-                onOpenComments: { performAnimated { isShowingComments = true } }
+                onOpenComments: { toggleComments(open: true) }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -83,24 +83,22 @@ struct DuoStoryDetailView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
             containerSize = newSize
         }
-        .sheet(isPresented: portraitSheetBinding) {
-            CommentTreeView(
-                story: story,
-                comments: comments,
-                canSwapSide: false,
-                commentsSide: commentsSide,
-                isRefreshing: isRefreshingComments,
-                onRefresh: { triggerManualCommentsRefresh() },
-                onListenNow: { listenToCommentsNow() },
-                onAddToQueue: { enqueueCommentsForListening() },
-                onSwapSide: nil,
-                onClose: { isShowingComments = false }
-            )
-            .presentationDetents([.fraction(0.68), .large], selection: $portraitSheetDetent)
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(24)
-            .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.68)))
-        }
+        .sheet(
+            isPresented: portraitSheetBinding,
+            onDismiss: { portraitSheetDetent = .fraction(0.68) },
+            content: {
+                CommentTreeView(
+                    story: story, comments: comments, canSwapSide: false, commentsSide: commentsSide,
+                    isRefreshing: isRefreshingComments, onRefresh: { triggerManualCommentsRefresh() },
+                    onListenNow: { listenToCommentsNow() }, onAddToQueue: { enqueueCommentsForListening() },
+                    onSwapSide: nil, onClose: { isShowingComments = false }
+                )
+                .presentationDetents([.fraction(0.68), .large], selection: $portraitSheetDetent)
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+                .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.68)))
+            }
+        )
         .sheet(isPresented: $showThemeSheet) { ReaderThemeSheet() }
         .sheet(isPresented: $showHighlightSheet) { HighlightComposerSheet(storyID: story.id) {} }
         .sheet(item: $sharePayload) { payload in
@@ -115,7 +113,7 @@ struct DuoStoryDetailView: View {
                 ToolbarItem(placement: .principal) {
                     Picker("Mode", selection: $readerMode) {
                         Text("Reader").tag(ReaderDisplayMode.reader)
-                        Text("Full Page").tag(ReaderDisplayMode.webArchive)
+                        Text("Web").tag(ReaderDisplayMode.webArchive)
                     }
                     .pickerStyle(.segmented)
                     .frame(maxWidth: 190)
@@ -149,7 +147,7 @@ struct DuoStoryDetailView: View {
             archive = cached
             storyDirectory = container.fileStore.storyDirectoryURL(for: story.id)
             hasWebArchive = cached?.webArchivePath != nil
-            readerMode = cached?.pdfPath != nil ? .pdf : .reader
+            readerMode = cached?.pdfPath != nil ? .pdf : ((cached?.readerHTMLPath == nil && cached?.webArchivePath != nil) ? .webArchive : .reader)
             comments = container.repository.fetchCommentsSync(for: story.id)
         }
     }
@@ -164,16 +162,10 @@ struct DuoStoryDetailView: View {
         let activeOffset = isShowingComments ? headerDragOffset : hiddenOffset
 
         return CommentTreeView(
-            story: story,
-            comments: comments,
-            canSwapSide: true,
-            commentsSide: commentsSide,
-            isRefreshing: isRefreshingComments,
-            onRefresh: { triggerManualCommentsRefresh() },
-            onListenNow: { listenToCommentsNow() },
-            onAddToQueue: { enqueueCommentsForListening() },
-            onSwapSide: { swapCommentsSide() },
-            onClose: { dismissComments() },
+            story: story, comments: comments, canSwapSide: true, commentsSide: commentsSide,
+            isRefreshing: isRefreshingComments, onRefresh: { triggerManualCommentsRefresh() },
+            onListenNow: { listenToCommentsNow() }, onAddToQueue: { enqueueCommentsForListening() },
+            onSwapSide: { swapCommentsSide() }, onClose: { dismissComments() },
             headerDragGesture: AnyGesture(headerSwipeDismissGesture.map { _ in () })
         )
         .frame(width: effectiveWidth)
@@ -237,7 +229,7 @@ private extension DuoStoryDetailView {
 
     var commentsToggleControl: some View {
         Button {
-            performAnimated { isShowingComments.toggle() }
+            toggleComments(open: !isShowingComments)
         } label: {
             Label(
                 isShowingComments ? "Hide Comments" : "Comments (\(displayedCommentCount))",
@@ -259,10 +251,16 @@ private extension DuoStoryDetailView {
 
     var listenToolbarButton: some View {
         Menu {
+            if audioReader.hasLoadedContent && !audioReader.isPlayerVisible {
+                Button { audioReader.togglePlayerVisibility() } label: {
+                    Label("Show Audio Player", systemImage: "waveform")
+                }
+                Divider()
+            }
             Button { container.startListening(to: story) } label: { Label("Listen Now", systemImage: "play.circle") }
             Button { container.enqueueForListening(story) } label: { Label("Add to Queue", systemImage: "text.badge.plus") }
         } label: {
-            Label("Listen", systemImage: "headphones")
+            Label("Listen", systemImage: audioReader.isPlaying ? "waveform" : "headphones")
         }
     }
 
@@ -316,7 +314,11 @@ private extension DuoStoryDetailView {
     }
 
     func dismissComments() {
-        performAnimated { isShowingComments = false }
+        toggleComments(open: false)
+    }
+
+    func toggleComments(open: Bool) {
+        if isLandscapeWide { performAnimated { isShowingComments = open } } else { isShowingComments = open }
     }
 
     func swapCommentsSide() {
@@ -359,7 +361,7 @@ private extension DuoStoryDetailView {
     func applyPendingNavigationIfMatching() {
         guard let target = container.pendingNavigationTarget, target.storyID == story.id else { return }
         container.pendingNavigationTarget = nil
-        performAnimated { isShowingComments = target.openComments }
+        toggleComments(open: target.openComments)
     }
 
     func loadAndCacheCommentsOfflineFirst() async {

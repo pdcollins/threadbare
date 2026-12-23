@@ -30,7 +30,7 @@ public extension AppContainer {
             )
             return
         }
-        let statusText = stageAnimator.currentStage(for: story.id) != nil ? "Processing article..." : "Downloading article..."
+        let statusText = stageAnimator.currentStage(for: story.id) != nil ? "Processing..." : "Downloading..."
         audioReader.prepareAndPlay(
             storyID: story.id,
             storyTitle: story.title,

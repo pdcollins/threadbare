@@ -102,10 +102,14 @@ extension ArticleArchiver {
     }
 
     @MainActor
-    func extractWithReadability(html: String, baseURL: URL) async throws -> ReadabilityExtraction? {
+    func extractWithReadability(
+        html: String,
+        baseURL: URL,
+        preserveDirectVideos: Bool = false
+    ) async throws -> ReadabilityExtraction? {
         let bridge = ReadabilityBridge.shared
         guard bridge.isAvailable else { return nil }
-        return try await bridge.extract(html: html, baseURL: baseURL)
+        return try await bridge.extract(html: html, baseURL: baseURL, preserveDirectVideos: preserveDirectVideos)
     }
 
     func localizeHTML(
@@ -144,6 +148,7 @@ extension ArticleArchiver {
             }
             await processArticleImage(img, candidates: candidates, index: index, state: &state, context: context)
         }
+        state.totalBytes += await localizeVideoSlotsInPlace(in: doc, storyID: context.storyID, settings: context.settings)
         try await prependHeroIfNeeded(in: doc, state: &state, context: context)
 
         let bodyHTML = try doc.body()?.html() ?? html

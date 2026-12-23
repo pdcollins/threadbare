@@ -126,9 +126,18 @@ private extension SettingsView {
             Stepper(
                 "Max PDF Size: \(container.downloadSettings.maxPDFSizeMB) MB",
                 value: bindable.downloadSettings.maxPDFSizeMB,
-                in: 5...50,
+                in: 10...150,
                 step: 5
             )
+            Toggle("Download Embedded Videos", isOn: bindable.downloadSettings.enableOfflineVideoDownloads)
+            if container.downloadSettings.enableOfflineVideoDownloads {
+                Stepper(
+                    "Max Video Size: \(container.downloadSettings.maxVideoSizeMB) MB",
+                    value: bindable.downloadSettings.maxVideoSizeMB,
+                    in: 10...100,
+                    step: 5
+                )
+            }
             Toggle("Wi-Fi Only", isOn: bindable.downloadSettings.wifiOnly)
             Toggle("Charging Only", isOn: bindable.downloadSettings.chargingOnly)
             Toggle("Predictive Prefetch While Reading", isOn: bindable.downloadSettings.enablePredictivePrefetch)
@@ -137,7 +146,7 @@ private extension SettingsView {
         } header: {
             Text("Background Downloads")
         } footer: {
-            Text("Both Clean Reader and Full Page versions are archived automatically. Wi-Fi Only and Charging Only apply to background syncs; manual downloads always work on cellular.")
+            Text("Both Clean Reader and Web versions are archived automatically. Direct HTML5 videos (non-YouTube) are only downloaded when enabled above. Wi-Fi Only and Charging Only apply to background syncs; manual downloads always work on cellular.")
         }
     }
 

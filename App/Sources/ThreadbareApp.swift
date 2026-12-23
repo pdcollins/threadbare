@@ -48,10 +48,15 @@ struct ThreadbareApp: App {
                         openStory(id: storyID)
                     }
                 }
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    if let webURL = activity.webpageURL,
+                       let storyID = URLSanitizer.extractHackerNewsItemID(from: webURL) {
+                        openStory(id: storyID)
+                    }
+                }
                 .onOpenURL { url in
-                    // Deep links from Home/Lock Screen Widgets: threadbare://story/<id>
-                    if url.scheme == "threadbare", url.host == "story",
-                       let storyID = Int(url.lastPathComponent) {
+                    // Deep links from widgets or HN links: threadbare://story/<id> or news.ycombinator.com/item?id=<id>
+                    if let storyID = URLSanitizer.extractHackerNewsItemID(from: url) {
                         openStory(id: storyID)
                     }
                 }
@@ -135,6 +140,17 @@ struct ThreadbareApp: App {
         let queued = (try? await container.repository.drainSharedQueue()) ?? []
         guard !queued.isEmpty else { return }
         for item in queued {
+            if let hnID = URLSanitizer.extractHackerNewsItemID(from: item.url),
+               let fetched = try? await container.firebase.fetchStory(id: hnID, feed: .top) {
+                var bookmarked = fetched
+                bookmarked.isBookmarked = true
+                try? await container.repository.upsertStories([bookmarked], for: .top)
+                _ = try? await container.syncCoordinator.archiveSingleStory(
+                    bookmarked,
+                    settings: container.downloadSettings
+                )
+                continue
+            }
             let syntheticStory = Story(
                 id: URLSanitizer.stableSyntheticID(for: item.url),
                 title: item.title ?? item.url.host ?? "Saved Link",

@@ -9,6 +9,7 @@ struct CommentRowView: View {
     let hiddenDescendantCount: Int
     let onToggleCollapse: () -> Void
 
+    @Environment(AppContainer.self) private var container
     @Environment(\.openURL) private var openURL
 
     private static let depthColors: [Color] = [.orange, .blue, .green, .purple, .pink, .teal]
@@ -65,7 +66,13 @@ struct CommentRowView: View {
                         html: comment.textHTML,
                         isDeleted: comment.isDeleted,
                         onTapCollapse: onToggleCollapse,
-                        onOpenLink: { openURL($0) }
+                        onOpenLink: { url in
+                            if let hnID = URLSanitizer.extractHackerNewsItemID(from: url) {
+                                container.navigateToStory(id: hnID, openComments: false)
+                            } else {
+                                openURL(url)
+                            }
+                        }
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .clipped()

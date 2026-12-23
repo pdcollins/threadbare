@@ -10,6 +10,8 @@ public struct RawArticleManifest: Codable, Sendable {
     public let rawHTMLFilename: String
     public let heroImageFilename: String?
     public let imageFilesByCanonicalKey: [String: String]
+    public let videoFilesByURL: [String: String]?
+    public let videoPosterFilesByURL: [String: String]?
     public let downloadedBytes: Int64
     public let fetchedAt: Date
     public let presetByline: String?
@@ -19,14 +21,16 @@ public struct RawArticleManifest: Codable, Sendable {
     public init(
         storyID: Int, sourceURL: URL, fallbackTitle: String, rawHTMLFilename: String,
         heroImageFilename: String?, imageFilesByCanonicalKey: [String: String],
+        videoFilesByURL: [String: String]? = nil, videoPosterFilesByURL: [String: String]? = nil,
         downloadedBytes: Int64, fetchedAt: Date,
         presetByline: String? = nil, presetExcerpt: String? = nil, skipReadability: Bool? = nil
     ) {
         self.storyID = storyID; self.sourceURL = sourceURL; self.fallbackTitle = fallbackTitle
         self.rawHTMLFilename = rawHTMLFilename; self.heroImageFilename = heroImageFilename
-        self.imageFilesByCanonicalKey = imageFilesByCanonicalKey; self.downloadedBytes = downloadedBytes
-        self.fetchedAt = fetchedAt; self.presetByline = presetByline
-        self.presetExcerpt = presetExcerpt; self.skipReadability = skipReadability
+        self.imageFilesByCanonicalKey = imageFilesByCanonicalKey
+        self.videoFilesByURL = videoFilesByURL; self.videoPosterFilesByURL = videoPosterFilesByURL
+        self.downloadedBytes = downloadedBytes; self.fetchedAt = fetchedAt
+        self.presetByline = presetByline; self.presetExcerpt = presetExcerpt; self.skipReadability = skipReadability
     }
 }
 
@@ -72,21 +76,20 @@ extension ArticleArchiver {
             return .unavailable(.commentsOnlyPaywalled)
         }
 
-        let (data, response) = try await session.data(for: makeRequest(url: url, settings: settings, timeout: 18))
-        guard let http = response as? HTTPURLResponse else { return .unavailable(.failed) }
+        let fetchResult = try await fetchDataWithHTTPSUpgrade(url: url, settings: settings, timeout: 18)
+        guard let http = fetchResult.response as? HTTPURLResponse else { return .unavailable(.failed) }
         if [401, 402, 403, 429].contains(http.statusCode) { return .unavailable(.commentsOnlyPaywalled) }
         guard (200...299).contains(http.statusCode) else { return .unavailable(.failed) }
 
         let mimeType = http.mimeType?.lowercased() ?? ""
-        if mimeType.contains("pdf") || url.pathExtension.lowercased() == "pdf" {
+        if mimeType.contains("pdf") || fetchResult.resolvedURL.pathExtension.lowercased() == "pdf" {
             let (pdfArchive, status) = try await archivePDF(
-                data: data, url: url, storyID: storyID, fallbackTitle: fallbackTitle, settings: settings
+                data: fetchResult.data, url: fetchResult.resolvedURL, storyID: storyID, fallbackTitle: fallbackTitle, settings: settings
             )
             return pdfArchive.map { .immediateArchive($0, status) } ?? .unavailable(status)
         }
-
         return try await stageRawHTMLPayload(
-            data: data, url: url, storyID: storyID, fallbackTitle: fallbackTitle, settings: settings
+            data: fetchResult.data, url: fetchResult.resolvedURL, storyID: storyID, fallbackTitle: fallbackTitle, settings: settings
         )
     }
 
@@ -103,51 +106,44 @@ extension ArticleArchiver {
             return (nil, .failed)
         }
         let html = String(bytes: rawData, encoding: .utf8) ?? String(bytes: rawData, encoding: .isoLatin1) ?? ""
+        let preserveVideos = settings.enableOfflineVideoDownloads || !(manifest.videoFilesByURL ?? [:]).isEmpty
         let readabilityResult: ReadabilityExtraction? = manifest.skipReadability == true
             ? nil
-            : (try? await extractWithReadability(html: html, baseURL: manifest.sourceURL))
+            : (try? await extractWithReadability(html: html, baseURL: manifest.sourceURL, preserveDirectVideos: preserveVideos))
         let resolvedTitle = readabilityResult?.title?.isEmpty == false ? readabilityResult!.title! : manifest.fallbackTitle
         let baseHTML = manifest.skipReadability == true
             ? html
-            : (readabilityResult?.contentHTML ?? ArticleHTMLPreprocessor.prepareForReadability(html: html, baseURL: manifest.sourceURL))
+            : (readabilityResult?.contentHTML ?? ArticleHTMLPreprocessor.prepareForReadability(
+                html: html, baseURL: manifest.sourceURL, preserveDirectVideos: preserveVideos
+            ))
 
         let finalized = try await Self.finalizeOfflineDOM(
-            contentHTML: baseHTML,
-            manifest: manifest,
-            articleTitle: resolvedTitle,
-            directory: dir,
-            settings: settings
+            contentHTML: baseHTML, manifest: manifest, articleTitle: resolvedTitle, directory: dir, settings: settings
         )
-        let plainText = readabilityResult?.textContent.isEmpty == false
-            ? readabilityResult!.textContent
-            : finalized.bodyText
+        let plainText = readabilityResult?.textContent.isEmpty == false ? readabilityResult!.textContent : finalized.bodyText
         let hasUsableReaderBody = finalized.bodyText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 20
-            || finalized.cleanHTML.contains("<img")
+            || finalized.cleanHTML.contains("<img") || finalized.cleanHTML.contains("<video")
 
         let capture = allowOnlineWebArchive && manifest.skipReadability != true
             ? await captureWebArchiveIfNeeded(url: manifest.sourceURL, storyID: storyID, plainText: plainText, settings: settings)
             : WebArchiveCaptureResult(filename: nil, bytes: 0, status: .readerCached)
-
         guard hasUsableReaderBody || capture.filename != nil else {
             cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: [])
             return (nil, .failed)
         }
 
         let readerData = Data(finalized.cleanHTML.utf8)
-        let readerURL = try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")
+        let readerFilename: String? = hasUsableReaderBody
+            ? (try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")).lastPathComponent : nil
         cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: finalized.keptFilenames)
         let header = manifest.skipReadability == true
             ? NormalizedEditorialHeader(title: resolvedTitle, subtitle: manifest.presetExcerpt, author: manifest.presetByline)
-            : await resolveFinalHeader(
-                rawTitle: resolvedTitle, readability: readabilityResult, plainText: plainText, settings: settings
-            )
-
+            : await resolveFinalHeader(rawTitle: resolvedTitle, readability: readabilityResult, plainText: plainText, settings: settings)
         let archived = ArchivedArticle(
             storyID: storyID, sourceURL: manifest.sourceURL, extractedTitle: header.title,
-            byline: header.author, excerpt: header.subtitle,
-            readerHTMLPath: readerURL.lastPathComponent, webArchivePath: capture.filename,
+            byline: header.author, excerpt: header.subtitle, readerHTMLPath: readerFilename, webArchivePath: capture.filename,
             plainText: plainText, estimatedReadingMinutes: max(1, plainText.split(whereSeparator: \.isWhitespace).count / 220),
-            byteSize: Int64(readerData.count) + stagedKeptImageBytes(in: dir, filenames: finalized.keptFilenames) + capture.bytes
+            byteSize: (readerFilename != nil ? Int64(readerData.count) : 0) + stagedKeptImageBytes(in: dir, filenames: finalized.keptFilenames) + capture.bytes
         )
         return (archived, capture.status)
     }
@@ -175,11 +171,14 @@ private extension ArticleArchiver {
         let data = Data(input.html.utf8)
         _ = try await fileStore.writeFile(data, storyID: storyID, filename: Self.rawHTMLFilename)
         let stagedImages = await downloadStagedImages(from: input.html, baseURL: input.baseURL, storyID: storyID, settings: settings)
+        let stagedVideos = await downloadStagedVideos(from: input.html, baseURL: input.baseURL, storyID: storyID, settings: settings)
         let manifest = RawArticleManifest(
             storyID: storyID, sourceURL: originalURL, fallbackTitle: input.title,
             rawHTMLFilename: Self.rawHTMLFilename, heroImageFilename: nil,
             imageFilesByCanonicalKey: stagedImages.filesByKey,
-            downloadedBytes: Int64(data.count) + stagedImages.totalBytes, fetchedAt: .now,
+            videoFilesByURL: stagedVideos.videoFilesByURL.isEmpty ? nil : stagedVideos.videoFilesByURL,
+            videoPosterFilesByURL: stagedVideos.posterFilesByURL.isEmpty ? nil : stagedVideos.posterFilesByURL,
+            downloadedBytes: Int64(data.count) + stagedImages.totalBytes + stagedVideos.totalBytes, fetchedAt: .now,
             presetByline: input.byline, presetExcerpt: input.excerpt, skipReadability: true
         )
         let manifestData = try JSONEncoder().encode(manifest)
@@ -195,11 +194,14 @@ private extension ArticleArchiver {
 
         _ = try await fileStore.writeFile(data, storyID: storyID, filename: Self.rawHTMLFilename)
         let stagedImages = await downloadStagedImages(from: html, baseURL: url, storyID: storyID, settings: settings)
+        let stagedVideos = await downloadStagedVideos(from: html, baseURL: url, storyID: storyID, settings: settings)
         let manifest = RawArticleManifest(
             storyID: storyID, sourceURL: url, fallbackTitle: fallbackTitle,
             rawHTMLFilename: Self.rawHTMLFilename, heroImageFilename: stagedImages.heroFilename,
             imageFilesByCanonicalKey: stagedImages.filesByKey,
-            downloadedBytes: Int64(data.count) + stagedImages.totalBytes, fetchedAt: .now
+            videoFilesByURL: stagedVideos.videoFilesByURL.isEmpty ? nil : stagedVideos.videoFilesByURL,
+            videoPosterFilesByURL: stagedVideos.posterFilesByURL.isEmpty ? nil : stagedVideos.posterFilesByURL,
+            downloadedBytes: Int64(data.count) + stagedImages.totalBytes + stagedVideos.totalBytes, fetchedAt: .now
         )
         let manifestData = try JSONEncoder().encode(manifest)
         _ = try await fileStore.writeFile(manifestData, storyID: storyID, filename: Self.rawManifestFilename)
@@ -305,6 +307,13 @@ private extension ArticleArchiver {
             await ArticleIntelligenceCleaner.pruneJunkBlocks(in: doc)
         }
         var keptFilenames = await linkOfflineImages(images, resolved: resolved, manifest: manifest, directory: directory, settings: settings)
+        let keptVideos = materializeLocalVideoSlots(
+            in: doc,
+            videoFilesByURL: manifest.videoFilesByURL ?? [:],
+            posterFilesByURL: manifest.videoPosterFilesByURL ?? [:],
+            directory: directory
+        )
+        keptFilenames.formUnion(keptVideos)
         if let heroFile = manifest.heroImageFilename,
            !keptFilenames.contains(heroFile),
            FileManager.default.fileExists(atPath: directory.appendingPathComponent(heroFile).path) {
@@ -360,6 +369,8 @@ private extension ArticleArchiver {
         try? fileManager.removeItem(at: dir.appendingPathComponent(manifest.rawHTMLFilename))
         try? fileManager.removeItem(at: dir.appendingPathComponent(Self.rawManifestFilename))
         var allStaged = Set(manifest.imageFilesByCanonicalKey.values)
+        if let videos = manifest.videoFilesByURL?.values { allStaged.formUnion(videos) }
+        if let posters = manifest.videoPosterFilesByURL?.values { allStaged.formUnion(posters) }
         if let hero = manifest.heroImageFilename { allStaged.insert(hero) }
         for unused in allStaged.subtracting(keptFilenames) {
             try? fileManager.removeItem(at: dir.appendingPathComponent(unused))

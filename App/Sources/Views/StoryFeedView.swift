@@ -77,15 +77,17 @@ struct StoryFeedView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .searchable(text: $searchText, prompt: "Search Offline & HN")
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Menu {
-                    Picker("Feed", selection: $selectedFeed) {
-                        ForEach(FeedType.allCases) { feed in
-                            Text(feed.displayName).tag(feed)
+            if !isSplitSidebar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Picker("Feed", selection: $selectedFeed) {
+                            ForEach(FeedType.allCases) { feed in
+                                Text(feed.displayName).tag(feed)
+                            }
                         }
+                    } label: {
+                        Label(selectedFeed.displayName, systemImage: "line.3.horizontal.decrease.circle")
                     }
-                } label: {
-                    Label(selectedFeed.displayName, systemImage: "line.3.horizontal.decrease.circle")
                 }
             }
         }

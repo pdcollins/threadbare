@@ -99,6 +99,75 @@ extension ArticleHTMLSanitizer {
         }
     }
 
+    /// Removes leading site navigation bars (`Home | Benchmarks | Categories | Atom Feed`),
+    /// standalone header breadcrumb links (`VectorWare`, `Dispatches`), and duplicate linked titles
+    /// at the top of Readability's extracted body without ever stripping real article prose.
+    public static func stripLeadingNavAndBreadcrumbNoise(in doc: Document, articleTitle: String) throws {
+        guard let body = doc.body() else { return }
+        var container = body
+        while container.children().size() == 1,
+              let onlyChild = container.children().first(),
+              ["div", "section", "article"].contains(onlyChild.tagName().lowercased()),
+              !onlyChild.hasClass("tb-card"),
+              !onlyChild.hasClass("tb-embed") {
+            container = onlyChild
+        }
+
+        let normalizedTitle = articleTitle.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9 ]", with: "", options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+
+        let leadingChildren = Array(container.children().array().prefix(8))
+        for child in leadingChildren where child.parent() != nil {
+            if (try? child.select("img, video, pre, table, blockquote, .tb-embed, .tb-card").isEmpty()) == false {
+                break
+            }
+            let text = ((try? child.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+
+            let links = (try? child.select("a").array()) ?? []
+            let linkTextLen = links.reduce(0) { $0 + (((try? $1.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count) }
+            let nonLinkLen = max(0, text.count - linkTextLen)
+            let linkRatio = Double(linkTextLen) / Double(max(1, text.count))
+
+            // Stop as soon as we reach real article body prose.
+            if nonLinkLen >= 85 { break }
+
+            let normalizedText = text.lowercased()
+                .replacingOccurrences(of: "[^a-z0-9 ]", with: "", options: .regularExpression)
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+
+            // 1. Duplicate title wrapped in `<p><a>Title</a></p>` or `<div><a>Title</a></div>`
+            let isDuplicateTitle = normalizedText == normalizedTitle
+                || (normalizedTitle.contains(normalizedText) && normalizedText.count >= 12)
+            if !normalizedTitle.isEmpty, isDuplicateTitle {
+                try? child.remove()
+                continue
+            }
+
+            // 2. Multi-link horizontal nav bar (`Home | Benchmarks | Categories | Atom Feed`) or top nav `<ul>`
+            let separatorCount = text.filter { "|·•/»›".contains($0) }.count
+            let isTopNavBar = links.count >= 2 && text.count <= 200 && (linkRatio >= 0.65 || separatorCount >= 2)
+            let isTopNavList = ["ul", "ol"].contains(child.tagName().lowercased()) && links.count >= 2 && linkRatio >= 0.75 && text.count <= 220
+
+            // 3. Single short standalone nav/breadcrumb link at the very top (`VectorWare`, `Dispatches`, `Home`)
+            let wordCount = text.split(whereSeparator: \.isWhitespace).count
+            let hasSentencePunctuation = text.contains(".") || text.contains("!") || text.contains("?")
+            let isShortNavLink = links.count == 1 && linkRatio >= 0.85 && wordCount <= 4 && text.count <= 45 && !hasSentencePunctuation
+
+            if isTopNavBar || isTopNavList || isShortNavLink {
+                try? child.remove()
+                continue
+            }
+
+            // Short metadata line like "Posted on Tue 24 November 2026 under Mapping" can sit between nav and title;
+            // allow scanning past one short metadata line, otherwise stop at body text.
+            if text.count > 90 { break }
+        }
+    }
+
     /// Removes "Related Articles", "More from ...", "Share this", and trailing link-list noise
     /// that survives Readability on sites like EFF, newsrooms, and blogs.
     public static func stripTrailingJunkSections(in doc: Document) throws {

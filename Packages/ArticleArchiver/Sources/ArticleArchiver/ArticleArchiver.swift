@@ -5,6 +5,12 @@ import PDFKit
 import SwiftSoup
 import WebKit
 
+struct HTTPFetchResult: Sendable {
+    let data: Data
+    let response: URLResponse
+    let resolvedURL: URL
+}
+
 struct LocalizationContext: Sendable {
     let baseURL: URL
     let storyID: Int
@@ -145,9 +151,8 @@ public actor ArticleArchiver {
             return (nil, .commentsOnlyPaywalled)
         }
 
-        let request = makeRequest(url: url, settings: settings, timeout: 20)
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
+        let fetchResult = try await fetchDataWithHTTPSUpgrade(url: url, settings: settings, timeout: 20)
+        guard let http = fetchResult.response as? HTTPURLResponse else {
             return (nil, .failed)
         }
 
@@ -159,11 +164,32 @@ public actor ArticleArchiver {
         }
 
         let mimeType = http.mimeType?.lowercased() ?? ""
-        if mimeType.contains("pdf") || url.pathExtension.lowercased() == "pdf" {
-            return try await archivePDF(data: data, url: url, storyID: storyID, fallbackTitle: fallbackTitle, settings: settings)
+        if mimeType.contains("pdf") || fetchResult.resolvedURL.pathExtension.lowercased() == "pdf" {
+            return try await archivePDF(data: fetchResult.data, url: fetchResult.resolvedURL, storyID: storyID, fallbackTitle: fallbackTitle, settings: settings)
         }
 
-        return try await archiveHTML(data: data, url: url, storyID: storyID, fallbackTitle: fallbackTitle, settings: settings)
+        return try await archiveHTML(data: fetchResult.data, url: fetchResult.resolvedURL, storyID: storyID, fallbackTitle: fallbackTitle, settings: settings)
+    }
+
+    /// For cleartext `http://` links (like `righto.com`), tries upgrading to `https://` first and
+    /// transparently falls back to `http://` if HTTPS is unavailable.
+    func fetchDataWithHTTPSUpgrade(
+        url: URL,
+        settings: DownloadSettings,
+        timeout: TimeInterval
+    ) async throws -> HTTPFetchResult {
+        if url.scheme?.lowercased() == "http",
+           var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            comps.scheme = "https"
+            if let httpsURL = comps.url,
+               let (data, response) = try? await session.data(for: makeRequest(url: httpsURL, settings: settings, timeout: timeout)),
+               let http = response as? HTTPURLResponse,
+               (200...299).contains(http.statusCode) {
+                return HTTPFetchResult(data: data, response: response, resolvedURL: response.url ?? httpsURL)
+            }
+        }
+        let (data, response) = try await session.data(for: makeRequest(url: url, settings: settings, timeout: timeout))
+        return HTTPFetchResult(data: data, response: response, resolvedURL: response.url ?? url)
     }
 
     func makeRequest(url: URL, settings: DownloadSettings, timeout: TimeInterval, method: String = "GET") -> URLRequest {
@@ -231,26 +257,38 @@ public actor ArticleArchiver {
         if Self.looksLikeAntiBotChallenge(html) { return (nil, .commentsOnlyPaywalled) }
 
         let heroMetaURL = Self.extractHeroImageURL(from: html, baseURL: url)
-        let readabilityResult = try? await extractWithReadability(html: html, baseURL: url)
+        let readabilityResult = try? await extractWithReadability(
+            html: html,
+            baseURL: url,
+            preserveDirectVideos: settings.enableOfflineVideoDownloads
+        )
         let resolvedTitle = readabilityResult?.title?.isEmpty == false ? readabilityResult!.title! : fallbackTitle
         let context = LocalizationContext(baseURL: url, storyID: storyID, articleTitle: resolvedTitle, heroImageURL: heroMetaURL, settings: settings)
-        let fallbackPreparedHTML = readabilityResult?.contentHTML ?? ArticleHTMLPreprocessor.prepareForReadability(html: html, baseURL: url)
+        let fallbackPreparedHTML = readabilityResult?.contentHTML ?? ArticleHTMLPreprocessor.prepareForReadability(
+            html: html,
+            baseURL: url,
+            preserveDirectVideos: settings.enableOfflineVideoDownloads
+        )
         let localized = try await localizeHTML(html: fallbackPreparedHTML, context: context)
 
         let effectivePlainText = readabilityResult?.textContent.isEmpty == false ? readabilityResult!.textContent : localized.plainText
-        let hasUsableReaderBody = localized.plainText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 20 || localized.cleanHTML.contains("<img")
+        let hasUsableReaderBody = localized.plainText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 20
+            || localized.cleanHTML.contains("<img")
+            || localized.cleanHTML.contains("<video")
         let capture = await captureWebArchiveIfNeeded(url: url, storyID: storyID, plainText: effectivePlainText, settings: settings)
         guard hasUsableReaderBody || capture.filename != nil else { return (nil, .failed) }
 
         let readerData = Data(localized.cleanHTML.utf8)
-        let readerURL = try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")
+        let readerFilename: String? = hasUsableReaderBody
+            ? (try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")).lastPathComponent
+            : nil
         let wordCount = effectivePlainText.split(whereSeparator: \.isWhitespace).count
         let header = await resolveFinalHeader(rawTitle: resolvedTitle, readability: readabilityResult, plainText: effectivePlainText, settings: settings)
         let archived = ArchivedArticle(
             storyID: storyID, sourceURL: url, extractedTitle: header.title, byline: header.author,
-            excerpt: header.subtitle, readerHTMLPath: readerURL.lastPathComponent, webArchivePath: capture.filename,
+            excerpt: header.subtitle, readerHTMLPath: readerFilename, webArchivePath: capture.filename,
             plainText: effectivePlainText, estimatedReadingMinutes: max(1, wordCount / 220),
-            byteSize: Int64(readerData.count) + localized.imageBytes + capture.bytes
+            byteSize: (readerFilename != nil ? Int64(readerData.count) : 0) + localized.imageBytes + capture.bytes
         )
         return (archived, capture.status)
     }

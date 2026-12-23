@@ -304,7 +304,9 @@ internal extension AudioReaderController {
         paragraphDurations = durations
         totalParagraphs = builtSegments.count
 
-        let restored = startFromBeginning ? 0 : ((storyID != 0 ? savedPositions[storyID] : nil) ?? 0)
+        let rawRestored = startFromBeginning ? 0 : ((storyID != 0 ? savedPositions[storyID] : nil) ?? 0)
+        // Never restore stuck on the final paragraph (e.g. `118 of 118`, `-0:00`) — start fresh at 0 instead.
+        let restored = (builtSegments.count > 1 && rawRestored >= builtSegments.count - 1) ? 0 : rawRestored
         currentParagraphIndex = min(max(0, restored), max(0, builtSegments.count - 1))
         currentParagraphText = builtSegments.indices.contains(currentParagraphIndex) ? builtSegments[currentParagraphIndex].text : ""
         syncUnitCounters()

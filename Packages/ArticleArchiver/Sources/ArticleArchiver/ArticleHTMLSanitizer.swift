@@ -28,6 +28,8 @@ public enum ArticleHTMLSanitizer {
     private static let allowedAttributesByTag: [String: Set<String>] = [
         "a": ["href", "title"],
         "img": ["src", "alt", "title"],
+        "video": ["controls", "playsinline", "preload", "poster", "src"],
+        "source": ["src", "type"],
         "th": ["colspan", "rowspan"],
         "td": ["colspan", "rowspan"],
         "ol": ["start"],
@@ -50,6 +52,7 @@ public enum ArticleHTMLSanitizer {
         try formatRawISOTimestamps(in: doc)
         try normalizeEditorialTimestamps(in: doc)
         try stripMediaPlayerAndAdNoise(in: doc)
+        try stripLeadingNavAndBreadcrumbNoise(in: doc, articleTitle: articleTitle)
         try stripTrailingJunkSections(in: doc)
         try structureCardsAndSocialPosts(in: doc)
         try wrapTablesForScrolling(in: doc)
@@ -199,7 +202,7 @@ public enum ArticleHTMLSanitizer {
         guard let body = doc.body() else { return }
         let candidates = try body.select("div, section, p, span, figure, ul, ol").array().reversed()
         for element in candidates {
-            let hasMedia = ((try? element.select("img, pre, code, table, hr").isEmpty()) == false)
+            let hasMedia = ((try? element.select("img, video, pre, code, table, hr").isEmpty()) == false)
             let text = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !hasMedia && text.isEmpty {
                 try? element.remove()

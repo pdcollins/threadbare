@@ -278,90 +278,44 @@ private extension ReaderStylesheet {
 
       /* Themed placeholder cards for stripped videos (YouTube/Vimeo) and interactive widgets (e.g. Magnonatlas) */
       .tb-embed {
-        background: var(--surface);
-        border: 1.5px dashed var(--hairline);
-        border-radius: 16px;
-        margin: 1.4em 0;
-        min-height: 112px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        text-align: center;
-        overflow: hidden;
+        background: var(--surface); border: 1.5px dashed var(--hairline); border-radius: 16px;
+        margin: 1.4em 0; min-height: 112px; display: flex; align-items: center; justify-content: center;
+        text-align: center; overflow: hidden;
       }
       .tb-embed-link {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        width: 100%;
-        padding: 20px 18px;
-        text-decoration: none;
-        color: var(--text);
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 6px; width: 100%; padding: 20px 18px; text-decoration: none; color: var(--text);
       }
       .tb-embed-badge {
         font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        color: var(--accent);
+        font-size: 11px; font-weight: 700; letter-spacing: 0.08em; color: var(--accent);
       }
       .tb-embed-title {
         font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif;
-        font-size: 1.02em;
-        font-weight: 600;
-        line-height: 1.3;
-        color: var(--text);
-        margin: 0 !important;
+        font-size: 1.02em; font-weight: 600; line-height: 1.3; color: var(--text); margin: 0 !important;
       }
       .tb-embed-sub {
         font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
-        font-size: 12px;
-        line-height: 1.4;
-        color: var(--muted);
+        font-size: 12px; line-height: 1.4; color: var(--muted);
       }
-
-      /* First-class shared AI conversation transcripts (Claude, ChatGPT, etc.) */
-      .tb-chat-thread {
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-        margin: 0.4em 0 1.4em;
-      }
+      .tb-chat-thread { display: flex; flex-direction: column; gap: 14px; margin: 0.4em 0 1.4em; }
       .tb-chat-turn {
-        margin: 0 !important;
-        padding: 16px 18px;
-        border-radius: 16px;
-        border: 1px solid var(--hairline);
-        background: var(--surface);
+        margin: 0 !important; padding: 16px 18px; border-radius: 16px;
+        border: 1px solid var(--hairline); background: var(--surface);
       }
       .tb-chat-human {
         background: color-mix(in srgb, var(--accent) 8%, var(--surface));
-        border-color: color-mix(in srgb, var(--accent) 26%, var(--hairline));
-        border-left: 3px solid var(--accent);
+        border-color: color-mix(in srgb, var(--accent) 26%, var(--hairline)); border-left: 3px solid var(--accent);
       }
       .tb-chat-assistant {
-        background: var(--surface);
-        border-left: 3px solid color-mix(in srgb, var(--text) 28%, transparent);
+        background: var(--surface); border-left: 3px solid color-mix(in srgb, var(--text) 28%, transparent);
       }
-      .tb-chat-header {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin-bottom: 10px;
-      }
+      .tb-chat-header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
       .tb-chat-role {
         font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
-        font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--muted);
+        font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
       }
-      .tb-chat-human .tb-chat-role {
-        color: var(--accent);
-      }
+      .tb-chat-human .tb-chat-role { color: var(--accent); }
       .tb-chat-thinking {
         font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
         font-size: 0.84em;
@@ -391,7 +345,29 @@ private extension ReaderStylesheet {
         font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
         font-size: 13px; font-weight: 700; text-decoration: none;
       }
-      .tb-yt-summary { border-left: 3px solid var(--accent); }
+        .tb-yt-summary { border-left: 3px solid var(--accent); }
       .tb-yt-desc p { font-size: 0.92em; line-height: 1.55; }
+
+      /* Connected X/Twitter thread connector, quoted tweet card, and inline offline video player */
+      .tb-tweet-thread { display: flex; flex-direction: column; margin: 0.6em 0 1.4em; }
+      .tb-tweet-thread .tb-tweet { margin: 0 !important; }
+      .tb-tweet-connector {
+        width: 2px; height: 22px; margin-left: 35px;
+        background: color-mix(in srgb, var(--accent) 45%, var(--hairline));
+      }
+      .tb-tweet-quote {
+        margin-top: 12px; padding: 12px 14px; border-radius: 12px;
+        border: 1px solid var(--hairline); background: color-mix(in srgb, var(--bg) 50%, var(--surface));
+        font-size: 0.92em;
+      }
+      .tb-tweet-quote p { margin: 6px 0 0 0; }
+      .tb-tweet-stats {
+        margin-top: 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums;
+      }
+      figure.tb-video { margin: 1.3em 0; }
+      figure.tb-video video {
+        width: 100%; max-height: 70vh; border-radius: 14px; background: #000000;
+        border: 1px solid var(--hairline);
+      }
     """
 }

@@ -42,6 +42,7 @@ struct RootNavigationView: View {
                             isShowingComments: $isShowingComments,
                             expectedSizeClass: .regular
                         )
+                        .id(story.id)
                     } else {
                         ContentUnavailableView(
                             "Select a Story",
@@ -110,6 +111,12 @@ struct RootNavigationView: View {
                 selectedStory = cached
                 if horizontalSizeClass == .compact {
                     compactPath = [cached]
+                }
+            } else if let fetched = try? await container.firebase.fetchStory(id: target.storyID, feed: .top) {
+                try? await container.repository.upsertStories([fetched], for: .top)
+                selectedStory = fetched
+                if horizontalSizeClass == .compact {
+                    compactPath = [fetched]
                 }
             }
         }

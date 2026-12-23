@@ -85,8 +85,8 @@ final class WebViewHostContainerView: UIView {
 
     func attach(_ webView: WKWebView) {
         guard hostedWebView !== webView || webView.superview !== self else { return }
-        if let previous = hostedWebView, previous !== webView, previous.superview === self {
-            previous.removeFromSuperview()
+        for existing in subviews where existing !== webView {
+            existing.removeFromSuperview()
         }
         webView.removeFromSuperview()
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -98,6 +98,8 @@ final class WebViewHostContainerView: UIView {
             webView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
         hostedWebView = webView
+        setNeedsLayout()
+        layoutIfNeeded()
     }
 }
 
@@ -273,6 +275,8 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     private static func makeWebView(coordinator: Coordinator) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = .all
         config.userContentController.add(WeakMessageHandler(delegate: coordinator), name: imageTapHandlerName)
         config.userContentController.addUserScript(
             WKUserScript(source: imageTapScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)

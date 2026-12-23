@@ -42,3 +42,13 @@ import Testing
     #expect(links[0].host == "www.bbc.com")
     #expect(links[1].absoluteString == "https://www.cnn.com/2026/12/21/science/live-news/spacex-starship-catch")
 }
+
+@Test func extractsHackerNewsItemIDsAndPDFPageFragments() {
+    #expect(URLSanitizer.extractHackerNewsItemID(from: URL(string: "https://news.ycombinator.com/item?id=51008021")!) == 51008021)
+    #expect(URLSanitizer.extractHackerNewsItemID(from: URL(string: "threadbare://story/51008021")!) == 51008021)
+    #expect(URLSanitizer.extractHackerNewsItemID(from: URL(string: "https://example.com/item?id=99")!) == nil)
+
+    #expect(URLSanitizer.extractPDFPageNumber(from: URL(string: "https://assets.claude.com/report.pdf#page=149")!) == 149)
+    #expect(URLSanitizer.extractPDFPageNumber(from: URL(string: "https://assets.claude.com/report.pdf#page=12&zoom=auto")!) == 12)
+    #expect(URLSanitizer.extractPDFPageNumber(from: URL(string: "https://assets.claude.com/report.pdf")!) == nil)
+}

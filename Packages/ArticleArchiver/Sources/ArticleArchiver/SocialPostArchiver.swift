@@ -89,6 +89,11 @@ public enum SocialPostArchiver {
     ) async -> SocialPostPayload? {
         switch target.platform {
         case .xTwitter:
+            if let expanded = await fetchExpandedXThread(
+                target: target, fallbackTitle: fallbackTitle, session: session, settings: settings
+            ) {
+                return expanded
+            }
             return await fetchTwitterOEmbed(target: target, fallbackTitle: fallbackTitle, session: session, settings: settings)
         case .bluesky:
             return await fetchBlueskyThread(target: target, fallbackTitle: fallbackTitle, session: session, settings: settings)
@@ -158,6 +163,13 @@ public enum SocialPostArchiver {
             plainText: plainParts.joined(separator: "\n\n"),
             baseURL: target.originalURL
         )
+    }
+    static func escapeHTML(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }
 
@@ -310,13 +322,5 @@ private extension SocialPostArchiver {
         let fmt = DateFormatter()
         fmt.dateFormat = "MMM d, yyyy · h:mm a"
         return fmt.string(from: date)
-    }
-
-    static func escapeHTML(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }

@@ -245,7 +245,9 @@ private func stageSampleOfflineArticle(in fileStore: ArchiveFileStore, storyID: 
 
 @Test func downloadSettingsDefaultsAndByteCalculations() throws {
     let settings = DownloadSettings()
-    #expect(settings.maxPDFBytes == 15 * 1_024 * 1_024)
+    #expect(settings.maxPDFBytes == 35 * 1_024 * 1_024)
+    #expect(settings.maxVideoBytes == 25 * 1_024 * 1_024)
+    #expect(!settings.enableOfflineVideoDownloads)
     #expect(settings.maxStorageBytes == 500 * 1_024 * 1_024)
     #expect(settings.respectLowDataMode)
     #expect(settings.respectLowPowerMode)

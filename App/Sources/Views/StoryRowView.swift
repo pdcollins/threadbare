@@ -33,6 +33,9 @@ struct StoryRowView: View {
                 stageBox: stageBox,
                 offlineStatus: story.offlineStatus,
                 hasExternalURL: story.url != nil,
+                isUnsupportedSource: story.url.map {
+                    SocialPostArchiver.parseTarget(from: $0) == nil && SocialPostArchiver.unsupportedPlatformName(for: $0) != nil
+                } ?? false,
                 processingSymbolName: processingSymbolName,
                 onQuickDownload: onQuickDownload
             )
@@ -123,6 +126,7 @@ private struct StorySyncBadgeView: View {
     let stageBox: StoryStageBox
     let offlineStatus: OfflineStatus
     let hasExternalURL: Bool
+    let isUnsupportedSource: Bool
     let processingSymbolName: String
     let onQuickDownload: () -> Void
 
@@ -165,12 +169,12 @@ private struct StorySyncBadgeView: View {
                         .foregroundStyle(.green)
                         .transition(.scale(scale: 0.55).combined(with: .opacity))
                         .accessibilityLabel("Saved offline")
-                } else if offlineStatus == .commentsOnlyPaywalled {
-                    Image(systemName: "bubble.left.and.bubble.right.fill")
+                } else if offlineStatus == .commentsOnlyPaywalled && isUnsupportedSource {
+                    Image(systemName: "hand.raised.slash")
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                         .transition(.scale(scale: 0.55).combined(with: .opacity))
-                        .accessibilityLabel("Comments saved offline")
+                        .accessibilityLabel("Source not supported offline; comments saved")
                 } else {
                     Button(action: onQuickDownload) {
                         Image(systemName: "arrow.down.circle")

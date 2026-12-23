@@ -305,6 +305,7 @@ public extension AppContainer {
             interactiveSettings.wifiOnly = false
             interactiveSettings.respectLowDataMode = false
             interactiveSettings.includeComments = true
+            interactiveSettings.maxPDFSizeMB = max(interactiveSettings.maxPDFSizeMB, 100)
             _ = try? await self.syncCoordinator.archiveSingleStory(story, settings: interactiveSettings) { stage in
                 await MainActor.run {
                     self.stageAnimator.reportStage(stage, for: storyID)
@@ -313,7 +314,7 @@ public extension AppContainer {
             await MainActor.run {
                 self.inFlightStoryTasks.removeValue(forKey: storyID)
                 self.stageAnimator.reportCompleted(for: storyID)
-                self.scheduleLibraryRefresh()
+                self.notifyLibraryChanged()
             }
         }
     }

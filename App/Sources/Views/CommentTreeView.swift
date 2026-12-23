@@ -58,14 +58,6 @@ struct CommentTreeView: View {
                         )
                         .id(entry.comment.id)
                         .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
-                        .swipeActions(edge: .trailing) {
-                            Button {
-                                collapseRootFor(entry.comment)
-                            } label: {
-                                Label("Collapse Thread", systemImage: "arrow.up.to.line.compact")
-                            }
-                            .tint(.orange)
-                        }
                     }
                 }
                 .listStyle(.plain)
@@ -281,21 +273,6 @@ private extension CommentTreeView {
         if reduceMotion { performToggle() } else { withAnimation(.spring(response: 0.28, dampingFraction: 0.92), performToggle) }
         let snapshot = collapsedIDs
         Task { try? await container.repository.saveCollapsedCommentIDs(snapshot, for: story.id) }
-    }
-
-    func collapseRootFor(_ comment: Comment) {
-        guard let idx = comments.firstIndex(where: { $0.id == comment.id }) else { return }
-        for cursor in stride(from: idx, through: 0, by: -1) where comments[cursor].depth == 0 {
-            let rootID = comments[cursor].id
-            if reduceMotion {
-                collapsedIDs.insert(rootID)
-            } else {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.92)) { _ = collapsedIDs.insert(rootID) }
-            }
-            let snapshot = collapsedIDs
-            Task { try? await container.repository.saveCollapsedCommentIDs(snapshot, for: story.id) }
-            return
-        }
     }
 }
 

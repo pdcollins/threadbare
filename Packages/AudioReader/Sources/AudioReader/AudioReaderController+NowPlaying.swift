@@ -62,6 +62,15 @@ public extension AudioReaderController {
 
     func resume() {
         guard currentStoryTitle != nil, !segments.isEmpty else { return }
+        if segments.count > 1,
+           currentParagraphIndex >= segments.count - 1,
+           resumeCharacterOffset >= max(0, currentParagraphText.utf16.count - 1) {
+            currentParagraphIndex = 0
+            currentParagraphText = segments[0].text
+            syncUnitCounters()
+            resumeCharacterOffset = 0
+            spokenRange = nil
+        }
         speakCurrentParagraph(fromUTF16Offset: resumeCharacterOffset, showPreparingIndicator: true)
     }
 
@@ -231,6 +240,11 @@ extension AudioReaderController {
                 savedPositions.removeValue(forKey: storyID)
                 persistSavedPositions()
             }
+            currentParagraphIndex = 0
+            currentParagraphText = segments.first?.text ?? ""
+            syncUnitCounters()
+            spokenRange = nil
+            resumeCharacterOffset = 0
             isPlaying = false
             isPreparingPlayback = false
             engine.stop(deactivateSession: false)

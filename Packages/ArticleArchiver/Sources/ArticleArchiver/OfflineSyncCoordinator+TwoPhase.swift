@@ -216,7 +216,7 @@ extension OfflineSyncCoordinator {
 
         let stagedEmbedded = await downloadRawEmbeddedLinks(for: story, settings: settings)
         if !hasStagedPrimary && !immediatePDF && story.url == nil && stagedEmbedded.isEmpty {
-            try? await repository.updateOfflineStatus(storyID: story.id, status: .commentsOnlyPaywalled)
+            try? await repository.updateOfflineStatus(storyID: story.id, status: .readerCached)
             return QueuedDownloadOutcome(storyID: story.id, stagedItem: nil, wasImmediate: true, title: story.title)
         }
 
@@ -282,8 +282,7 @@ extension OfflineSyncCoordinator {
         }
 
         if item.story.url == nil {
-            let resolved: OfflineStatus = cachedEmbedded > 0 ? .readerCached : .commentsOnlyPaywalled
-            try? await repository.updateOfflineStatus(storyID: item.story.id, status: resolved)
+            try? await repository.updateOfflineStatus(storyID: item.story.id, status: .readerCached)
             return true
         }
         return false
