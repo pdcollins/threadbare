@@ -15,13 +15,13 @@ public enum ArticleHTMLSanitizer {
         "svg", "canvas",
         "[hidden]", "[aria-hidden=true]",
         "[role=navigation]", "[role=banner]", "[role=complementary]", "[role=button]", "[role=menu]", "[role=dialog]",
-        "[class*=toc]", "[class*=table-of-contents]", "[class*=share-]", "[class*=social-share]",
-        "[class*=social-links]", "[class*=social-bar]", "[class*=social-buttons]",
-        "[class*=newsletter]", "[class*=subscribe]", "[class*=related]", "[class*=breadcrumb]",
-        "[class*=cookie]", "[class*=modal]", "[class*=popup]", "[class*=sidebar]", "[class*=toolbar]",
-        "[class*=sr-only]", "[class*=visually-hidden]",
-        "[class*=author-avatar]", "[class*=avatar] img", "[class*=byline] img", "[class*=author-image]", "[class*=headshot]",
         "[id*=toc]", "[id*=table-of-contents]", "[id*=comments]", "[id*=sidebar]"
+    ]
+
+    private static let chromeClassTokenKeywords: [String] = [
+        "toc", "table-of-contents", "share-", "social-share", "social-links", "social-bar", "social-buttons",
+        "newsletter", "subscribe", "related", "breadcrumb", "cookie", "modal", "popup",
+        "sidebar", "toolbar", "sr-only", "visually-hidden", "author-avatar", "author-image", "headshot"
     ]
 
     private static let allowedAttributesByTag: [String: Set<String>] = [
@@ -43,6 +43,8 @@ public enum ArticleHTMLSanitizer {
         for selector in chromeSelectors {
             _ = try? doc.select(selector).remove()
         }
+        _ = try? doc.select("[class*=avatar] img, [class*=byline] img").remove()
+        removeChromeByClassTokens(in: doc, keywords: chromeClassTokenKeywords)
         try stripAllNoiseAttributes(in: doc)
         try formatRawISOTimestamps(in: doc)
         try normalizeEditorialTimestamps(in: doc)
@@ -52,6 +54,42 @@ public enum ArticleHTMLSanitizer {
         try wrapTablesForScrolling(in: doc)
         try removeDuplicateTitleHeading(in: doc, articleTitle: articleTitle)
         try removeEmptyContainers(in: doc)
+    }
+
+    /// Removes elements matching chrome class tokens while ignoring Tailwind arbitrary values / CSS variables
+    /// (such as Mintlify's `lg:ml-[...var(--sidebar-width)...]` on the main content wrapper!) and never deleting
+    /// elements that wrap `<main>`, `<article>`, `#content`, or `.mdx-content`.
+    public static func removeChromeByClassTokens(in doc: Document, keywords: [String]) {
+        guard let body = doc.body() else { return }
+        let totalBodyText = max(1, ((try? body.text()) ?? "").count)
+        let elements = (try? body.select("[class]").array()) ?? []
+
+        for element in elements where element.parent() != nil {
+            let rawClass = (try? element.className()) ?? ""
+            guard !rawClass.isEmpty else { continue }
+            let tokens = rawClass.split(whereSeparator: \.isWhitespace).map { String($0).lowercased() }
+            let matched = tokens.contains { token in
+                // Skip Tailwind arbitrary expressions & variant modifiers (e.g. `lg:ml-[...var(--sidebar-width)...]`)
+                if token.contains("[") || token.contains("]") || token.contains("(") || token.contains(":") {
+                    return false
+                }
+                return keywords.contains { keyword in
+                    token == keyword || token.hasPrefix("\(keyword)-") || token.hasSuffix("-\(keyword)")
+                        || token.contains(keyword)
+                }
+            }
+            guard matched else { continue }
+
+            // Never delete a layout container holding the primary article/docs content
+            let wrapsPrimary = ((try? element.select("main, article, #content, .mdx-content, [itemprop=articleBody]").isEmpty()) == false)
+            if wrapsPrimary { continue }
+
+            let ownTextLen = ((try? element.text()) ?? "").count
+            if totalBodyText > 600 && Double(ownTextLen) / Double(totalBodyText) > 0.45 {
+                continue
+            }
+            try? element.remove()
+        }
     }
 
     /// Validates that downloaded bytes decode as a real raster image large enough to be article media

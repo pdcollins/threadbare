@@ -147,6 +147,40 @@ import Testing
     #expect(cleaned.contains("✓"))
 }
 
+@Test @MainActor func tailwindArbitrarySidebarWidthDoesNotDeleteMintlifyDocsContent() async throws {
+    let mintlifyHTML = """
+    <!doctype html><html><head><title>Kimi K3.2 Flash - Kimi API Platform</title></head><body>
+      <div class="banner">🎉 Kimi K3.1 Pro has launched! <a href="/pro">Start exploring now!</a></div>
+      <div class="sidebar left-sidebar"><a href="/docs">Navigation</a></div>
+      <main id="content-container">
+        <div class="flex-1 min-w-0">
+          <div class="w-full pt-6 px-6 lg:ml-[max(0px,calc(50vw-(var(--content-width,40.5rem)+3rem)/2-var(--sidebar-width,14rem)))]">
+            <div class="mdx-content prose" id="content">
+              <h1>Kimi K3.2 Flash Quickstart</h1>
+              <p>Get started with the Kimi K3.2 Flash API, featuring a 1M-token context window, fast reasoning effort controls, vision input, and structured tool calling.</p>
+              <p>Install the OpenAI-compatible SDK and set your API key to begin streaming responses from the Kimi K3.2 Flash endpoint immediately.</p>
+              <pre><code>curl https://api.moonshot.ai/v1/chat/completions</code></pre>
+            </div>
+          </div>
+        </div>
+      </main>
+    </body></html>
+    """
+    let bridge = ReadabilityBridge()
+    let extracted = try await bridge.extract(
+        html: mintlifyHTML,
+        baseURL: URL(string: "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart")!
+    )
+    let content = try #require(extracted?.contentHTML)
+    let doc = try SwiftSoup.parse(content)
+    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Kimi K3.2 Flash - Kimi API Platform")
+    let cleaned = try doc.body()?.html() ?? ""
+
+    #expect(cleaned.contains("1M-token context window"))
+    #expect(cleaned.contains("OpenAI-compatible SDK"))
+    #expect(cleaned.contains("api.moonshot.ai/v1/chat/completions"))
+}
+
 @Test func sanitizerNormalizesGluedNYTimesDatesAndStripsEFFRelatedArticles() throws {
     let html = """
     <div>

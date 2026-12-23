@@ -122,7 +122,7 @@ struct StoryRowView: View {
             } else if story.offlineStatus == .commentsOnlyPaywalled {
                 Image(systemName: "bubble.left.fill")
                     .font(.system(size: 16))
-                    .foregroundStyle(.orange.opacity(0.85))
+                    .foregroundStyle(.green)
                     .frame(width: 30, height: 30)
                     .accessibilityLabel("Comments cached offline")
             } else {
@@ -165,10 +165,9 @@ struct CircularDownloadProgressIcon: View {
         ZStack {
             Circle().stroke(tint.opacity(0.24), lineWidth: 2.2)
             Circle()
-                .trim(from: 0, to: min(1, max(0.06, progress)))
+                .trim(from: 0, to: min(1, max(0.02, progress)))
                 .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.easeInOut(duration: 0.28), value: progress)
             Image(systemName: symbolName)
                 .font(.system(size: size * 0.45, weight: .bold))
                 .foregroundStyle(tint)

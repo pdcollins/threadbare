@@ -36,10 +36,12 @@ public enum ArticleHTMLPreprocessor {
     ]
 
     private static let nonArticlePreStripSelectors: [String] = [
-        "[class*=related-content]", "[class*=related-articles]", "[class*=related-posts]",
-        "[class*=related-stories]", "[class*=related-updates]", "[class*=related-issues]",
-        "[class*=pane-blog-related]", "[class*=teaser-feed]", "article[class*=teaser]",
-        "[class*=sidebar]", "[id*=sidebar]", "[role=complementary]"
+        "article[class*=teaser]", "[id*=sidebar]", "[role=complementary]"
+    ]
+
+    private static let nonArticlePreStripTokens: [String] = [
+        "related-content", "related-articles", "related-posts", "related-stories",
+        "related-updates", "related-issues", "pane-blog-related", "teaser-feed", "sidebar"
     ]
 
     /// Prepares raw HTML prior to `Readability.js` extraction so videos, interactive widgets
@@ -49,6 +51,7 @@ public enum ArticleHTMLPreprocessor {
         for selector in nonArticlePreStripSelectors {
             _ = try? doc.select(selector).remove()
         }
+        ArticleHTMLSanitizer.removeChromeByClassTokens(in: doc, keywords: nonArticlePreStripTokens)
         replaceMediaAndInteractiveElements(in: doc, baseURL: baseURL)
         preserveTableIconSemantics(in: doc)
         tagEmbeddedSocialPosts(in: doc)

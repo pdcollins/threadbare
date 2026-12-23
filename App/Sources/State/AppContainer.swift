@@ -37,7 +37,8 @@ public final class AppContainer {
     }
 
     public var activeSyncProgress: SyncProgress?
-    public var storySyncStages: [Int: StorySyncStage] = [:]
+    public let stageAnimator = StoryStageAnimator()
+    public var storySyncStages: [Int: StorySyncStage] { stageAnimator.displayedStages }
     public var activeFeed: FeedType = .top
     public var lastCloudSyncDate: Date?
     public var libraryRevision: Int = 0
@@ -79,6 +80,9 @@ public final class AppContainer {
         self.audioReader = AudioReaderController()
         self.downloadSettings = Self.loadDecoded(DownloadSettings.self, key: "downloadSettings") ?? DownloadSettings()
         self.typography = Self.loadDecoded(ReaderTypographySettings.self, key: "readerTypography") ?? ReaderTypographySettings()
+        self.stageAnimator.setCompletionHandler { [weak self] in
+            self?.notifyLibraryChanged()
+        }
     }
 
     private static func loadDecoded<T: Decodable>(_ type: T.Type, key: String) -> T? {
@@ -152,7 +156,7 @@ public final class AppContainer {
         activeFlightPackTask?.cancel()
         activeFlightPackTask = nil
         activeSyncProgress = nil
-        storySyncStages.removeAll()
+        stageAnimator.resetAll()
         Task {
             try? await repository.resetStaleDownloadingStatuses()
             await activeFlightPackActivity?.end(nil, dismissalPolicy: .immediate)
@@ -166,9 +170,9 @@ public final class AppContainer {
     public func archiveStoryImmediately(_ story: Story, force: Bool = false) async {
         if !force && story.offlineStatus.isAvailableOffline { return }
         guard storySyncStages[story.id] == nil else { return }
-        storySyncStages[story.id] = .downloading(progress: 0.14)
+        stageAnimator.reportStage(.downloading(progress: 0.20), for: story.id)
         defer {
-            storySyncStages.removeValue(forKey: story.id)
+            stageAnimator.reportCompleted(for: story.id)
             notifyLibraryChanged()
         }
 
@@ -178,7 +182,7 @@ public final class AppContainer {
         interactiveSettings.includeComments = true
         _ = try? await syncCoordinator.archiveSingleStory(story, settings: interactiveSettings) { stage in
             await MainActor.run {
-                self.storySyncStages[story.id] = stage
+                self.stageAnimator.reportStage(stage, for: story.id)
             }
         }
     }
@@ -220,29 +224,30 @@ public final class AppContainer {
         activeFlightPackActivity = nil
         activeFlightPackTask = nil
         activeSyncProgress = nil
-        storySyncStages.removeAll()
         notifyLibraryChanged()
     }
 
     private func applySyncProgress(_ progress: SyncProgress) {
         if progress.phase == .complete {
             activeSyncProgress = nil
-            storySyncStages.removeAll()
+            for storyID in Array(stageAnimator.displayedStages.keys) {
+                stageAnimator.reportCompleted(for: storyID)
+            }
             notifyLibraryChanged()
             return
         }
 
         if let queuedIDs = progress.queuedStoryIDs {
             for storyID in queuedIDs where storySyncStages[storyID] == nil {
-                storySyncStages[storyID] = .downloading(progress: 0.12)
+                stageAnimator.reportStage(.downloading(progress: 0.18), for: storyID)
             }
         }
 
         if let sid = progress.storyID {
             if let stage = progress.storyStage {
-                storySyncStages[sid] = stage
+                stageAnimator.reportStage(stage, for: sid)
             } else {
-                storySyncStages.removeValue(forKey: sid)
+                stageAnimator.reportCompleted(for: sid)
                 notifyLibraryChanged()
             }
         }
@@ -302,14 +307,14 @@ public extension AppContainer {
                 return
             }
 
-            self.storySyncStages[nextStory.id] = .downloading(progress: 0.25)
+            self.stageAnimator.reportStage(.downloading(progress: 0.25), for: nextStory.id)
             defer {
-                self.storySyncStages.removeValue(forKey: nextStory.id)
+                self.stageAnimator.reportCompleted(for: nextStory.id)
                 self.notifyLibraryChanged()
             }
             _ = try? await self.syncCoordinator.archiveSingleStory(nextStory, settings: settings) { stage in
                 await MainActor.run {
-                    self.storySyncStages[nextStory.id] = stage
+                    self.stageAnimator.reportStage(stage, for: nextStory.id)
                 }
             }
         }

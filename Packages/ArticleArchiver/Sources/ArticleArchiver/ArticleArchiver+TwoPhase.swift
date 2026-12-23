@@ -273,12 +273,14 @@ private extension ArticleArchiver {
 
     static func extractImageDownloadTasks(from html: String, baseURL: URL) -> [StagedImageTask] {
         guard let doc = try? SwiftSoup.parse(html, baseURL.absoluteString) else { return [] }
-        let stripSelectors = [
-            "nav", "aside", "header", "footer", "[class*=sidebar]", "[id*=sidebar]",
-            "[class*=widget]", "[class*=related]", "[class*=teaser-feed]", "[role=complementary]"
-        ]
-        for selector in stripSelectors { _ = try? doc.select(selector).remove() }
-        let container: Element? = (try? doc.select("article, .entry-content, .post-content, [itemprop=articleBody], main, [role=main]").first())
+        for selector in ["nav", "aside", "header", "footer", "[id*=sidebar]", "[role=complementary]"] {
+            _ = try? doc.select(selector).remove()
+        }
+        ArticleHTMLSanitizer.removeChromeByClassTokens(
+            in: doc,
+            keywords: ["sidebar", "widget", "related", "teaser-feed"]
+        )
+        let container: Element? = (try? doc.select("article, .mdx-content, #content, .entry-content, .post-content, [itemprop=articleBody], main, [role=main]").first())
             ?? doc.body()
         let imgElements = Array(((try? container?.select("img").array()) ?? []).prefix(120))
         let resolved: [ObjectIdentifier: [URL]] = Dictionary(
