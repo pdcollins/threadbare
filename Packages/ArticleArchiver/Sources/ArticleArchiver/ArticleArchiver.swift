@@ -228,57 +228,28 @@ public actor ArticleArchiver {
         settings: DownloadSettings
     ) async throws -> (ArchivedArticle?, OfflineStatus) {
         let html = String(bytes: data, encoding: .utf8) ?? String(bytes: data, encoding: .isoLatin1) ?? ""
-        if Self.looksLikeAntiBotChallenge(html) {
-            return (nil, .commentsOnlyPaywalled)
-        }
+        if Self.looksLikeAntiBotChallenge(html) { return (nil, .commentsOnlyPaywalled) }
 
         let heroMetaURL = Self.extractHeroImageURL(from: html, baseURL: url)
         let readabilityResult = try? await extractWithReadability(html: html, baseURL: url)
         let resolvedTitle = readabilityResult?.title?.isEmpty == false ? readabilityResult!.title! : fallbackTitle
-        let context = LocalizationContext(
-            baseURL: url,
-            storyID: storyID,
-            articleTitle: resolvedTitle,
-            heroImageURL: heroMetaURL,
-            settings: settings
-        )
-        let fallbackPreparedHTML = readabilityResult?.contentHTML
-            ?? ArticleHTMLPreprocessor.prepareForReadability(html: html, baseURL: url)
+        let context = LocalizationContext(baseURL: url, storyID: storyID, articleTitle: resolvedTitle, heroImageURL: heroMetaURL, settings: settings)
+        let fallbackPreparedHTML = readabilityResult?.contentHTML ?? ArticleHTMLPreprocessor.prepareForReadability(html: html, baseURL: url)
         let localized = try await localizeHTML(html: fallbackPreparedHTML, context: context)
+
+        let effectivePlainText = readabilityResult?.textContent.isEmpty == false ? readabilityResult!.textContent : localized.plainText
+        let hasUsableReaderBody = localized.plainText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 20 || localized.cleanHTML.contains("<img")
+        let capture = await captureWebArchiveIfNeeded(url: url, storyID: storyID, plainText: effectivePlainText, settings: settings)
+        guard hasUsableReaderBody || capture.filename != nil else { return (nil, .failed) }
 
         let readerData = Data(localized.cleanHTML.utf8)
         let readerURL = try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")
-
-        let effectivePlainText = readabilityResult?.textContent.isEmpty == false
-            ? readabilityResult!.textContent
-            : localized.plainText
-
-        let capture = await captureWebArchiveIfNeeded(
-            url: url,
-            storyID: storyID,
-            plainText: effectivePlainText,
-            settings: settings
-        )
-
         let wordCount = effectivePlainText.split(whereSeparator: \.isWhitespace).count
-        let readingMinutes = max(1, wordCount / 220)
-        let header = await resolveFinalHeader(
-            rawTitle: resolvedTitle,
-            readability: readabilityResult,
-            plainText: effectivePlainText,
-            settings: settings
-        )
-
+        let header = await resolveFinalHeader(rawTitle: resolvedTitle, readability: readabilityResult, plainText: effectivePlainText, settings: settings)
         let archived = ArchivedArticle(
-            storyID: storyID,
-            sourceURL: url,
-            extractedTitle: header.title,
-            byline: header.author,
-            excerpt: header.subtitle,
-            readerHTMLPath: readerURL.lastPathComponent,
-            webArchivePath: capture.filename,
-            plainText: effectivePlainText,
-            estimatedReadingMinutes: readingMinutes,
+            storyID: storyID, sourceURL: url, extractedTitle: header.title, byline: header.author,
+            excerpt: header.subtitle, readerHTMLPath: readerURL.lastPathComponent, webArchivePath: capture.filename,
+            plainText: effectivePlainText, estimatedReadingMinutes: max(1, wordCount / 220),
             byteSize: Int64(readerData.count) + localized.imageBytes + capture.bytes
         )
         return (archived, capture.status)

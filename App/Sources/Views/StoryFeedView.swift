@@ -4,6 +4,13 @@ import HNCore
 import SwiftUI
 import UIKit
 
+enum FeedFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case offlineOnly = "Offline"
+    case bookmarked = "Bookmarked"
+    var id: String { rawValue }
+}
+
 struct StoryFeedView: View {
     @Binding var selectedFeed: FeedType
     @Binding var selectedStory: Story?
@@ -21,13 +28,7 @@ struct StoryFeedView: View {
     @State private var isLoadingMore = false
     @State private var hasMorePages = true
     @State private var sharePayload: ShareSheetPayload?
-
-    enum FeedFilter: String, CaseIterable, Identifiable {
-        case all = "All"
-        case offlineOnly = "Offline"
-        case bookmarked = "Bookmarked"
-        var id: String { rawValue }
-    }
+    @Namespace private var filterPillNamespace
 
     private var displayedStories: [Story] {
         if !stories.isEmpty { return stories }
@@ -38,44 +39,40 @@ struct StoryFeedView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker("Filter", selection: $filterMode) {
-                ForEach(FeedFilter.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+        ScrollViewReader { scrollProxy in
+            VStack(spacing: 0) {
+                feedHeaderBar(scrollProxy: scrollProxy)
 
-            List {
-                ForEach(displayedStories) { story in
-                    storyRow(for: story)
+                List {
+                    ForEach(displayedStories) { story in
+                        storyRow(for: story)
+                            .id(story.id)
+                            .onAppear {
+                                loadNextPageIfNeeded(currentStory: story)
+                            }
+                    }
+                    if filterMode == .all && searchText.trimmingCharacters(in: .whitespaces).isEmpty && container.isOnline && hasMorePages && !displayedStories.isEmpty {
+                        HStack {
+                            Spacer()
+                            if isLoadingMore {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Color.clear.frame(height: 1)
+                            }
+                            Spacer()
+                        }
+                        .listRowSeparator(.hidden)
                         .onAppear {
-                            loadNextPageIfNeeded(currentStory: story)
+                            Task { await loadNextPage() }
                         }
-                }
-                if filterMode == .all && searchText.trimmingCharacters(in: .whitespaces).isEmpty && container.isOnline && hasMorePages && !displayedStories.isEmpty {
-                    HStack {
-                        Spacer()
-                        if isLoadingMore {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Color.clear.frame(height: 1)
-                        }
-                        Spacer()
-                    }
-                    .listRowSeparator(.hidden)
-                    .onAppear {
-                        Task { await loadNextPage() }
                     }
                 }
+                .listStyle(.plain)
+                .refreshable { await refreshFromNetwork(animated: true) }
             }
-            .listStyle(.plain)
-            .refreshable { await refreshFromNetwork(animated: true) }
         }
-        .navigationTitle(selectedFeed.displayName)
+        .navigationTitle(isSplitSidebar ? selectedFeed.displayName : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
         .searchable(text: $searchText, prompt: "Search Offline & HN")
@@ -208,7 +205,7 @@ struct StoryFeedView: View {
         Button { sharePayload = ShareSheetPayload(items: [shareURL]) } label: { Label("Share Link", systemImage: "square.and.arrow.up") }
         Button { UIPasteboard.general.url = shareURL } label: { Label("Copy Link", systemImage: "doc.on.doc") }
         if let articleURL = story.url {
-            Button { openURL(articleURL) } label: { Label("Open Article in Browser", systemImage: "safari") }
+            Button { openURL(articleURL) } label: { Label("Open Link in Browser", systemImage: "safari") }
         }
         Button { openURL(story.hackerNewsWebURL) } label: { Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square") }
         if let domain = story.domain, !domain.isEmpty {
@@ -219,6 +216,48 @@ struct StoryFeedView: View {
 }
 
 private extension StoryFeedView {
+    @ViewBuilder
+    func feedHeaderBar(scrollProxy: ScrollViewProxy) -> some View {
+        let onRetapActive = {
+            guard let topID = displayedStories.first?.id else { return }
+            if reduceMotion {
+                scrollProxy.scrollTo(topID, anchor: .top)
+            } else {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    scrollProxy.scrollTo(topID, anchor: .top)
+                }
+            }
+        }
+
+        if isSplitSidebar {
+            FeedFilterSegmentedControl(selection: $filterMode, namespace: filterPillNamespace, reduceMotion: reduceMotion, onRetapActive: onRetapActive)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+        } else {
+            HStack(spacing: 10) {
+                Menu {
+                    Picker("Feed", selection: $selectedFeed) {
+                        ForEach(FeedType.allCases) { Text($0.displayName).tag($0) }
+                    }
+                } label: {
+                    Text(selectedFeed.displayName)
+                        .font(.system(.title3, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(width: 56, alignment: .leading)
+                }
+                .accessibilityLabel("Current feed: \(selectedFeed.displayName)")
+
+                Rectangle().fill(Color.primary.opacity(0.18)).frame(width: 1, height: 20)
+
+                FeedFilterSegmentedControl(selection: $filterMode, namespace: filterPillNamespace, reduceMotion: reduceMotion, onRetapActive: onRetapActive)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+    }
+
     func muteDomain(_ domain: String) {
         let clean = domain.lowercased()
         if !container.downloadSettings.mutedDomains.contains(clean) {

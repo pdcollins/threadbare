@@ -32,6 +32,7 @@ struct StoryRowView: View {
             StorySyncBadgeView(
                 stageBox: stageBox,
                 offlineStatus: story.offlineStatus,
+                hasExternalURL: story.url != nil,
                 processingSymbolName: processingSymbolName,
                 onQuickDownload: onQuickDownload
             )
@@ -121,15 +122,24 @@ struct StoryRowView: View {
 private struct StorySyncBadgeView: View {
     let stageBox: StoryStageBox
     let offlineStatus: OfflineStatus
+    let hasExternalURL: Bool
     let processingSymbolName: String
     let onQuickDownload: () -> Void
+
+    private var hasReadableOfflineArticle: Bool {
+        switch offlineStatus {
+        case .readerCached, .webArchiveCached, .pdfCached: true
+        case .commentsOnlyPaywalled: !hasExternalURL
+        case .notDownloaded, .downloading, .failed: false
+        }
+    }
 
     private var transitionKey: Int {
         switch stageBox.stage {
         case .downloading: 1
         case .downloadedPendingProcessing: 2
         case .processing: 3
-        case nil: offlineStatus.isAvailableOffline ? 4 : 0
+        case nil: hasReadableOfflineArticle ? 4 : (offlineStatus == .commentsOnlyPaywalled ? 5 : 0)
         }
     }
 
@@ -149,12 +159,18 @@ private struct StorySyncBadgeView: View {
                     .transition(.scale(scale: 0.55).combined(with: .opacity))
                     .accessibilityLabel("Processing offline \(Int(progress * 100)) percent")
             case nil:
-                if offlineStatus.isAvailableOffline {
+                if hasReadableOfflineArticle {
                     Image(systemName: offlineStatus == .pdfCached ? "doc.fill" : "checkmark.circle.fill")
                         .font(.system(size: 17))
                         .foregroundStyle(.green)
                         .transition(.scale(scale: 0.55).combined(with: .opacity))
                         .accessibilityLabel("Saved offline")
+                } else if offlineStatus == .commentsOnlyPaywalled {
+                    Image(systemName: "bubble.left.and.bubble.right.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                        .transition(.scale(scale: 0.55).combined(with: .opacity))
+                        .accessibilityLabel("Comments saved offline")
                 } else {
                     Button(action: onQuickDownload) {
                         Image(systemName: "arrow.down.circle")
@@ -209,5 +225,56 @@ struct CircularDownloadProgressIcon: View {
                 .foregroundStyle(tint)
         }
         .frame(width: size, height: size)
+    }
+}
+
+/// Equal-width segmented capsule whose boundaries stay fixed regardless of feed title,
+/// and where tapping the already-selected segment smoothly scrolls back to the top.
+struct FeedFilterSegmentedControl: View {
+    @Binding var selection: FeedFilter
+    let namespace: Namespace.ID
+    let reduceMotion: Bool
+    let onRetapActive: () -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(FeedFilter.allCases) { mode in
+                let isSelected = selection == mode
+                Button {
+                    if isSelected {
+                        onRetapActive()
+                    } else if reduceMotion {
+                        selection = mode
+                    } else {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            selection = mode
+                        }
+                    }
+                } label: {
+                    Text(mode.rawValue)
+                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 4)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(Color(.tertiarySystemBackground))
+                                    .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+                                    .matchedGeometryEffect(id: "activeFilterPill", in: namespace)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+            }
+        }
+        .padding(3)
+        .background(Color(.secondarySystemFill), in: Capsule())
+        .frame(maxWidth: .infinity)
     }
 }

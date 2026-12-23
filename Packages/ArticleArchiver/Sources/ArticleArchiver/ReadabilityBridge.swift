@@ -18,7 +18,7 @@ public final class ReadabilityBridge {
 
     private let readabilityJS: String?
     private var reusableWebView: WKWebView?
-    private var webViewReady = false
+    private var readyTask: Task<WKWebView, Error>?
     private var loadDelegate: BlankPageLoadDelegate?
 
     public init(bundle: Bundle? = nil) {
@@ -90,31 +90,40 @@ public final class ReadabilityBridge {
     }
 
     private func ensureReadyWebView(with readabilityJS: String) async throws -> WKWebView {
-        if let existing = reusableWebView, webViewReady {
-            return existing
+        if let existingTask = readyTask {
+            return try await existingTask.value
         }
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        // Inject into `.defaultClient` so `callAsyncJavaScript(..., contentWorld: .defaultClient)` sees `Readability`.
-        let userScript = WKUserScript(
-            source: readabilityJS,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true,
-            in: .defaultClient
-        )
-        config.userContentController.addUserScript(userScript)
+        let task = Task<WKWebView, Error> { @MainActor in
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            let userScript = WKUserScript(
+                source: readabilityJS,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .defaultClient
+            )
+            config.userContentController.addUserScript(userScript)
 
-        let webView = WKWebView(frame: .zero, configuration: config)
-        let delegate = BlankPageLoadDelegate()
-        webView.navigationDelegate = delegate
-        self.reusableWebView = webView
-        self.loadDelegate = delegate
+            let webView = WKWebView(frame: .zero, configuration: config)
+            let delegate = BlankPageLoadDelegate()
+            webView.navigationDelegate = delegate
+            self.reusableWebView = webView
+            self.loadDelegate = delegate
 
-        webView.loadHTMLString("<!doctype html><html><head></head><body></body></html>", baseURL: nil)
-        try await delegate.waitUntilFinished()
-        self.webViewReady = true
-        self.loadDelegate = nil
-        return webView
+            webView.loadHTMLString("<!doctype html><html><head></head><body></body></html>", baseURL: nil)
+            try await delegate.waitUntilFinished()
+            self.loadDelegate = nil
+            return webView
+        }
+        self.readyTask = task
+        do {
+            return try await task.value
+        } catch {
+            self.readyTask = nil
+            self.reusableWebView = nil
+            self.loadDelegate = nil
+            throw error
+        }
     }
 }
 

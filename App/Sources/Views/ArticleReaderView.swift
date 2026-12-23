@@ -101,18 +101,11 @@ struct ArticleReaderView: View {
             ReaderWebViewPool.shared.activeVisibleStoryID = story.id
         }
         .onChange(of: story.id) { _, _ in
-            // Smoothly fade in whenever switching to a different article.
-            if visibleArticleStoryID != story.id {
-                paintedStoryID = nil
-            }
+            if visibleArticleStoryID != story.id { paintedStoryID = nil }
         }
-        .onChange(of: container.libraryRevision) { _, _ in
-            reloadCachedArchiveIfAvailable()
-        }
+        .onChange(of: container.libraryRevision) { _, _ in reloadCachedArchiveIfAvailable() }
         .onChange(of: stageBox.stage) { _, newStage in
-            if newStage == nil {
-                reloadCachedArchiveIfAvailable()
-            }
+            if newStage == nil { reloadCachedArchiveIfAvailable() }
         }
     }
 
@@ -167,18 +160,16 @@ struct ArticleReaderView: View {
         let dir = activeDirectory
         switch viewMode {
         case .pdf:
-            if let pdfPath = resolvedArchive.pdfPath {
-                PDFKitView(fileURL: dir.appendingPathComponent(pdfPath))
-            }
+            if let pdfPath = resolvedArchive.pdfPath { PDFKitView(fileURL: dir.appendingPathComponent(pdfPath)) } else { renderedReaderArchive(resolvedArchive, dir: dir) }
         case .webArchive:
             if let waPath = resolvedArchive.webArchivePath {
                 OfflineHTMLWebView(
                     content: .webArchive(fileURL: dir.appendingPathComponent(waPath), originalURL: resolvedArchive.sourceURL),
-                    poolKey: story.id,
-                    backgroundColor: themeBackgroundUIColor,
-                    onLinkTapped: { tappedLinkURL = $0 },
-                    onFirstPaint: { markPainted() }
+                    poolKey: story.id, backgroundColor: themeBackgroundUIColor,
+                    onLinkTapped: { tappedLinkURL = $0 }, onFirstPaint: { markPainted() }
                 )
+            } else {
+                renderedReaderArchive(resolvedArchive, dir: dir)
             }
         case .reader:
             renderedReaderArchive(resolvedArchive, dir: dir)
@@ -282,11 +273,12 @@ private extension ArticleReaderView {
 
         let syncArchive = try? await container.repository.fetchArchive(storyID: story.id)
         let dir = container.fileStore.storyDirectoryURL(for: story.id)
-        archive = syncArchive
+        let validArchive = Self.archiveHasLocalFile(syncArchive, in: dir) ? syncArchive : nil
+        archive = validArchive
         storyDirectory = dir
-        selectDefaultViewMode(for: syncArchive)
+        selectDefaultViewMode(for: validArchive)
 
-        if syncArchive != nil {
+        if validArchive != nil {
             checkedStoryID = story.id
         } else if story.url != nil {
             visibleArticleStoryID = nil
@@ -388,6 +380,17 @@ private extension ArticleReaderView {
             || ["youtube.com", "youtu.be", "vimeo.com", "x.com", "twitter.com", "codepen.io", "observablehq.com", "figma.com"]
                 .contains { host.contains($0) }
         if openExternally { openURL(url) } else { tappedLinkURL = url }
+    }
+
+    static func archiveHasLocalFile(_ archive: ArchivedArticle?, in dir: URL) -> Bool {
+        guard let archive else { return false }
+        let fileManager = FileManager.default
+        if let pdf = archive.pdfPath, fileManager.fileExists(atPath: dir.appendingPathComponent(pdf).path) { return true }
+        if let webArchive = archive.webArchivePath, fileManager.fileExists(atPath: dir.appendingPathComponent(webArchive).path) { return true }
+        if let reader = archive.readerHTMLPath,
+           let html = try? String(contentsOf: dir.appendingPathComponent(reader), encoding: .utf8),
+           !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        return !archive.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func selectDefaultViewMode(for resolved: ArchivedArticle?) {

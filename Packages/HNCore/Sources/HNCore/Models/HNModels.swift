@@ -15,8 +15,8 @@ public enum FeedType: String, CaseIterable, Codable, Sendable, Identifiable {
         case .top: "Top"
         case .best: "Best"
         case .new: "New"
-        case .ask: "Ask HN"
-        case .show: "Show HN"
+        case .ask: "Ask"
+        case .show: "Show"
         case .jobs: "Jobs"
         }
     }

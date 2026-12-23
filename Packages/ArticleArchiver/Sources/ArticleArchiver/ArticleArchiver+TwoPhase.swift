@@ -118,17 +118,24 @@ extension ArticleArchiver {
             directory: dir,
             settings: settings
         )
-        cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: finalized.keptFilenames)
-
-        let readerData = Data(finalized.cleanHTML.utf8)
-        let readerURL = try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")
         let plainText = readabilityResult?.textContent.isEmpty == false
             ? readabilityResult!.textContent
             : finalized.bodyText
+        let hasUsableReaderBody = finalized.bodyText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 20
+            || finalized.cleanHTML.contains("<img")
 
         let capture = allowOnlineWebArchive && manifest.skipReadability != true
             ? await captureWebArchiveIfNeeded(url: manifest.sourceURL, storyID: storyID, plainText: plainText, settings: settings)
             : WebArchiveCaptureResult(filename: nil, bytes: 0, status: .readerCached)
+
+        guard hasUsableReaderBody || capture.filename != nil else {
+            cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: [])
+            return (nil, .failed)
+        }
+
+        let readerData = Data(finalized.cleanHTML.utf8)
+        let readerURL = try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")
+        cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: finalized.keptFilenames)
         let header = manifest.skipReadability == true
             ? NormalizedEditorialHeader(title: resolvedTitle, subtitle: manifest.presetExcerpt, author: manifest.presetByline)
             : await resolveFinalHeader(
@@ -136,15 +143,10 @@ extension ArticleArchiver {
             )
 
         let archived = ArchivedArticle(
-            storyID: storyID,
-            sourceURL: manifest.sourceURL,
-            extractedTitle: header.title,
-            byline: header.author,
-            excerpt: header.subtitle,
-            readerHTMLPath: readerURL.lastPathComponent,
-            webArchivePath: capture.filename,
-            plainText: plainText,
-            estimatedReadingMinutes: max(1, plainText.split(whereSeparator: \.isWhitespace).count / 220),
+            storyID: storyID, sourceURL: manifest.sourceURL, extractedTitle: header.title,
+            byline: header.author, excerpt: header.subtitle,
+            readerHTMLPath: readerURL.lastPathComponent, webArchivePath: capture.filename,
+            plainText: plainText, estimatedReadingMinutes: max(1, plainText.split(whereSeparator: \.isWhitespace).count / 220),
             byteSize: Int64(readerData.count) + stagedKeptImageBytes(in: dir, filenames: finalized.keptFilenames) + capture.bytes
         )
         return (archived, capture.status)

@@ -284,7 +284,7 @@ private extension DuoStoryDetailView {
         Divider()
 
         if let articleURL = story.url {
-            Button { openURL(articleURL) } label: { Label("Open Article in Browser", systemImage: "safari") }
+            Button { openURL(articleURL) } label: { Label("Open Link in Browser", systemImage: "safari") }
         }
         Button { openURL(story.hackerNewsWebURL) } label: {
             Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square")
