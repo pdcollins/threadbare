@@ -60,6 +60,8 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
     public var respectLowPowerMode: Bool = true
     public var respectLowDataMode: Bool = true
     public var stripTrackersBeforeArchive: Bool = true
+    public var enableOnDeviceIntelligenceCleaning: Bool = false
+    public var enableIntelligenceImageFiltering: Bool = true
     public var maxPDFSizeMB: Int = 15
     public var maxStorageBudgetMB: Int = 500
     public var mutedDomains: [String] = []

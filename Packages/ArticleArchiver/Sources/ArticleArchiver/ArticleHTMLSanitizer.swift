@@ -39,7 +39,6 @@ public enum ArticleHTMLSanitizer {
         for selector in chromeSelectors {
             _ = try? doc.select(selector).remove()
         }
-        try doc.select("picture source").remove()
         try stripAllNoiseAttributes(in: doc)
         try removeDuplicateTitleHeading(in: doc, articleTitle: articleTitle)
         try removeEmptyContainers(in: doc)
@@ -48,7 +47,7 @@ public enum ArticleHTMLSanitizer {
     /// Validates that downloaded bytes decode as a real raster image large enough to be article media
     /// (not a corrupt WebP, HTML error response, tracking pixel, or tiny UI icon).
     public static func isValidArticleImage(data: Data, url: URL) -> Bool {
-        guard data.count >= 1_024, data.count <= 8_000_000 else { return false }
+        guard data.count >= 1_024, data.count <= 18_000_000 else { return false }
 
         let filename = url.lastPathComponent.lowercased()
         if ignoredImageKeywords.contains(where: { filename.contains($0) }) {

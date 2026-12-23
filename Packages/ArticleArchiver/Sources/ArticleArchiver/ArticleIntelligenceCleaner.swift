@@ -1,0 +1,283 @@
+import Foundation
+import SwiftSoup
+
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
+
+public enum IntelligenceAvailability: Sendable, Equatable {
+    case available
+    case appleIntelligenceNotEnabled
+    case modelNotReady
+    case deviceNotEligible
+    case unsupportedOS
+
+    public var statusLabel: String {
+        switch self {
+        case .available: "Available On-Device"
+        case .appleIntelligenceNotEnabled: "Enable Apple Intelligence in iOS Settings"
+        case .modelNotReady: "Downloading On-Device Model..."
+        case .deviceNotEligible: "Device Not Eligible"
+        case .unsupportedOS: "Requires iOS 26+"
+        }
+    }
+
+    public var isAvailable: Bool { self == .available }
+}
+
+public struct NormalizedEditorialHeader: Sendable, Equatable {
+    public let title: String
+    public let subtitle: String?
+    public let author: String?
+}
+
+public struct EditorialImageVerdict: Sendable, Equatable {
+    public let keepAsEditorialImage: Bool
+    public let altText: String?
+}
+
+/// 100% on-device Apple Intelligence (`FoundationModels`) hybrid editorial cleaner.
+/// Never rewrites article prose (zero hallucination risk) — strictly acts as:
+/// 1. Junk-block index classifier (prunes newsletter nags, related-post blocks, author promos)
+/// 2. Uniform editorial header normalizer (clean title, deck/subtitle, byline)
+/// 3. iOS 27 multimodal image classifier & VoiceOver alt-text generator (`Attachment(imageURL:)`)
+public enum ArticleIntelligenceCleaner {
+    private static let suspiciousKeywords = [
+        "subscribe", "newsletter", "sign up", "follow us", "share this", "related",
+        "read more", "recommended", "cookie", "privacy policy", "sponsor", "advertisement",
+        "copyright", "all rights reserved", "table of contents", "join our", "listen to this"
+    ]
+
+    public static var availability: IntelligenceAvailability {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            switch SystemLanguageModel.default.availability {
+            case .available:
+                return .available
+            case let .unavailable(reason):
+                switch reason {
+                case .appleIntelligenceNotEnabled: return .appleIntelligenceNotEnabled
+                case .modelNotReady: return .modelNotReady
+                case .deviceNotEligible: return .deviceNotEligible
+                @unknown default: return .deviceNotEligible
+                }
+            }
+        }
+        #endif
+        return .unsupportedOS
+    }
+
+    /// Selects borderline top-level blocks (leading/trailing blocks + short promo-like blocks)
+    /// and returns only the indices classified as non-article junk to remove verbatim.
+    public static func pruneJunkBlocks(in doc: Document) async {
+        #if canImport(FoundationModels)
+        guard #available(iOS 26.0, *), availability == .available else { return }
+        guard let body = doc.body() else { return }
+
+        let children = body.children().array()
+        guard children.count >= 4 else { return }
+
+        let candidates = selectCandidateBlocks(from: children)
+        guard !candidates.isEmpty else { return }
+
+        let numberedSnippets = candidates.map { item in
+            "[\(item.index)] <\(item.tag)>: \(item.snippet)"
+        }.joined(separator: "\n")
+
+        let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+        let session = LanguageModelSession(
+            model: model,
+            instructions: Instructions(
+                """
+                You are an editorial HTML cleaner. Given numbered HTML blocks from an extracted web article,
+                return ONLY the integer indices of non-article junk blocks: newsletter signup prompts,
+                "Related Posts" / "Read Next" lists, share/social buttons, cookie/paywall notices,
+                navigation breadcrumbs, or generic author marketing bios.
+                NEVER flag real article paragraphs, quotes, code snippets, headings, or figures.
+                When in doubt, keep the block.
+                """
+            )
+        )
+
+        let prompt = """
+        Identify junk block indices to remove from these candidate blocks (return empty array if all are real article content):
+        \(numberedSnippets)
+        """
+
+        guard let response = try? await session.respond(to: prompt, generating: JunkBlockClassification.self) else {
+            return
+        }
+
+        let validCandidateIndices = Set(candidates.map(\.index))
+        let indicesToRemove = Set(response.content.junkBlockIndices)
+            .intersection(validCandidateIndices)
+            .sorted(by: >)
+
+        for idx in indicesToRemove where idx >= 0 && idx < children.count {
+            try? children[idx].remove()
+        }
+        #endif
+    }
+
+    /// Produces a clean, uniform Apple News-style editorial header when raw page metadata is noisy or missing.
+    public static func normalizeHeaderMetadata(
+        rawTitle: String,
+        existingByline: String?,
+        existingExcerpt: String?,
+        bodyPlainText: String
+    ) async -> NormalizedEditorialHeader {
+        let fallback = NormalizedEditorialHeader(
+            title: rawTitle,
+            subtitle: existingExcerpt,
+            author: existingByline
+        )
+        #if canImport(FoundationModels)
+        guard #available(iOS 26.0, *), availability == .available else { return fallback }
+
+        let headSample = String(bodyPlainText.prefix(1_600))
+        guard headSample.count >= 120 else { return fallback }
+
+        let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+        let session = LanguageModelSession(
+            model: model,
+            instructions: Instructions(
+                """
+                Extract uniform editorial header metadata strictly from the provided text.
+                - cleanTitle: Remove trailing site names (e.g. " | TechBlog", " - Medium"), keep exact article headline.
+                - subtitle: One crisp sentence deck/summary (max 140 chars) or nil if unnecessary.
+                - author: Clean author name only (no "By " prefix or dates), or nil if not clearly stated.
+                Never invent facts not present in the input.
+                """
+            )
+        )
+
+        let prompt = """
+        Raw title: \(rawTitle)
+        Existing byline: \(existingByline ?? "none")
+        Existing excerpt: \(existingExcerpt ?? "none")
+        Article opening text:
+        \(headSample)
+        """
+
+        guard let response = try? await session.respond(to: prompt, generating: EditorialHeaderResponse.self) else {
+            return fallback
+        }
+
+        let cleanTitle = response.content.cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSubtitle = response.content.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAuthor = response.content.author?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return NormalizedEditorialHeader(
+            title: cleanTitle.isEmpty ? rawTitle : cleanTitle,
+            subtitle: cleanSubtitle?.isEmpty == false ? cleanSubtitle : existingExcerpt,
+            author: cleanAuthor?.isEmpty == false ? cleanAuthor : existingByline
+        )
+        #else
+        return fallback
+        #endif
+    }
+
+    /// Uses iOS 27 multimodal `Attachment(imageURL:)` on-device to reject promo banners/icons
+    /// and generate concise VoiceOver alt-text descriptions when missing.
+    public static func classifyAndDescribeImage(
+        at fileURL: URL,
+        existingAlt: String?
+    ) async -> EditorialImageVerdict {
+        let trimmedAlt = existingAlt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultVerdict = EditorialImageVerdict(
+            keepAsEditorialImage: true,
+            altText: trimmedAlt?.isEmpty == false ? trimmedAlt : nil
+        )
+        #if canImport(FoundationModels)
+        guard #available(iOS 27.0, *), availability == .available else { return defaultVerdict }
+
+        let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
+        let session = LanguageModelSession(
+            model: model,
+            instructions: Instructions(
+                """
+                Evaluate an image extracted from a web article.
+                Set keepAsEditorialImage = false ONLY if it is clearly an ad banner, newsletter promo graphic,
+                social-share button graphic, website logo, or generic UI icon.
+                Set keepAsEditorialImage = true for all photos, charts, diagrams, screenshots, illustrations, and artwork.
+                Provide a concise, objective one-sentence altText description suitable for VoiceOver.
+                """
+            )
+        )
+
+        guard let response = try? await session.respond(generating: ImageEditorialResponse.self, prompt: {
+            Attachment(imageURL: fileURL)
+            "Classify whether this image is real editorial content and provide concise alt text."
+        }) else {
+            return defaultVerdict
+        }
+
+        let generatedAlt = response.content.conciseAltText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalAlt = (trimmedAlt?.isEmpty == false ? trimmedAlt : nil) ?? (generatedAlt.isEmpty ? nil : generatedAlt)
+        return EditorialImageVerdict(
+            keepAsEditorialImage: response.content.keepAsEditorialImage,
+            altText: finalAlt
+        )
+        #else
+        return defaultVerdict
+        #endif
+    }
+
+    static func selectCandidateBlocks(from elements: [Element]) -> [CandidateBlock] {
+        var result: [CandidateBlock] = []
+        let total = elements.count
+
+        for (index, element) in elements.enumerated() {
+            let text = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= 320 else { continue }
+            let hasImage = ((try? element.select("img").isEmpty()) == false)
+            guard !hasImage else { continue }
+
+            let isEdgeBlock = index < 4 || index >= total - 5
+            let lower = text.lowercased()
+            let hasSuspiciousKeyword = suspiciousKeywords.contains { lower.contains($0) }
+
+            if isEdgeBlock || hasSuspiciousKeyword {
+                let snippet = String(text.prefix(160))
+                result.append(CandidateBlock(index: index, tag: element.tagName().lowercased(), snippet: snippet))
+            }
+            if result.count >= 12 { break }
+        }
+        return result
+    }
+}
+
+struct CandidateBlock: Sendable {
+    let index: Int
+    let tag: String
+    let snippet: String
+}
+
+#if canImport(FoundationModels)
+@available(iOS 26.0, *)
+@Generable
+private struct JunkBlockClassification {
+    @Guide(description: "Integer indices of non-article junk blocks to strip; empty if none.")
+    var junkBlockIndices: [Int]
+}
+
+@available(iOS 26.0, *)
+@Generable
+private struct EditorialHeaderResponse {
+    @Guide(description: "Clean article headline without trailing website branding.")
+    var cleanTitle: String
+    @Guide(description: "Optional concise one-sentence subtitle or deck, max 140 characters.")
+    var subtitle: String?
+    @Guide(description: "Clean author name without 'By' prefix, or nil if unknown.")
+    var author: String?
+}
+
+@available(iOS 27.0, *)
+@Generable
+private struct ImageEditorialResponse {
+    @Guide(description: "True if this is an editorial photo, diagram, chart, or screenshot; false if an ad, logo, or UI icon.")
+    var keepAsEditorialImage: Bool
+    @Guide(description: "Concise one-sentence objective VoiceOver description of the image.")
+    var conciseAltText: String
+}
+#endif

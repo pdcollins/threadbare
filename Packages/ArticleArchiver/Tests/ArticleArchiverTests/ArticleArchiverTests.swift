@@ -93,6 +93,48 @@ import Testing
     #expect(hero?.absoluteString == "https://example.com/images/hero.png")
 }
 
+@Test func resolvesHighestResolutionImageCandidatesFromPictureSrcsetAndAnchor() throws {
+    let html = """
+    <a href="https://example.com/full-diagram.png">
+      <picture>
+        <source srcset="https://example.com/small.jpg 400w, https://example.com/ultra.jpg 2400w" />
+        <img src="https://example.com/thumb.jpg" data-orig-file="https://example.com/master.png" srcset="https://example.com/med.jpg 800w, https://example.com/large.jpg 1600w" />
+      </picture>
+    </a>
+    """
+    let doc = try SwiftSoup.parse(html, "https://example.com/post")
+    let img = try #require(try doc.select("img").first())
+    let candidates = ArticleArchiver.resolveFullResImageCandidates(
+        for: img,
+        baseURL: URL(string: "https://example.com/post")!
+    )
+    #expect(candidates.first?.absoluteString == "https://example.com/master.png")
+    #expect(candidates.contains { $0.absoluteString == "https://example.com/ultra.jpg" })
+    #expect(candidates.contains { $0.absoluteString == "https://example.com/large.jpg" })
+    let ultraIndex = try #require(candidates.firstIndex { $0.absoluteString == "https://example.com/ultra.jpg" })
+    let smallIndex = try #require(candidates.firstIndex { $0.absoluteString == "https://example.com/small.jpg" })
+    #expect(ultraIndex < smallIndex)
+}
+
+@Test func intelligenceCleanerSelectsBorderlinePromoBlocksNotLongProse() throws {
+    let html = """
+    <body>
+      <p>Subscribe to our weekly newsletter for more AI updates!</p>
+      <p>This is a substantial body paragraph of real journalism explaining the engineering tradeoffs behind reusable orbital launch vehicles and propellant management during re-entry, exceeding three hundred and fifty characters of authentic prose so the candidate selector must never consider pruning it from the article under any circumstances.</p>
+      <figure><img src="img_0.jpg" /></figure>
+      <p>Related Posts: Check out our top 10 links</p>
+    </body>
+    """
+    let doc = try SwiftSoup.parse(html)
+    let children = doc.body()?.children().array() ?? []
+    let candidates = ArticleIntelligenceCleaner.selectCandidateBlocks(from: children)
+    let indices = Set(candidates.map(\.index))
+    #expect(indices.contains(0))
+    #expect(indices.contains(3))
+    #expect(!indices.contains(1))
+    #expect(!indices.contains(2))
+}
+
 @Test func downloadSettingsDefaultsAndByteCalculations() throws {
     let settings = DownloadSettings()
     #expect(settings.maxPDFBytes == 15 * 1_024 * 1_024)

@@ -13,6 +13,12 @@ struct LocalizationContext: Sendable {
     let settings: DownloadSettings
 }
 
+struct DownloadedImageAsset: Sendable {
+    let sourceURL: URL
+    let fileURL: URL
+    let bytes: Int64
+}
+
 struct LocalizedHTMLResult: Sendable {
     let cleanHTML: String
     let plainText: String
@@ -184,13 +190,19 @@ public actor ArticleArchiver {
 
         let wordCount = effectivePlainText.split(whereSeparator: \.isWhitespace).count
         let readingMinutes = max(1, wordCount / 220)
+        let header = await resolveFinalHeader(
+            rawTitle: resolvedTitle,
+            readability: readabilityResult,
+            plainText: effectivePlainText,
+            settings: settings
+        )
 
         let archived = ArchivedArticle(
             storyID: storyID,
             sourceURL: url,
-            extractedTitle: resolvedTitle,
-            byline: readabilityResult?.byline,
-            excerpt: readabilityResult?.excerpt,
+            extractedTitle: header.title,
+            byline: header.author,
+            excerpt: header.subtitle,
             readerHTMLPath: readerURL.lastPathComponent,
             webArchivePath: webArchiveFilename,
             plainText: effectivePlainText,
@@ -198,5 +210,22 @@ public actor ArticleArchiver {
             byteSize: Int64(readerData.count) + localized.imageBytes + webArchiveBytes
         )
         return (archived, finalStatus)
+    }
+
+    private func resolveFinalHeader(
+        rawTitle: String,
+        readability: ReadabilityExtraction?,
+        plainText: String,
+        settings: DownloadSettings
+    ) async -> NormalizedEditorialHeader {
+        if settings.enableOnDeviceIntelligenceCleaning {
+            return await ArticleIntelligenceCleaner.normalizeHeaderMetadata(
+                rawTitle: rawTitle,
+                existingByline: readability?.byline,
+                existingExcerpt: readability?.excerpt,
+                bodyPlainText: plainText
+            )
+        }
+        return NormalizedEditorialHeader(title: rawTitle, subtitle: readability?.excerpt, author: readability?.byline)
     }
 }
