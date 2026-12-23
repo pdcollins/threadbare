@@ -1,3 +1,4 @@
+import ArticleArchiver
 import AudioReader
 import ExportKit
 import HNCore
@@ -19,8 +20,11 @@ struct ArticleReaderView: View {
     @State private var epubURL: URL?
     @State private var markdownExportText: String = ""
     @State private var isDownloading = false
+    @State private var downloadFailedOffline = false
     @State private var showThemeSheet = false
     @State private var showHighlightSheet = false
+    @State private var tappedLinkURL: URL?
+    @State private var safariSheetURL: URL?
 
     enum ReaderDisplayMode: String, CaseIterable, Identifiable {
         case reader = "Reader"
@@ -36,19 +40,12 @@ struct ArticleReaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if currentStatus == .commentsOnlyPaywalled && story.url != nil {
-                HStack(spacing: 8) {
-                    Image(systemName: "lock.doc")
-                    Text("Site blocked offline fetch or requires login. HN comments are cached offline.")
-                        .font(.caption)
-                    Spacer()
-                }
-                .padding(10)
-                .background(.orange.opacity(0.15))
+            if currentStatus == .commentsOnlyPaywalled && story.url != nil && archive == nil {
+                paywallBanner
             }
-
             readerBody
         }
+        .background(container.typography.theme.swiftUIBackgroundColor ?? Color(.systemBackground))
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if archive?.webArchivePath != nil && archive?.readerHTMLPath != nil {
@@ -61,94 +58,62 @@ struct ArticleReaderView: View {
                 }
             }
             ToolbarItemGroup(placement: .secondaryAction) {
-                Button {
-                    let text = archive?.plainText ?? story.textHTML ?? story.title
-                    audioReader.play(storyTitle: story.title, plainText: text)
-                } label: {
-                    Label("Listen Offline", systemImage: "headphones")
-                }
-
-                Button {
-                    let text = archive?.plainText ?? story.textHTML ?? story.title
-                    audioReader.enqueue(storyTitle: story.title, plainText: text)
-                } label: {
-                    Label("Add to Audio Queue", systemImage: "text.badge.plus")
-                }
-
-                Button {
-                    showThemeSheet = true
-                } label: {
-                    Label("Typography & Theme", systemImage: "textformat.size")
-                }
-
-                Button {
-                    showHighlightSheet = true
-                } label: {
-                    Label("Save Highlight / Note", systemImage: "highlighter")
-                }
-
-                if let pdfURL = cachedPDFURL {
-                    ShareLink(item: pdfURL) {
-                        Label("Send PDF to Apple Books", systemImage: "book")
-                    }
-                } else if let epubURL {
-                    ShareLink(item: epubURL) {
-                        Label("Send EPUB to Apple Books", systemImage: "book")
-                    }
-                } else {
-                    Button {
-                        Task { await prepareEPUB() }
-                    } label: {
-                        Label("Export to Apple Books (EPUB)", systemImage: "book")
-                    }
-                }
-
-                ShareLink(item: markdownExportText) {
-                    Label("Export as Markdown", systemImage: "doc.plaintext")
-                }
-
-                if let articleURL = story.url {
-                    Button {
-                        openURL(articleURL)
-                    } label: {
-                        Label("Open Original Article in Safari", systemImage: "safari")
-                    }
-                }
-
-                Button {
-                    openURL(story.hackerNewsWebURL)
-                } label: {
-                    Label("Open on HN to Vote / Reply", systemImage: "arrow.up.right.square")
-                }
+                readerMenuActions
             }
         }
-        .sheet(isPresented: $showThemeSheet) {
-            ReaderThemeSheet()
-        }
+        .sheet(isPresented: $showThemeSheet) { ReaderThemeSheet() }
         .sheet(isPresented: $showHighlightSheet) {
-            HighlightComposerSheet(storyID: story.id) {
-                await refreshMarkdownExport()
-            }
+            HighlightComposerSheet(storyID: story.id) { await refreshMarkdownExport() }
         }
-        .task(id: story.id) {
-            currentStatus = story.offlineStatus
-            epubURL = nil
-            archive = try? await container.repository.fetchArchive(storyID: story.id)
-            storyDirectory = try? await container.fileStore.storyDirectory(for: story.id)
-            selectDefaultViewMode()
-            await refreshMarkdownExport()
-            try? await container.repository.markRead(storyID: story.id)
-        }
+        .sheet(item: $tappedLinkURL) { linkURL in LinkedArticleReaderSheet(url: linkURL) }
+        .sheet(item: $safariSheetURL) { url in SafariSheetView(url: url).ignoresSafeArea() }
+        .task(id: story.id) { await loadOrDownloadOnTheFly() }
     }
 
-    private func selectDefaultViewMode() {
-        if archive?.pdfPath != nil {
-            viewMode = .pdf
-        } else if archive?.readerHTMLPath != nil {
-            viewMode = .reader
-        } else if archive?.webArchivePath != nil {
-            viewMode = .webArchive
+    @ViewBuilder
+    private var readerMenuActions: some View {
+        Button {
+            let text = archive?.plainText ?? story.textHTML ?? story.title
+            audioReader.play(storyTitle: story.title, plainText: text)
+        } label: { Label("Listen Offline", systemImage: "headphones") }
+
+        Button {
+            let text = archive?.plainText ?? story.textHTML ?? story.title
+            audioReader.enqueue(storyTitle: story.title, plainText: text)
+        } label: { Label("Add to Audio Queue", systemImage: "text.badge.plus") }
+
+        Button { showThemeSheet = true } label: { Label("Typography & Theme", systemImage: "textformat.size") }
+        Button { showHighlightSheet = true } label: { Label("Save Highlight / Note", systemImage: "highlighter") }
+
+        if let pdfURL = cachedPDFURL {
+            ShareLink(item: pdfURL) { Label("Send PDF to Apple Books", systemImage: "book") }
+        } else if let epubURL {
+            ShareLink(item: epubURL) { Label("Send EPUB to Apple Books", systemImage: "book") }
+        } else {
+            Button { Task { await prepareEPUB() } } label: { Label("Export to Apple Books (EPUB)", systemImage: "book") }
         }
+
+        ShareLink(item: markdownExportText) { Label("Export as Markdown", systemImage: "doc.plaintext") }
+
+        if let articleURL = story.url {
+            Button { safariSheetURL = articleURL } label: { Label("Open Original in In-App Safari", systemImage: "safari") }
+        }
+        Button { openURL(story.hackerNewsWebURL) } label: { Label("Open on HN to Vote / Reply", systemImage: "arrow.up.right.square") }
+    }
+
+    private var paywallBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "lock.doc").foregroundStyle(.orange)
+            Text("Site blocked offline extraction. Comments are cached offline.")
+                .font(.caption).lineLimit(2)
+            Spacer()
+            if let articleURL = story.url {
+                Button("Safari") { safariSheetURL = articleURL }
+                    .font(.caption.bold()).buttonStyle(.bordered).controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(.orange.opacity(0.14))
     }
 
     @ViewBuilder
@@ -162,80 +127,99 @@ struct ArticleReaderView: View {
             case .webArchive:
                 if let waPath = archive.webArchivePath {
                     OfflineHTMLWebView(
-                        content: .webArchive(
-                            fileURL: dir.appendingPathComponent(waPath),
-                            originalURL: archive.sourceURL
-                        )
+                        content: .webArchive(fileURL: dir.appendingPathComponent(waPath), originalURL: archive.sourceURL),
+                        onLinkTapped: { tappedLinkURL = $0 }
                     )
                 }
             case .reader:
                 if let htmlPath = archive.readerHTMLPath,
                    let rawHTML = try? String(contentsOf: dir.appendingPathComponent(htmlPath), encoding: .utf8) {
                     let styled = container.typography.wrapReaderHTML(
-                        title: archive.extractedTitle,
-                        byline: archive.byline,
+                        metadata: ReaderArticleMetadata(
+                            title: archive.extractedTitle,
+                            domain: story.domain,
+                            byline: archive.byline ?? "by \(story.author)",
+                            excerpt: archive.excerpt,
+                            readingMinutes: archive.estimatedReadingMinutes,
+                            score: story.score,
+                            posterNoteHTML: story.textHTML
+                        ),
                         bodyHTML: rawHTML
                     )
-                    OfflineHTMLWebView(content: .readerHTML(html: styled, baseDirectory: dir))
+                    OfflineHTMLWebView(content: .readerHTML(html: styled, baseDirectory: dir), onLinkTapped: { tappedLinkURL = $0 })
                 }
             }
+        } else if isDownloading {
+            ArticleEditorialLoadingView(story: story)
         } else if let selfText = story.textHTML, !selfText.isEmpty {
             let styled = container.typography.wrapReaderHTML(
-                title: story.title,
-                byline: "by \(story.author) — \(story.score) points",
+                metadata: ReaderArticleMetadata(
+                    title: story.title,
+                    domain: story.domain ?? "Hacker News",
+                    byline: "by \(story.author)",
+                    score: story.score
+                ),
                 bodyHTML: selfText
             )
             OfflineHTMLWebView(
-                content: .readerHTML(
-                    html: styled,
-                    baseDirectory: storyDirectory ?? FileManager.default.temporaryDirectory
-                )
+                content: .readerHTML(html: styled, baseDirectory: storyDirectory ?? FileManager.default.temporaryDirectory),
+                onLinkTapped: { tappedLinkURL = $0 }
             )
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(story.title)
-                        .font(.title2.bold())
-                        .accessibilityAddTraits(.isHeader)
-                    if let domain = story.domain {
-                        Text(domain).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    ContentUnavailableView {
-                        Label("Not Archived Offline Yet", systemImage: "arrow.down.circle")
-                    } description: {
-                        Text("Download this story to read it offline with images, audio narration, and Apple Books EPUB export.")
-                    } actions: {
-                        Button {
-                            Task { await downloadNow() }
-                        } label: {
-                            if isDownloading {
-                                ProgressView()
-                            } else {
-                                Text("Download Now")
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(isDownloading)
-                    }
-                }
-                .padding()
-            }
+            ArticleOfflineFallbackView(
+                story: story,
+                isOfflineError: downloadFailedOffline,
+                onRetry: { Task { await downloadOnDemand() } },
+                onOpenSafari: { safariSheetURL = $0 }
+            )
         }
     }
 
-    private func downloadNow() async {
-        isDownloading = true
-        defer { isDownloading = false }
-        if let status = try? await container.syncCoordinator.archiveSingleStory(
-            story,
-            settings: container.downloadSettings
-        ) {
-            currentStatus = status
-        }
+    private func loadOrDownloadOnTheFly() async {
+        currentStatus = story.offlineStatus
+        epubURL = nil
+        downloadFailedOffline = false
         archive = try? await container.repository.fetchArchive(storyID: story.id)
         storyDirectory = try? await container.fileStore.storyDirectory(for: story.id)
         selectDefaultViewMode()
-        container.notifyLibraryChanged()
+        await refreshMarkdownExport()
+        try? await container.repository.markRead(storyID: story.id)
+
+        if archive == nil, story.url != nil {
+            await downloadOnDemand()
+        }
+    }
+
+    private func downloadOnDemand() async {
+        guard !isDownloading else { return }
+        isDownloading = true
+        downloadFailedOffline = false
+        defer { isDownloading = false }
+
+        var interactiveSettings = container.downloadSettings
+        interactiveSettings.wifiOnly = false
+        interactiveSettings.respectLowDataMode = false
+
+        do {
+            let status = try await container.syncCoordinator.archiveSingleStory(story, settings: interactiveSettings)
+            currentStatus = status
+            archive = try? await container.repository.fetchArchive(storyID: story.id)
+            storyDirectory = try? await container.fileStore.storyDirectory(for: story.id)
+            selectDefaultViewMode()
+            container.notifyLibraryChanged()
+        } catch {
+            downloadFailedOffline = true
+        }
+    }
+
+    private func selectDefaultViewMode() {
+        if archive?.pdfPath != nil {
+            viewMode = .pdf
+        } else if archive?.readerHTMLPath != nil {
+            viewMode = .reader
+        } else if archive?.webArchivePath != nil {
+            viewMode = .webArchive
+        }
     }
 
     private func prepareEPUB() async {
@@ -258,97 +242,5 @@ struct ArticleReaderView: View {
     private func refreshMarkdownExport() async {
         let storyHighlights = (try? await container.repository.fetchHighlights(storyID: story.id)) ?? []
         markdownExportText = MarkdownExporter().exportNotes(story: story, highlights: storyHighlights)
-    }
-}
-
-private struct HighlightComposerSheet: View {
-    let storyID: Int
-    let onSaved: () async -> Void
-
-    @Environment(AppContainer.self) private var container
-    @Environment(\.dismiss) private var dismiss
-    @State private var quote = ""
-    @State private var note = ""
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Quoted Passage") {
-                    TextEditor(text: $quote).frame(minHeight: 80)
-                }
-                Section("Personal Note (Optional)") {
-                    TextField("Add note...", text: $note)
-                }
-            }
-            .navigationTitle("Save Highlight")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        Task {
-                            let highlight = ReadingHighlight(
-                                storyID: storyID,
-                                quotedText: quote,
-                                note: note.isEmpty ? nil : note
-                            )
-                            try? await container.repository.saveHighlight(highlight)
-                            await onSaved()
-                            dismiss()
-                        }
-                    }
-                    .disabled(quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-    }
-}
-
-private struct ReaderThemeSheet: View {
-    @Environment(AppContainer.self) private var container
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        @Bindable var bindable = container
-        NavigationStack {
-            Form {
-                Picker("Theme", selection: $bindable.typography.theme) {
-                    ForEach(ReaderColorTheme.allCases) { themeChoice in
-                        Text(themeChoice.label).tag(themeChoice)
-                    }
-                }
-                Picker("Font", selection: $bindable.typography.font) {
-                    ForEach(ReaderFontChoice.allCases) { fontChoice in
-                        Text(fontChoice.label).tag(fontChoice)
-                    }
-                }
-                Stepper(
-                    "Size: \(Int(bindable.typography.baseFontSizePt)) pt",
-                    value: $bindable.typography.baseFontSizePt,
-                    in: 13...30,
-                    step: 1
-                )
-                Stepper(
-                    "Line Height: \(String(format: "%.2f", bindable.typography.lineHeightMultiplier))×",
-                    value: $bindable.typography.lineHeightMultiplier,
-                    in: 1.2...2.2,
-                    step: 0.1
-                )
-                Stepper(
-                    "Letter Spacing: \(String(format: "%.1f", bindable.typography.letterSpacingPt)) pt",
-                    value: $bindable.typography.letterSpacingPt,
-                    in: 0.0...2.0,
-                    step: 0.2
-                )
-            }
-            .navigationTitle("Reader Typography")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .presentationDetents([.medium])
     }
 }

@@ -4,8 +4,8 @@ import SwiftUI
 /// Collapsible Hacker News discussion view with:
 /// - Persisted collapsed state in SQLite & hidden reply counts
 /// - "Collapse Thread from Any Reply"
-/// - Quoted-text styling & relative timestamps
-/// - Real next-root-comment index navigation
+/// - Quoted-text styling, tappable links, & compact timestamps
+/// - Translucent Liquid Glass next-root-comment button with bottom scroll margin
 /// - Custom VoiceOver "Top-Level Comments" rotor & explicit reply-depth/age labels
 struct CommentTreeView: View {
     let story: Story
@@ -27,10 +27,11 @@ struct CommentTreeView: View {
                 if !comments.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        TextField("Filter comments", text: $threadFilter)
+                        TextField("Filter \(comments.count) comments", text: $threadFilter)
                             .textFieldStyle(.plain)
-                            .font(.callout)
+                            .font(.subheadline)
                         if !threadFilter.isEmpty {
                             Button {
                                 threadFilter = ""
@@ -43,7 +44,9 @@ struct CommentTreeView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(Color.secondary.opacity(0.1))
+                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
                 }
 
                 List {
@@ -56,6 +59,7 @@ struct CommentTreeView: View {
                             onToggleCollapse: { toggleCollapse(entry.comment.id) }
                         )
                         .id(entry.comment.id)
+                        .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
                         .swipeActions(edge: .trailing) {
                             Button {
                                 collapseRootFor(entry.comment)
@@ -67,10 +71,11 @@ struct CommentTreeView: View {
                     }
                 }
                 .listStyle(.plain)
+                .contentMargins(.bottom, 76, for: .scrollContent)
                 .overlay {
                     if comments.isEmpty {
                         ContentUnavailableView(
-                            "No Comments Cached Yet",
+                            "No Comments Yet",
                             systemImage: "bubble.left.and.bubble.right",
                             description: Text("Comments will appear here once loaded or archived offline.")
                         )
@@ -92,10 +97,16 @@ struct CommentTreeView: View {
                                 withAnimation { proxy.scrollTo(target.id, anchor: .top) }
                             }
                         } label: {
-                            Image(systemName: "chevron.down.circle.fill")
-                                .font(.title)
-                                .padding()
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 44, height: 44)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                                .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
                         }
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 16)
                         .accessibilityLabel("Jump to next top-level comment")
                     }
                 }
@@ -179,35 +190,47 @@ private struct CommentRowView: View {
 
     private static let depthColors: [Color] = [.orange, .blue, .green, .purple, .pink, .teal]
 
+    private var compactAge: String {
+        let seconds = max(0, Int(Date.now.timeIntervalSince(comment.createdAt)))
+        if seconds < 3600 { return "\(max(1, seconds / 60))m" }
+        if seconds < 86_400 { return "\(seconds / 3600)h" }
+        return "\(seconds / 86_400)d"
+    }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: 10) {
             if comment.depth > 0 {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Self.depthColors[comment.depth % Self.depthColors.count])
-                    .frame(width: 3)
-                    .padding(.leading, CGFloat(min(comment.depth, 6) * 12))
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(Self.depthColors[comment.depth % Self.depthColors.count].opacity(0.85))
+                    .frame(width: 2.5)
+                    .padding(.leading, CGFloat(min(comment.depth, 5) * 10))
                     .accessibilityHidden(true)
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(comment.author)
-                        .font(.caption.bold())
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(isOP ? .orange : (comment.isDeleted ? .secondary : .primary))
                     if isOP {
                         Text("OP")
-                            .font(.caption2.bold())
-                            .padding(.horizontal, 4)
-                            .background(.orange.opacity(0.2), in: Capsule())
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(.orange.opacity(0.16), in: Capsule())
                     }
-                    Text(comment.createdAt, format: .relative(presentation: .numeric))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    Text(compactAge)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
                     Spacer()
                     if isCollapsed {
-                        Text(hiddenDescendantCount > 0 ? "+\(hiddenDescendantCount) hidden" : "Collapsed")
-                            .font(.caption2)
+                        Text(hiddenDescendantCount > 0 ? "+\(hiddenDescendantCount)" : "Collapsed")
+                            .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(.tertiarySystemFill), in: Capsule())
                     }
                 }
                 if !isCollapsed {
@@ -229,22 +252,24 @@ private struct CommentRowView: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
                 if paragraph.hasPrefix(">") {
                     HStack(alignment: .top, spacing: 8) {
                         RoundedRectangle(cornerRadius: 1.5)
                             .fill(Color.orange.opacity(0.65))
-                            .frame(width: 3)
+                            .frame(width: 2.5)
                         Text(paragraph.dropFirst().trimmingCharacters(in: .whitespaces))
-                            .font(.callout)
+                            .font(.subheadline)
                             .italic()
                             .foregroundStyle(.secondary)
+                            .lineSpacing(3)
                     }
                     .padding(.vertical, 2)
                 } else {
                     Text(paragraph)
-                        .font(.callout)
+                        .font(.subheadline)
+                        .lineSpacing(3)
                         .foregroundStyle(comment.isDeleted ? .secondary : .primary)
                 }
             }

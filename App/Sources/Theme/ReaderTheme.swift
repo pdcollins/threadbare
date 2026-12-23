@@ -22,17 +22,52 @@ public enum ReaderColorTheme: String, CaseIterable, Codable, Sendable, Identifia
     public var backgroundHex: String {
         switch self {
         case .system, .light: "#FFFFFF"
-        case .sepia: "#F8F1E3"
-        case .dark: "#1C1C1E"
+        case .sepia: "#F7F0E2"
+        case .dark: "#141416"
         case .trueBlackOLED: "#000000"
         }
     }
 
     public var textHex: String {
         switch self {
-        case .system, .light: "#1C1C1E"
-        case .sepia: "#3B2F23"
-        case .dark, .trueBlackOLED: "#F2F2F7"
+        case .system, .light: "#1A1A1D"
+        case .sepia: "#362A1E"
+        case .dark, .trueBlackOLED: "#EDEDEF"
+        }
+    }
+
+    public var secondaryTextHex: String {
+        switch self {
+        case .system, .light: "#636366"
+        case .sepia: "#72614E"
+        case .dark, .trueBlackOLED: "#98989F"
+        }
+    }
+
+    public var surfaceHex: String {
+        switch self {
+        case .system, .light: "#F5F5F7"
+        case .sepia: "#EFE5D2"
+        case .dark: "#1E1E22"
+        case .trueBlackOLED: "#111113"
+        }
+    }
+
+    public var hairlineHex: String {
+        switch self {
+        case .system, .light: "rgba(0,0,0,0.10)"
+        case .sepia: "rgba(54,42,30,0.14)"
+        case .dark, .trueBlackOLED: "rgba(255,255,255,0.12)"
+        }
+    }
+
+    public var swiftUIBackgroundColor: Color? {
+        switch self {
+        case .system: nil
+        case .light: Color(red: 1, green: 1, blue: 1)
+        case .sepia: Color(red: 0.969, green: 0.941, blue: 0.886)
+        case .dark: Color(red: 0.078, green: 0.078, blue: 0.086)
+        case .trueBlackOLED: .black
         }
     }
 }
@@ -56,11 +91,39 @@ public enum ReaderFontChoice: String, CaseIterable, Codable, Sendable, Identifia
 
     public var cssFontFamily: String {
         switch self {
-        case .systemSans: "-apple-system, BlinkMacSystemFont, sans-serif"
-        case .newYorkSerif: "NewYork-Regular, Georgia, serif"
-        case .sfMono: "ui-monospace, SFMono-Regular, Menlo, monospace"
+        case .systemSans: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif"
+        case .newYorkSerif: "'New York', ui-serif, Georgia, serif"
+        case .sfMono: "ui-monospace, 'SF Mono', Menlo, monospace"
         case .dyslexiaFriendly: "'Atkinson Hyperlegible', 'OpenDyslexic', -apple-system, sans-serif"
         }
+    }
+}
+
+public struct ReaderArticleMetadata: Sendable {
+    public let title: String
+    public let domain: String?
+    public let byline: String?
+    public let excerpt: String?
+    public let readingMinutes: Int?
+    public let score: Int?
+    public let posterNoteHTML: String?
+
+    public init(
+        title: String,
+        domain: String? = nil,
+        byline: String? = nil,
+        excerpt: String? = nil,
+        readingMinutes: Int? = nil,
+        score: Int? = nil,
+        posterNoteHTML: String? = nil
+    ) {
+        self.title = title
+        self.domain = domain
+        self.byline = byline
+        self.excerpt = excerpt
+        self.readingMinutes = readingMinutes
+        self.score = score
+        self.posterNoteHTML = posterNoteHTML
     }
 }
 
@@ -68,19 +131,24 @@ public struct ReaderTypographySettings: Codable, Sendable, Equatable {
     public var theme: ReaderColorTheme = .system
     public var font: ReaderFontChoice = .newYorkSerif
     public var baseFontSizePt: Double = 18
-    public var lineHeightMultiplier: Double = 1.65
+    public var lineHeightMultiplier: Double = 1.62
     public var letterSpacingPt: Double = 0.0
 
     public init() {}
 
     public func wrapReaderHTML(title: String, byline: String?, bodyHTML: String) -> String {
-        let systemDarkCSS = theme == .system ? """
-          @media (prefers-color-scheme: dark) {
-            body { background-color: #1C1C1E; color: #F2F2F7; }
-          }
-        """ : ""
-        let safeTitle = Self.escapeHTML(title)
-        let bylineHTML = byline.map { "<p><em>\(Self.escapeHTML($0))</em></p>" } ?? ""
+        wrapReaderHTML(metadata: ReaderArticleMetadata(title: title, byline: byline), bodyHTML: bodyHTML)
+    }
+
+    public func wrapReaderHTML(metadata: ReaderArticleMetadata, bodyHTML: String) -> String {
+        let safeTitle = Self.escapeHTML(metadata.title)
+        let eyebrowHTML = metadata.domain.map {
+            "<div class=\"tb-eyebrow\">\(Self.escapeHTML($0.uppercased()))</div>"
+        } ?? ""
+        let deckHTML = Self.makeDeckHTML(excerpt: metadata.excerpt, title: metadata.title)
+        let metaRowHTML = Self.makeMetaRowHTML(metadata: metadata)
+        let posterNoteBlock = Self.makePosterNoteHTML(metadata.posterNoteHTML)
+        let stylesheet = ReaderStylesheet.css(for: self)
 
         return """
         <!DOCTYPE html>
@@ -89,33 +157,49 @@ public struct ReaderTypographySettings: Codable, Sendable, Equatable {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0" />
         <style>
-          :root { color-scheme: light dark; }
-          body {
-            background-color: \(theme.backgroundHex);
-            color: \(theme.textHex);
-            font-family: \(font.cssFontFamily);
-            font-size: \(Int(baseFontSizePt))px;
-            line-height: \(String(format: "%.2f", lineHeightMultiplier));
-            letter-spacing: \(String(format: "%.2f", letterSpacingPt))px;
-            max-width: 70ch;
-            margin: 0 auto;
-            padding: 20px 18px 80px;
-            word-wrap: break-word;
-          }
-        \(systemDarkCSS)
-          img, figure, video { max-width: 100%; height: auto; border-radius: 8px; }
-          pre, code { font-family: ui-monospace, Menlo, monospace; font-size: 0.88em; overflow-x: auto; }
-          pre { padding: 12px; border-radius: 8px; background: rgba(128,128,128,0.14); }
-          blockquote { border-left: 3px solid #FF6600; margin-left: 0; padding-left: 14px; opacity: 0.9; }
-          a { color: #FF6600; }
+        \(stylesheet)
         </style>
         </head>
         <body>
-          <h1>\(safeTitle)</h1>
-          \(bylineHTML)
-          \(bodyHTML)
+          <header class="tb-masthead">
+            \(eyebrowHTML)
+            <h1 class="tb-title">\(safeTitle)</h1>
+            \(deckHTML)
+            \(metaRowHTML)
+          </header>
+          \(posterNoteBlock)
+          <article class="tb-body">
+            \(bodyHTML)
+          </article>
         </body>
         </html>
+        """
+    }
+
+    private static func makeDeckHTML(excerpt: String?, title: String) -> String {
+        guard let excerpt = excerpt?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !excerpt.isEmpty,
+              excerpt.lowercased() != title.lowercased() else { return "" }
+        return "<p class=\"tb-deck\">\(escapeHTML(excerpt))</p>"
+    }
+
+    private static func makeMetaRowHTML(metadata: ReaderArticleMetadata) -> String {
+        var parts: [String] = []
+        if let byline = metadata.byline?.trimmingCharacters(in: .whitespacesAndNewlines), !byline.isEmpty {
+            parts.append(escapeHTML(byline))
+        }
+        if let minutes = metadata.readingMinutes { parts.append("\(minutes) min read") }
+        if let score = metadata.score, score > 0 { parts.append("▲ \(score)") }
+        return parts.isEmpty ? "" : "<div class=\"tb-meta\">\(parts.joined(separator: " &middot; "))</div>"
+    }
+
+    private static func makePosterNoteHTML(_ noteHTML: String?) -> String {
+        guard let noteHTML, !noteHTML.isEmpty else { return "" }
+        return """
+        <aside class="tb-poster-note">
+          <div class="tb-note-label">POSTER NOTE &amp; LINKS</div>
+          \(noteHTML)
+        </aside>
         """
     }
 

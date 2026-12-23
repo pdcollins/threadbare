@@ -18,7 +18,7 @@ struct StoryFeedView: View {
 
     enum FeedFilter: String, CaseIterable, Identifiable {
         case all = "All"
-        case offlineOnly = "Offline Ready"
+        case offlineOnly = "Offline"
         case bookmarked = "Saved"
         var id: String { rawValue }
     }
@@ -28,13 +28,14 @@ struct StoryFeedView: View {
             if let progress = container.activeSyncProgress {
                 HStack(spacing: 10) {
                     ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
+                        .tint(.orange)
                         .frame(maxWidth: 110)
-                    Text("Flight Pack: \(progress.completed)/\(progress.total)")
-                        .font(.caption.monospacedDigit())
+                    Text("Flight Pack \(progress.completed)/\(progress.total)")
+                        .font(.caption.weight(.medium).monospacedDigit())
                     Spacer()
                 }
-                .padding(.horizontal)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
                 .background(.ultraThinMaterial)
             }
 
@@ -44,8 +45,8 @@ struct StoryFeedView: View {
                 }
             }
             .pickerStyle(.segmented)
-            .padding(.horizontal)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
 
             List(stories, selection: $selectedStory) { story in
                 NavigationLink(value: story) {
@@ -54,6 +55,7 @@ struct StoryFeedView: View {
                         readingMinutes: readingMinutesByStoryID[story.id]
                     )
                 }
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
                 .swipeActions(edge: .trailing) {
                     Button {
                         Task { await archiveStory(story) }
@@ -83,12 +85,13 @@ struct StoryFeedView: View {
                     Task { await listenToStory(story) }
                 }
             }
+            .listStyle(.plain)
             .refreshable {
                 await refreshFromNetwork()
             }
         }
         .navigationTitle(selectedFeed.displayName)
-        .searchable(text: $searchText, prompt: "Search Offline & HN (Algolia)")
+        .searchable(text: $searchText, prompt: "Search Offline & HN")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
@@ -153,13 +156,11 @@ struct StoryFeedView: View {
         }
 
         searchTask = Task {
-            // 1. Instant local SQLite FTS5 search (articles + comments + titles)
             let offlineMatches = (try? await container.repository.searchOfflineStories(query: trimmed)) ?? []
             guard !Task.isCancelled else { return }
             stories = offlineMatches
             await loadReadingMinutes(for: offlineMatches)
 
-            // 2. When not filtering to Offline Only, enrich with online Algolia HN Search
             guard filterMode != .offlineOnly else { return }
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
@@ -174,9 +175,12 @@ struct StoryFeedView: View {
     }
 
     private func archiveStory(_ story: Story) async {
+        var interactiveSettings = container.downloadSettings
+        interactiveSettings.wifiOnly = false
+        interactiveSettings.respectLowDataMode = false
         _ = try? await container.syncCoordinator.archiveSingleStory(
             story,
-            settings: container.downloadSettings
+            settings: interactiveSettings
         )
         await reloadLocal()
     }
@@ -221,59 +225,114 @@ private struct StoryRowView: View {
     let story: Story
     let readingMinutes: Int?
 
+    private var compactAge: String {
+        let seconds = max(0, Int(Date.now.timeIntervalSince(story.createdAt)))
+        if seconds < 3600 { return "\(max(1, seconds / 60))m" }
+        if seconds < 86_400 { return "\(seconds / 3600)h" }
+        return "\(seconds / 86_400)d"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 6) {
+            // Line 1: Editorial publisher eyebrow + compact age + subtle bookmark/offline status
+            HStack(spacing: 6) {
+                Text((story.domain ?? "Hacker News").uppercased())
+                    .font(.caption2.weight(.bold))
+                    .tracking(0.6)
+                    .foregroundStyle(story.domain == nil ? Color.orange : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 4)
+
                 if story.isBookmarked {
                     Image(systemName: "bookmark.fill")
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(.orange)
                         .accessibilityHidden(true)
                 }
-                Text(story.title)
-                    .font(.headline)
-                    .foregroundStyle(story.isRead ? .secondary : .primary)
-            }
 
-            HStack(spacing: 8) {
-                if let domain = story.domain {
-                    Text(domain)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Label("\(story.score)", systemImage: "arrow.up")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Label("\(story.commentCount)", systemImage: "bubble.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(story.createdAt, format: .relative(presentation: .numeric))
-                    .font(.caption2)
+                offlineIndicator
+
+                Text(compactAge)
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
-                if let readingMinutes {
-                    Text("\(readingMinutes)m")
-                        .font(.caption2)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            // Line 2: Clean editorial headline
+            Text(story.title)
+                .font(.system(.headline, design: .serif, weight: .semibold))
+                .lineSpacing(2)
+                .lineLimit(3)
+                .foregroundStyle(story.isRead ? .secondary : .primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // Line 3: Compact non-wrapping metadata footer
+            HStack(spacing: 12) {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrowtriangle.up.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(.orange.opacity(0.85))
+                    Text("\(story.score)")
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Text(story.offlineStatus.badgeLabel)
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        story.offlineStatus.isAvailableOffline ? Color.green.opacity(0.18) : Color.secondary.opacity(0.14),
-                        in: Capsule()
-                    )
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+                HStack(spacing: 3) {
+                    Image(systemName: "bubble.right")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Text("\(story.commentCount)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+                if let readingMinutes {
+                    Text("\(readingMinutes)m read")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                Spacer(minLength: 0)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(story.title), \(story.domain ?? "Hacker News"), \(story.offlineStatus.badgeLabel)")
         .accessibilityCustomContent("Points", "\(story.score) points")
         .accessibilityCustomContent("Comments", "\(story.commentCount) comments")
         .accessibilityCustomContent("Author", story.author)
         .accessibilityCustomContent("Posted", story.createdAt.formatted(.relative(presentation: .named)))
+    }
+
+    @ViewBuilder
+    private var offlineIndicator: some View {
+        switch story.offlineStatus {
+        case .downloading:
+            ProgressView()
+                .controlSize(.mini)
+        case .pdfCached:
+            Image(systemName: "doc.fill")
+                .font(.caption2)
+                .foregroundStyle(.green)
+        case .readerCached, .webArchiveCached:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption2)
+                .foregroundStyle(.green)
+        case .commentsOnlyPaywalled:
+            Image(systemName: "bubble.left.fill")
+                .font(.caption2)
+                .foregroundStyle(.orange.opacity(0.8))
+        case .notDownloaded, .failed:
+            EmptyView()
+        }
     }
 }
