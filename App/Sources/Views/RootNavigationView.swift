@@ -71,9 +71,11 @@ struct RootNavigationView: View {
         } label: {
             if let progress = container.activeSyncProgress {
                 let fraction = Double(progress.completed) / Double(max(1, progress.total))
+                let isProcessing = progress.phase == .processing
                 CircularDownloadProgressIcon(
                     progress: max(0.08, fraction),
-                    tint: progress.phase == .processing ? .green : .orange,
+                    symbolName: isProcessing ? "sparkles" : "arrow.down",
+                    tint: isProcessing ? .blue : .orange,
                     size: 22
                 )
                 .accessibilityLabel("\(progress.phase.label) \(progress.completed) of \(progress.total)")

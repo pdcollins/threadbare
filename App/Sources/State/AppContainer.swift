@@ -169,8 +169,15 @@ public final class AppContainer {
         let ticker = Task { @MainActor [weak self] in
             for step in [0.50, 0.78] {
                 try? await Task.sleep(for: .milliseconds(420))
-                guard !Task.isCancelled, case .downloading = self?.storySyncStages[story.id] else { return }
-                self?.storySyncStages[story.id] = .downloading(progress: step)
+                guard !Task.isCancelled else { return }
+                switch self?.storySyncStages[story.id] {
+                case .downloading:
+                    self?.storySyncStages[story.id] = .downloading(progress: step)
+                case .processing:
+                    self?.storySyncStages[story.id] = .processing(progress: step)
+                default:
+                    return
+                }
             }
         }
         defer {

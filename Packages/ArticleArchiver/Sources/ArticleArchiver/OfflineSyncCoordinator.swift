@@ -20,7 +20,7 @@ public enum SyncPhase: String, Sendable {
 public enum StorySyncStage: Equatable, Sendable {
     case downloading(progress: Double)
     case downloadedPendingProcessing
-    case processing
+    case processing(progress: Double)
 }
 
 public struct SyncProgress: Sendable {
@@ -166,13 +166,14 @@ public actor OfflineSyncCoordinator {
 
         let outcome = await downloadRawStoryForQueue(story, settings: settings)
         if let stagedItem = outcome.stagedItem {
-            await onStageChange?(.processing)
+            await onStageChange?(.processing(progress: 0.25))
             let allowWebArchive = await isNetworkPermitted(settings: settings)
             let succeeded = await processSingleStagedItem(
                 stagedItem,
                 settings: settings,
                 allowWebArchive: allowWebArchive
             )
+            await onStageChange?(.processing(progress: 0.95))
             try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
             if succeeded, let refreshed = try? await repository.fetchStory(id: story.id) {
                 return refreshed.offlineStatus

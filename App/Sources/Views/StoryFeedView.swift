@@ -132,9 +132,9 @@ struct StoryFeedView: View {
         let isOfflineProcessing = progress.phase == .processing
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Image(systemName: isOfflineProcessing ? "checkmark.icloud.fill" : "arrow.down.circle.fill")
+                Image(systemName: isOfflineProcessing ? "sparkles" : "arrow.down.circle.fill")
                     .font(.caption)
-                    .foregroundStyle(isOfflineProcessing ? .green : .orange)
+                    .foregroundStyle(isOfflineProcessing ? .blue : .orange)
                 Text(isOfflineProcessing
                     ? "Offline Ready · Processing \(progress.completed)/\(progress.total)"
                     : "Downloading \(progress.completed)/\(progress.total)")
@@ -147,10 +147,10 @@ struct StoryFeedView: View {
                 Button("Cancel") { container.cancelFlightPackDownload() }
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.borderless)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(isOfflineProcessing ? .blue : .orange)
             }
             ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
-                .tint(isOfflineProcessing ? .green : .orange)
+                .tint(isOfflineProcessing ? .blue : .orange)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)

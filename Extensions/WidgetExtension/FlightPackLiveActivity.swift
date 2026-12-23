@@ -9,7 +9,7 @@ struct FlightPackLiveActivityWidget: Widget {
             let isProcessing = context.state.currentTitle.hasPrefix("Processing")
             let iconName = isProcessing ? "sparkles" : "arrow.down.circle.fill"
             let headerTitle = isProcessing ? "Processing Offline" : "Downloading Articles"
-            let accentColor: Color = isProcessing ? .green : .orange
+            let accentColor: Color = isProcessing ? .blue : .orange
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -34,7 +34,7 @@ struct FlightPackLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             let isProcessing = context.state.currentTitle.hasPrefix("Processing")
             let iconName = isProcessing ? "sparkles" : "arrow.down.circle.fill"
-            let accentColor: Color = isProcessing ? .green : .orange
+            let accentColor: Color = isProcessing ? .blue : .orange
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {

@@ -99,32 +99,17 @@ struct StoryRowView: View {
     private var quickDownloadAccessory: some View {
         switch syncStage {
         case let .downloading(progress):
-            CircularDownloadProgressIcon(progress: progress, tint: .orange, size: 22)
+            CircularDownloadProgressIcon(progress: progress, symbolName: "arrow.down", tint: .orange, size: 22)
                 .frame(width: 30, height: 30)
                 .accessibilityLabel("Downloading \(Int(progress * 100)) percent")
         case .downloadedPendingProcessing:
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.blue)
-                Image(systemName: "gearshape")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(minWidth: 34, minHeight: 30)
-            .accessibilityLabel("Downloaded, queued for offline processing")
-        case .processing:
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(.blue)
-                Image(systemName: "gearshape.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.purple)
-                    .symbolEffect(.rotate, options: .repeating)
-            }
-            .frame(minWidth: 34, minHeight: 30)
-            .accessibilityLabel("Downloaded, processing offline")
+            BreathingSparklesIcon(tint: .blue, size: 17)
+                .frame(width: 30, height: 30)
+                .accessibilityLabel("Downloaded, waiting to process offline")
+        case let .processing(progress):
+            CircularDownloadProgressIcon(progress: progress, symbolName: "sparkles", tint: .blue, size: 22)
+                .frame(width: 30, height: 30)
+                .accessibilityLabel("Processing offline \(Int(progress * 100)) percent")
         case nil:
             if story.offlineStatus == .readerCached
                 || story.offlineStatus == .webArchiveCached
@@ -155,8 +140,24 @@ struct StoryRowView: View {
     }
 }
 
+private struct BreathingSparklesIcon: View {
+    let tint: Color
+    var size: CGFloat = 17
+    @State private var isFaded = false
+
+    var body: some View {
+        Image(systemName: "sparkles")
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(tint)
+            .opacity(isFaded ? 0.30 : 0.95)
+            .animation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true), value: isFaded)
+            .onAppear { isFaded = true }
+    }
+}
+
 struct CircularDownloadProgressIcon: View {
     let progress: Double
+    var symbolName: String = "arrow.down"
     var tint: Color = .orange
     var size: CGFloat = 22
 
@@ -168,7 +169,7 @@ struct CircularDownloadProgressIcon: View {
                 .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .animation(.easeInOut(duration: 0.28), value: progress)
-            Image(systemName: "arrow.down")
+            Image(systemName: symbolName)
                 .font(.system(size: size * 0.45, weight: .bold))
                 .foregroundStyle(tint)
         }

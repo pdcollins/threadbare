@@ -100,11 +100,26 @@ extension OfflineSyncCoordinator {
                 total: stagedItems.count,
                 currentTitle: item.story.title,
                 storyID: item.story.id,
-                storyStage: .processing
+                storyStage: .processing(progress: 0.25)
             ))
+            let ticker = Task {
+                for step in [0.55, 0.82] {
+                    try? await Task.sleep(for: .milliseconds(550))
+                    guard !Task.isCancelled else { return }
+                    await onProgress?(SyncProgress(
+                        phase: .processing,
+                        completed: index,
+                        total: stagedItems.count,
+                        currentTitle: item.story.title,
+                        storyID: item.story.id,
+                        storyStage: .processing(progress: step)
+                    ))
+                }
+            }
             if await processSingleStagedItem(item, settings: settings, allowWebArchive: allowWebArchive) {
                 processedCount += 1
             }
+            ticker.cancel()
             await onProgress?(SyncProgress(
                 phase: .processing,
                 completed: index + 1,
