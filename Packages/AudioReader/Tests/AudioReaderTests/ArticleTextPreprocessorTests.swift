@@ -31,6 +31,15 @@ import Testing
     #expect(paragraphs == ["What's your favorite & cleanest setup?", "Visit example."])
 }
 
+@Test func splitsLongSingleLineTextIntoSentenceChunks() {
+    let longLine = (1...12)
+        .map { "Sentence number \($0) explains an interesting technical detail about offline systems." }
+        .joined(separator: " ")
+    let chunks = ArticleTextPreprocessor.paragraphsForSpeech(from: longLine)
+    #expect(chunks.count >= 3)
+    #expect(chunks.allSatisfy { !$0.isEmpty })
+}
+
 @Test func estimatesPositiveDurationsAndQueueReordering() async {
     let durations = AudioReaderController.estimateParagraphDurations(for: [
         "Short title",
@@ -42,7 +51,7 @@ import Testing
 
     await MainActor.run {
         let controller = AudioReaderController()
-        let storyID = 999_888_777
+        let storyID = Int.random(in: 100_000_000...900_000_000)
         controller.openOrToggle(storyID: storyID, storyTitle: "Story A", plainText: "First.\nSecond.\nThird.")
         #expect(controller.isPlayerVisible)
         #expect(!controller.isPlaying)
@@ -58,6 +67,10 @@ import Testing
         #expect(controller.isPlayerVisible)
         #expect(!controller.isPlaying)
         #expect(controller.currentParagraphIndex == 1)
+
+        // Scrubbing seeks cleanly to target paragraph
+        controller.seek(toElapsedSeconds: controller.totalDurationSeconds - 0.1)
+        #expect(controller.currentParagraphIndex == controller.totalParagraphs - 1)
 
         // Queue reorder and remove
         controller.enqueue(storyID: 1, storyTitle: "Queued 1", plainText: "Body one.")

@@ -4,6 +4,7 @@ import AudioReader
 import BackgroundTasks
 import Foundation
 import HNCore
+import Network
 import Observation
 import OfflineStorage
 import UIKit
@@ -41,11 +42,14 @@ public final class AppContainer {
     public var storySyncStages: [Int: StorySyncStage] { stageAnimator.displayedStages }
     public var bulkSyncStage: StorySyncStage? { stageAnimator.bulkStage }
     public var activeFeed: FeedType = .top
+    public var isOnline: Bool = true
+    public var cachedFeedStories: [FeedType: [Story]] = [:]
     public var lastCloudSyncDate: Date?
     public var libraryRevision: Int = 0
     private var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
     private var activeFlightPackTask: Task<Void, Never>?
     var predictivePrefetchTask: Task<Void, Never>?
+    private let pathMonitor = NWPathMonitor()
 
     public init() {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.example.threadbare"
@@ -84,6 +88,17 @@ public final class AppContainer {
         self.stageAnimator.setCompletionHandler { [weak self] in
             self?.notifyLibraryChanged()
         }
+        startNetworkMonitor()
+    }
+
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                self?.isOnline = online
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "com.threadbare.networkmonitor", qos: .utility))
     }
 
     private static func loadDecoded<T: Decodable>(_ type: T.Type, key: String) -> T? {

@@ -1,12 +1,86 @@
 import SwiftUI
+import UIKit
 import WebKit
+
+/// Keeps a small LRU pool of warm `WKWebView` instances keyed by `storyID` so:
+/// - Folding/unfolding iPhone Duo reparents the live rendered `WKWebView` on Frame 0 (zero black screen, preserves scroll).
+/// - Switching back and forth between recently read articles renders instantaneously with zero flash.
+@MainActor
+final class ReaderWebViewPool {
+    static let shared = ReaderWebViewPool()
+
+    final class Entry {
+        let webView: WKWebView
+        let coordinator: OfflineHTMLWebView.Coordinator
+
+        init(webView: WKWebView, coordinator: OfflineHTMLWebView.Coordinator) {
+            self.webView = webView
+            self.coordinator = coordinator
+        }
+    }
+
+    private var entries: [Int: Entry] = [:]
+    private var accessOrder: [Int] = []
+    private let maxEntries = 3
+
+    func acquire(
+        for key: Int,
+        makeEntry: () -> Entry
+    ) -> Entry {
+        if let existing = entries[key] {
+            touch(key)
+            return existing
+        }
+        let created = makeEntry()
+        entries[key] = created
+        touch(key)
+        evictIfNeeded()
+        return created
+    }
+
+    private func touch(_ key: Int) {
+        accessOrder.removeAll { $0 == key }
+        accessOrder.append(key)
+    }
+
+    private func evictIfNeeded() {
+        while accessOrder.count > maxEntries {
+            let oldest = accessOrder.removeFirst()
+            if let removed = entries.removeValue(forKey: oldest) {
+                removed.webView.removeFromSuperview()
+            }
+        }
+    }
+}
+
+/// Lightweight container that hosts and reparents a pooled `WKWebView` without tearing down WebContent.
+final class WebViewHostContainerView: UIView {
+    weak var hostedWebView: WKWebView?
+
+    func attach(_ webView: WKWebView) {
+        guard hostedWebView !== webView || webView.superview !== self else { return }
+        if let previous = hostedWebView, previous !== webView, previous.superview === self {
+            previous.removeFromSuperview()
+        }
+        webView.removeFromSuperview()
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            webView.topAnchor.constraint(equalTo: topAnchor),
+            webView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        hostedWebView = webView
+    }
+}
 
 /// Renders either:
 /// - Offline `.webarchive` files (full-page fidelity), OR
 /// - Local Reader Mode HTML via `loadFileURL(_:allowingReadAccessTo:)` so WebKit's sandboxed
 ///   WebContent process has explicit read access to local images in Airplane Mode.
-/// Deduplicates `updateUIView` loads via `Coordinator`, intercepts external link taps,
-/// and bridges `<img>` taps to Threadbare's full-screen zoomable `ImageLightboxView`.
+/// When `poolKey` is set (main article reader), reuses warm `WKWebView` instances across fold/unfold
+/// and recent article switches for instant Frame-0 rendering with zero black screen.
 struct OfflineHTMLWebView: UIViewRepresentable {
     enum Content: Equatable {
         case readerHTML(html: String, baseDirectory: URL)
@@ -14,6 +88,8 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     }
 
     let content: Content
+    var poolKey: Int?
+    var backgroundColor: UIColor = .systemBackground
     var onLinkTapped: ((URL) -> Void)?
     var onImageTapped: ((ExpandedImageItem) -> Void)?
 
@@ -41,42 +117,43 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         Coordinator(onLinkTapped: onLinkTapped, onImageTapped: onImageTapped)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(WeakMessageHandler(delegate: context.coordinator), name: Self.imageTapHandlerName)
-        config.userContentController.addUserScript(
-            WKUserScript(source: Self.imageTapScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        )
-
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
-        webView.allowsBackForwardNavigationGestures = false
-        webView.navigationDelegate = context.coordinator
-        return webView
+    func makeUIView(context: Context) -> WebViewHostContainerView {
+        let host = WebViewHostContainerView()
+        host.backgroundColor = backgroundColor
+        let entry = resolveEntry(fallbackCoordinator: context.coordinator)
+        applyBackground(backgroundColor, to: entry.webView)
+        host.attach(entry.webView)
+        return host
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.onLinkTapped = onLinkTapped
-        context.coordinator.onImageTapped = onImageTapped
-        guard context.coordinator.lastContent != content else { return }
-        context.coordinator.lastContent = content
+    func updateUIView(_ host: WebViewHostContainerView, context: Context) {
+        host.backgroundColor = backgroundColor
+        let entry = resolveEntry(fallbackCoordinator: context.coordinator)
+        applyBackground(backgroundColor, to: entry.webView)
+        host.attach(entry.webView)
+
+        let coordinator = entry.coordinator
+        coordinator.onLinkTapped = onLinkTapped
+        coordinator.onImageTapped = onImageTapped
+
+        guard coordinator.lastContent != content else { return }
+        coordinator.lastContent = content
 
         switch content {
         case let .readerHTML(html, baseDirectory):
-            context.coordinator.currentBaseDirectory = baseDirectory
+            coordinator.currentBaseDirectory = baseDirectory
             let renderedURL = baseDirectory.appendingPathComponent("reader_rendered.html")
-            if (try? Data(html.utf8).write(to: renderedURL, options: .atomic)) != nil {
-                webView.loadFileURL(renderedURL, allowingReadAccessTo: baseDirectory)
+            let data = Data(html.utf8)
+            let existing = try? Data(contentsOf: renderedURL)
+            if existing == data || (try? data.write(to: renderedURL, options: .atomic)) != nil {
+                entry.webView.loadFileURL(renderedURL, allowingReadAccessTo: baseDirectory)
             } else {
-                webView.loadHTMLString(html, baseURL: baseDirectory)
+                entry.webView.loadHTMLString(html, baseURL: baseDirectory)
             }
         case let .webArchive(fileURL, originalURL):
-            context.coordinator.currentBaseDirectory = nil
+            coordinator.currentBaseDirectory = nil
             if let data = try? Data(contentsOf: fileURL) {
-                webView.load(
+                entry.webView.load(
                     data,
                     mimeType: "application/x-webarchive",
                     characterEncodingName: "utf-8",
@@ -86,9 +163,48 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         }
     }
 
+    private func resolveEntry(fallbackCoordinator: Coordinator) -> ReaderWebViewPool.Entry {
+        if let poolKey {
+            return ReaderWebViewPool.shared.acquire(for: poolKey) {
+                let coordinator = Coordinator(onLinkTapped: onLinkTapped, onImageTapped: onImageTapped)
+                let webView = Self.makeWebView(coordinator: coordinator)
+                return ReaderWebViewPool.Entry(webView: webView, coordinator: coordinator)
+            }
+        }
+        if let unpooled = fallbackCoordinator.unpooledEntry {
+            return unpooled
+        }
+        let webView = Self.makeWebView(coordinator: fallbackCoordinator)
+        let entry = ReaderWebViewPool.Entry(webView: webView, coordinator: fallbackCoordinator)
+        fallbackCoordinator.unpooledEntry = entry
+        return entry
+    }
+
+    private func applyBackground(_ color: UIColor, to webView: WKWebView) {
+        webView.backgroundColor = color
+        webView.scrollView.backgroundColor = color
+    }
+
+    private static func makeWebView(coordinator: Coordinator) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(WeakMessageHandler(delegate: coordinator), name: imageTapHandlerName)
+        config.userContentController.addUserScript(
+            WKUserScript(source: imageTapScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.allowsBackForwardNavigationGestures = false
+        webView.navigationDelegate = coordinator
+        return webView
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var lastContent: Content?
         var currentBaseDirectory: URL?
+        var unpooledEntry: ReaderWebViewPool.Entry?
         var onLinkTapped: ((URL) -> Void)?
         var onImageTapped: ((ExpandedImageItem) -> Void)?
 

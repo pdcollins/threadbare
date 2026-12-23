@@ -1,25 +1,43 @@
 import HNCore
 import SwiftUI
 
+enum CommentsPaneSide: String, CaseIterable, Identifiable {
+    case leading
+    case trailing
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .leading: "Left Side"
+        case .trailing: "Right Side"
+        }
+    }
+
+    var toggled: CommentsPaneSide {
+        self == .leading ? .trailing : .leading
+    }
+}
+
 /// Collapsible Hacker News discussion view with:
 /// - Persisted collapsed state in SQLite & hidden reply counts
 /// - "Collapse Thread from Any Reply"
-/// - Quoted-text styling, tappable links, & compact timestamps
-/// - Translucent Liquid Glass next-root-comment button with bottom scroll margin
+/// - Quoted-text styling, selectable text, & compact timestamps
+/// - Online Refresh button in a spacious header bar
 /// - Custom VoiceOver "Top-Level Comments" rotor & explicit reply-depth/age labels
 struct CommentTreeView: View {
     let story: Story
     let comments: [Comment]
     var canSwapSide: Bool = false
     var commentsSide: CommentsPaneSide = .trailing
+    var isRefreshing: Bool = false
+    var onRefresh: (() -> Void)?
     var onSwapSide: (() -> Void)?
     var onClose: (() -> Void)?
     var headerDragGesture: AnyGesture<Void>?
 
     @Environment(AppContainer.self) private var container
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var collapsedIDs: Set<Int> = []
-    @State private var currentRootIndex = 0
     @State private var threadFilter = ""
 
     private var topLevelComments: [Comment] {
@@ -27,133 +45,139 @@ struct CommentTreeView: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            VStack(spacing: 0) {
-                if onClose != nil || canSwapSide {
-                    HStack(spacing: 10) {
-                        Label("\(comments.count) Comments", systemImage: "bubble.left.and.bubble.right")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        if canSwapSide, let onSwapSide {
-                            Button(action: onSwapSide) {
-                                Label(
-                                    commentsSide == .leading ? "Move to Right" : "Move to Left",
-                                    systemImage: commentsSide == .leading ? "sidebar.right" : "sidebar.left"
-                                )
-                                .font(.caption.weight(.medium))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        }
-                        if let onClose {
-                            Button(action: onClose) {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .accessibilityLabel("Close comments")
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
-                    .padding(.bottom, 6)
-                    .contentShape(Rectangle())
-                    .modifier(OptionalGestureModifier(gesture: headerDragGesture))
-                }
+        VStack(spacing: 0) {
+            if onClose != nil || canSwapSide || onRefresh != nil {
+                headerBar
+            }
 
-                if !comments.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        TextField("Filter \(comments.count) comments", text: $threadFilter)
-                            .textFieldStyle(.plain)
-                            .font(.subheadline)
-                        if !threadFilter.isEmpty {
-                            Button {
-                                threadFilter = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .accessibilityLabel("Clear comment filter")
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                }
+            if !comments.isEmpty {
+                filterBar
+            }
 
-                List {
-                    ForEach(visibleComments) { entry in
-                        CommentRowView(
-                            comment: entry.comment,
-                            isOP: entry.comment.author == story.author,
-                            isCollapsed: collapsedIDs.contains(entry.comment.id),
-                            hiddenDescendantCount: entry.hiddenDescendantCount,
-                            onToggleCollapse: { toggleCollapse(entry.comment.id) }
-                        )
-                        .id(entry.comment.id)
-                        .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
-                        .swipeActions(edge: .trailing) {
-                            Button {
-                                collapseRootFor(entry.comment)
-                            } label: {
-                                Label("Collapse Thread", systemImage: "arrow.up.to.line.compact")
-                            }
-                            .tint(.orange)
-                        }
-                    }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .contentMargins(.bottom, 76, for: .scrollContent)
-                .overlay {
-                    if comments.isEmpty {
-                        ContentUnavailableView(
-                            "No Comments Yet",
-                            systemImage: "bubble.left.and.bubble.right",
-                            description: Text("Comments will appear here once loaded or archived offline.")
-                        )
-                    }
-                }
-                .accessibilityRotor("Top-Level Comments") {
-                    ForEach(topLevelComments) { root in
-                        AccessibilityRotorEntry("Comment by \(root.author)", id: root.id)
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if !topLevelComments.isEmpty {
+            List {
+                ForEach(visibleComments) { entry in
+                    CommentRowView(
+                        comment: entry.comment,
+                        isOP: entry.comment.author == story.author,
+                        isCollapsed: collapsedIDs.contains(entry.comment.id),
+                        hiddenDescendantCount: entry.hiddenDescendantCount,
+                        onToggleCollapse: { toggleCollapse(entry.comment.id) }
+                    )
+                    .id(entry.comment.id)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+                    .swipeActions(edge: .trailing) {
                         Button {
-                            currentRootIndex = (currentRootIndex + 1) % topLevelComments.count
-                            let target = topLevelComments[currentRootIndex]
-                            if reduceMotion {
-                                proxy.scrollTo(target.id, anchor: .top)
-                            } else {
-                                withAnimation { proxy.scrollTo(target.id, anchor: .top) }
-                            }
+                            collapseRootFor(entry.comment)
                         } label: {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: 44, height: 44)
-                                .background(.ultraThinMaterial, in: Circle())
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                                .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
+                            Label("Collapse Thread", systemImage: "arrow.up.to.line.compact")
                         }
-                        .padding(.trailing, 16)
-                        .padding(.bottom, 16)
-                        .accessibilityLabel("Jump to next top-level comment")
+                        .tint(.orange)
                     }
                 }
             }
-            .task(id: story.id) {
-                currentRootIndex = 0
-                collapsedIDs = (try? await container.repository.fetchCollapsedCommentIDs(for: story.id)) ?? []
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.bottom, 24, for: .scrollContent)
+            .overlay {
+                if comments.isEmpty {
+                    ContentUnavailableView(
+                        "No Comments Yet",
+                        systemImage: "bubble.left.and.bubble.right",
+                        description: Text("Comments will appear here once loaded or archived offline.")
+                    )
+                }
+            }
+            .accessibilityRotor("Top-Level Comments") {
+                ForEach(topLevelComments) { root in
+                    AccessibilityRotorEntry("Comment by \(root.author)", id: root.id)
+                }
             }
         }
+        .task(id: story.id) {
+            collapsedIDs = (try? await container.repository.fetchCollapsedCommentIDs(for: story.id)) ?? []
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            Label("\(comments.count) Comments", systemImage: "bubble.left.and.bubble.right")
+                .font(.headline)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if canSwapSide, let onSwapSide {
+                Button(action: onSwapSide) {
+                    Label(
+                        commentsSide == .leading ? "Right" : "Left",
+                        systemImage: commentsSide == .leading ? "sidebar.right" : "sidebar.left"
+                    )
+                    .font(.subheadline.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            if let onRefresh {
+                Button(action: onRefresh) {
+                    Group {
+                        if isRefreshing {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 17, weight: .semibold))
+                        }
+                    }
+                    .foregroundStyle(container.isOnline ? .primary : .tertiary)
+                    .frame(width: 40, height: 40)
+                    .background(Color(.tertiarySystemFill), in: Circle())
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!container.isOnline || isRefreshing)
+                .accessibilityLabel(container.isOnline ? "Refresh comments" : "Refresh comments unavailable offline")
+            }
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 26))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close comments")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+        .contentShape(Rectangle())
+        .modifier(OptionalGestureModifier(gesture: headerDragGesture))
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextField("Filter \(comments.count) comments", text: $threadFilter)
+                .textFieldStyle(.plain)
+                .font(.subheadline)
+            if !threadFilter.isEmpty {
+                Button {
+                    threadFilter = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Clear comment filter")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
     }
 
     private var visibleComments: [VisibleCommentEntry] {

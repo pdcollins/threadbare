@@ -27,6 +27,29 @@ public extension StoryRepository {
         }
     }
 
+    nonisolated func fetchCommentsSync(for storyID: Int) -> [Comment] {
+        (try? database.dbPool.read { dbConn in
+            let rows = try Row.fetchAll(
+                dbConn,
+                sql: "SELECT * FROM comments WHERE storyID = ? ORDER BY sortOrder ASC",
+                arguments: [storyID]
+            )
+            return rows.map { row in
+                Comment(
+                    id: row["id"],
+                    storyID: row["storyID"],
+                    parentID: row["parentID"],
+                    author: row["author"],
+                    textHTML: row["textHTML"],
+                    createdAt: row["createdAt"],
+                    depth: row["depth"],
+                    sortOrder: row["sortOrder"],
+                    isDeleted: row["isDeleted"]
+                )
+            }
+        }) ?? []
+    }
+
     func fetchComments(for storyID: Int) async throws -> [Comment] {
         try await database.dbPool.read { dbConn in
             let rows = try Row.fetchAll(
@@ -122,6 +145,31 @@ public extension StoryRepository {
             )
         }
         try await saveArchive(archive, status: status)
+    }
+
+    nonisolated func fetchArchiveSync(storyID: Int) -> ArchivedArticle? {
+        try? database.dbPool.read { dbConn in
+            guard let row = try Row.fetchOne(dbConn, sql: "SELECT * FROM archives WHERE storyID = ?", arguments: [storyID]),
+                  let urlString: String = row["sourceURL"],
+                  let url = URL(string: urlString) else {
+                return nil
+            }
+            return ArchivedArticle(
+                storyID: row["storyID"],
+                sourceURL: url,
+                extractedTitle: row["extractedTitle"],
+                byline: row["byline"],
+                excerpt: row["excerpt"],
+                readerHTMLPath: row["readerHTMLPath"],
+                webArchivePath: row["webArchivePath"],
+                pdfPath: row["pdfPath"],
+                plainText: row["plainText"],
+                estimatedReadingMinutes: row["estimatedReadingMinutes"],
+                byteSize: row["byteSize"],
+                archivedAt: row["archivedAt"],
+                lastAccessedAt: row["lastAccessedAt"]
+            )
+        }
     }
 
     func fetchArchive(storyID: Int) async throws -> ArchivedArticle? {

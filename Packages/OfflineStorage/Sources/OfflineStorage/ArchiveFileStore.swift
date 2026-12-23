@@ -16,6 +16,10 @@ public actor ArchiveFileStore {
         try mutableRoot.setResourceValues(values)
     }
 
+    nonisolated public func storyDirectoryURL(for storyID: Int) -> URL {
+        rootURL.appendingPathComponent(String(storyID), isDirectory: true)
+    }
+
     public func storyDirectory(for storyID: Int) throws -> URL {
         let dir = rootURL.appendingPathComponent(String(storyID), isDirectory: true)
         try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -31,7 +31,6 @@ struct RootNavigationView: View {
                 } detail: {
                     if let story = selectedStory {
                         DuoStoryDetailView(story: story)
-                            .id(story.id)
                     } else {
                         ContentUnavailableView(
                             "Select a Story",

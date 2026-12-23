@@ -1,9 +1,7 @@
 import Foundation
 
-/// Uses the free, unauthenticated Algolia HN Search API for:
-/// 1. Single-request full nested comment tree downloads (`/items/:id`), reordered using
-///    official Firebase `kids` rankings so display order matches `news.ycombinator.com`
-/// 2. Full-text historical search (`/search`, `/search_by_date`)
+/// Uses the free, unauthenticated Algolia HN Search API paired with official Firebase HN `kids`
+/// ranking arrays so displayed comment order matches `news.ycombinator.com` across all thread depths.
 public actor AlgoliaHNClient {
     private let baseURL = URL(string: "https://hn.algolia.com/api/v1")!
     private let firebaseBaseURL = URL(string: "https://hacker-news.firebaseio.com/v0")!
@@ -14,7 +12,8 @@ public actor AlgoliaHNClient {
     }
 
     /// Fetches the entire nested comment tree (up to `maxComments`, default 10,000) in one Algolia request,
-    /// aligns top-level & branch ordering with official Firebase HN `kids` ranking order, and flattens in DFS order.
+    /// aligns top-level & nested branch ordering with official Firebase HN `kids` ranking order across depths,
+    /// backfills brand-new top-level Firebase comments Algolia hasn't indexed yet, and flattens in DFS order.
     public func fetchCommentTree(
         storyID: Int,
         maxComments: Int = 10_000,
@@ -32,20 +31,26 @@ public actor AlgoliaHNClient {
             allowsConstrained: allowsConstrainedNetworkAccess
         )
 
-        let root = try await algoliaRoot
+        var root = try await algoliaRoot
         var kidsByParentID: [Int: [Int]] = [:]
-        if let rootKids = await rootKidsOrder {
+        if let rootKids = await rootKidsOrder, !rootKids.isEmpty {
             kidsByParentID[storyID] = rootKids
+            root = await backfillMissingTopLevelComments(
+                root: root,
+                rootKids: rootKids,
+                allowsExpensive: allowsExpensiveNetworkAccess,
+                allowsConstrained: allowsConstrainedNetworkAccess
+            )
         }
 
-        // Also fetch Firebase `kids` ranking order for top-level comments that have multiple replies
-        let branchParentIDs = (root.children ?? [])
-            .filter { ($0.children?.count ?? 0) >= 2 }
-            .prefix(50)
-            .map(\.id)
+        let branchParentIDs = Self.collectRankedBranchParentIDs(
+            root: root,
+            rootKidsOrder: kidsByParentID[storyID],
+            limit: 150
+        )
         if !branchParentIDs.isEmpty {
             let branchOrders = await fetchFirebaseKidsOrdersBatch(
-                itemIDs: Array(branchParentIDs),
+                itemIDs: branchParentIDs,
                 allowsExpensive: allowsExpensiveNetworkAccess,
                 allowsConstrained: allowsConstrainedNetworkAccess
             )
@@ -60,6 +65,56 @@ public actor AlgoliaHNClient {
             kidsOrderByParentID: kidsByParentID,
             maxComments: maxComments
         )
+    }
+
+    private func backfillMissingTopLevelComments(
+        root: AlgoliaItemDTO,
+        rootKids: [Int],
+        allowsExpensive: Bool,
+        allowsConstrained: Bool
+    ) async -> AlgoliaItemDTO {
+        let existingRootIDs = Set((root.children ?? []).map(\.id))
+        let missingTopIDs = rootKids.prefix(30).filter { !existingRootIDs.contains($0) }
+        guard !missingTopIDs.isEmpty else { return root }
+        let backfilled = await fetchFirebaseCommentsBatch(
+            itemIDs: Array(missingTopIDs),
+            allowsExpensive: allowsExpensive,
+            allowsConstrained: allowsConstrained
+        )
+        guard !backfilled.isEmpty else { return root }
+        return AlgoliaItemDTO(
+            id: root.id,
+            parentID: root.parentID,
+            author: root.author,
+            text: root.text,
+            createdAtEpoch: root.createdAtEpoch,
+            children: (root.children ?? []) + backfilled
+        )
+    }
+
+    /// Walks the comment tree in BFS order (prioritizing Firebase top-ranked roots first)
+    /// to select multi-child parent comments across all depths that need Firebase `kids` ordering.
+    static func collectRankedBranchParentIDs(
+        root: AlgoliaItemDTO,
+        rootKidsOrder: [Int]?,
+        limit: Int
+    ) -> [Int] {
+        var result: [Int] = []
+        result.reserveCapacity(min(limit, 150))
+        var queue = orderedChildren(root.children ?? [], firebaseKidsOrder: rootKidsOrder)
+        var head = 0
+        while head < queue.count && result.count < limit {
+            let node = queue[head]
+            head += 1
+            let kids = node.children ?? []
+            if kids.count >= 2 {
+                result.append(node.id)
+            }
+            if !kids.isEmpty {
+                queue.append(contentsOf: kids)
+            }
+        }
+        return result
     }
 
     /// Reorders Algolia children arrays using official HN Firebase `kids` indices so display order matches the website.
@@ -172,7 +227,7 @@ private extension AlgoliaHNClient {
         allowsConstrained: Bool
     ) async throws -> AlgoliaItemDTO {
         let url = baseURL.appendingPathComponent("items/\(storyID)")
-        var request = URLRequest(url: url, timeoutInterval: 20)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.allowsExpensiveNetworkAccess = allowsExpensive
         request.allowsConstrainedNetworkAccess = allowsConstrained
         let (data, _) = try await session.data(for: request)
@@ -185,14 +240,62 @@ private extension AlgoliaHNClient {
         allowsConstrained: Bool
     ) async -> [Int]? {
         let url = firebaseBaseURL.appendingPathComponent("item/\(itemID).json")
-        var request = URLRequest(url: url, timeoutInterval: 10)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.allowsExpensiveNetworkAccess = allowsExpensive
         request.allowsConstrainedNetworkAccess = allowsConstrained
         guard let (data, _) = try? await session.data(for: request),
-              let item = try? JSONDecoder().decode(FirebaseKidsDTO.self, from: data) else {
+              let item = try? JSONDecoder().decode(FirebaseCommentDTO.self, from: data) else {
             return nil
         }
         return item.kids
+    }
+
+    func fetchFirebaseComment(
+        itemID: Int,
+        allowsExpensive: Bool,
+        allowsConstrained: Bool
+    ) async -> AlgoliaItemDTO? {
+        let url = firebaseBaseURL.appendingPathComponent("item/\(itemID).json")
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.allowsExpensiveNetworkAccess = allowsExpensive
+        request.allowsConstrainedNetworkAccess = allowsConstrained
+        guard let (data, _) = try? await session.data(for: request),
+              let item = try? JSONDecoder().decode(FirebaseCommentDTO.self, from: data),
+              item.deleted != true, item.dead != true,
+              let text = item.text, !text.isEmpty else {
+            return nil
+        }
+        return AlgoliaItemDTO(
+            id: item.id,
+            parentID: item.parent,
+            author: item.author,
+            text: text,
+            createdAtEpoch: item.time,
+            children: []
+        )
+    }
+
+    func fetchFirebaseCommentsBatch(
+        itemIDs: [Int],
+        allowsExpensive: Bool,
+        allowsConstrained: Bool
+    ) async -> [AlgoliaItemDTO] {
+        var results: [AlgoliaItemDTO] = []
+        await withTaskGroup(of: AlgoliaItemDTO?.self) { group in
+            for itemID in itemIDs {
+                group.addTask {
+                    await self.fetchFirebaseComment(
+                        itemID: itemID,
+                        allowsExpensive: allowsExpensive,
+                        allowsConstrained: allowsConstrained
+                    )
+                }
+            }
+            for await item in group {
+                if let item { results.append(item) }
+            }
+        }
+        return results
     }
 
     func fetchFirebaseKidsOrdersBatch(
@@ -203,7 +306,7 @@ private extension AlgoliaHNClient {
         var orders: [Int: [Int]] = [:]
         await withTaskGroup(of: (Int, [Int]?).self) { group in
             var iterator = itemIDs.makeIterator()
-            for _ in 0..<12 {
+            for _ in 0..<16 {
                 if let nextID = iterator.next() {
                     group.addTask {
                         (nextID, await self.fetchFirebaseKidsOrder(
@@ -233,8 +336,20 @@ private extension AlgoliaHNClient {
     }
 }
 
-private struct FirebaseKidsDTO: Decodable {
+private struct FirebaseCommentDTO: Decodable {
+    let id: Int
+    let parent: Int?
+    let author: String?
+    let text: String?
+    let time: Int?
     let kids: [Int]?
+    let deleted: Bool?
+    let dead: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, parent, text, time, kids, deleted, dead
+        case author = "by"
+    }
 }
 
 struct AlgoliaItemDTO: Decodable, Sendable {

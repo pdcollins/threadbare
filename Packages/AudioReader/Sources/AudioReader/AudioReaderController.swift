@@ -29,7 +29,7 @@ public struct AudioQueueItem: Identifiable, Sendable, Equatable {
 /// speed presets, and Lock Screen / AirPods time-synced controls.
 @MainActor
 @Observable
-public final class AudioReaderController: NSObject {
+public final class AudioReaderController {
     public static let speedPresets: [Float] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
     public internal(set) var isPlayerVisible = false
@@ -50,15 +50,32 @@ public final class AudioReaderController: NSObject {
     public var playbackRate: Float = AVSpeechUtteranceDefaultSpeechRate
     public var selectedVoiceIdentifier: String?
 
-    internal let synthesizer = AVSpeechSynthesizer()
-    internal var paragraphs: [String] = []
-    internal var paragraphDurations: [TimeInterval] = []
-    internal var savedPositions: [Int: Int] = [:]
-    internal let savedPositionsKey = "threadbare.audio.savedParagraphPositions.v1"
+    @ObservationIgnored internal let synthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored internal var delegateProxy: SpeechDelegateProxy?
+    @ObservationIgnored internal var silentKeepAlivePlayer: AVAudioPlayer?
+    @ObservationIgnored internal var activeUtterance: AVSpeechUtterance?
+    @ObservationIgnored internal var activeUtteranceBaseOffset: Int = 0
+    @ObservationIgnored internal var resumeCharacterOffset: Int = 0
+    @ObservationIgnored internal var paragraphs: [String] = []
+    @ObservationIgnored internal var paragraphDurations: [TimeInterval] = []
+    @ObservationIgnored internal var savedPositions: [Int: Int] = [:]
+    @ObservationIgnored internal let savedPositionsKey = "threadbare.audio.savedParagraphPositions.v1"
 
-    public override init() {
-        super.init()
-        synthesizer.delegate = self
+    public init() {
+        let proxy = SpeechDelegateProxy()
+        self.delegateProxy = proxy
+        proxy.onWillSpeakRange = { [weak self] utterance, range in
+            Task { @MainActor in
+                self?.handleWillSpeakRange(utterance: utterance, range: range)
+            }
+        }
+        proxy.onDidFinish = { [weak self] utterance in
+            Task { @MainActor in
+                self?.handleDidFinish(utterance: utterance)
+            }
+        }
+        synthesizer.delegate = proxy
+        synthesizer.usesApplicationAudioSession = true
         loadSavedPositions()
         configureRemoteCommands()
     }
@@ -88,7 +105,7 @@ public final class AudioReaderController: NSObject {
         isPlayerVisible = true
     }
 
-    /// Opens and begins speaking immediately (e.g. when jumping from the queue while playing).
+    /// Opens and begins speaking immediately.
     public func play(storyID: Int = 0, storyTitle: String, plainText: String) {
         loadStory(storyID: storyID, storyTitle: storyTitle, plainText: plainText, autoplay: true)
         isPlayerVisible = true
@@ -111,7 +128,7 @@ public final class AudioReaderController: NSObject {
         saveCurrentPosition()
         stopCurrentUtteranceOnly()
         isPlayerVisible = false
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        clearNowPlayingInfo()
     }
 
     public func stop() {
@@ -124,6 +141,7 @@ public final class AudioReaderController: NSObject {
         totalParagraphs = 0
         currentParagraphText = ""
         spokenRange = nil
+        resumeCharacterOffset = 0
         queue.removeAll()
     }
 
@@ -142,36 +160,68 @@ public final class AudioReaderController: NSObject {
         currentParagraphIndex = min(max(0, restored), max(0, parsed.count - 1))
         currentParagraphText = parsed.indices.contains(currentParagraphIndex) ? parsed[currentParagraphIndex] : ""
         spokenRange = nil
+        resumeCharacterOffset = 0
 
         if autoplay {
-            configureAudioSession()
-            speakCurrentParagraph()
+            speakCurrentParagraph(fromUTF16Offset: 0)
         }
     }
 
     internal func stopCurrentUtteranceOnly() {
+        activeUtterance = nil
         isPlaying = false
         synthesizer.stopSpeaking(at: .immediate)
+        stopSilentKeepAlive()
     }
 
-    internal func speakCurrentParagraph() {
+    internal func speakCurrentParagraph(fromUTF16Offset offset: Int = 0) {
         guard currentParagraphIndex < paragraphs.count else {
             playNextQueued()
             return
         }
-        let text = paragraphs[currentParagraphIndex]
-        currentParagraphText = text
-        spokenRange = nil
+        configureAudioSession()
+        startSilentKeepAlive()
+
+        let fullText = paragraphs[currentParagraphIndex]
+        currentParagraphText = fullText
         saveCurrentPosition()
 
-        let utterance = AVSpeechUtterance(string: text)
+        let clampedOffset = min(max(0, offset), fullText.utf16.count)
+        let sliceText: String
+        let effectiveOffset: Int
+        if clampedOffset > 0,
+           clampedOffset < fullText.utf16.count,
+           let utf16Index = fullText.utf16.index(fullText.utf16.startIndex, offsetBy: clampedOffset, limitedBy: fullText.utf16.endIndex),
+           let strIndex = utf16Index.samePosition(in: fullText) {
+            let remainder = String(fullText[strIndex...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if remainder.isEmpty {
+                sliceText = fullText
+                effectiveOffset = 0
+            } else {
+                sliceText = remainder
+                effectiveOffset = clampedOffset
+            }
+        } else {
+            sliceText = fullText
+            effectiveOffset = 0
+        }
+
+        activeUtteranceBaseOffset = effectiveOffset
+        resumeCharacterOffset = effectiveOffset
+        spokenRange = NSRange(location: effectiveOffset, length: 0)
+
+        let utterance = AVSpeechUtterance(string: sliceText)
         utterance.rate = playbackRate
         if let id = selectedVoiceIdentifier, let voice = AVSpeechSynthesisVoice(identifier: id) {
             utterance.voice = voice
         } else {
             utterance.voice = Self.availableVoices().first
         }
+
+        // Clear any prior utterance before queuing the new one so stale callbacks are ignored.
+        activeUtterance = utterance
         isPlaying = true
+        synthesizer.stopSpeaking(at: .immediate)
         synthesizer.speak(utterance)
         updateNowPlayingInfo()
     }
@@ -219,26 +269,16 @@ public extension AudioReaderController {
     func setPlaybackSpeed(_ multiplier: Float) {
         playbackSpeedMultiplier = multiplier
         if isPlaying {
-            synthesizer.stopSpeaking(at: .immediate)
-            speakCurrentParagraph()
-        } else {
-            if synthesizer.isPaused || synthesizer.isSpeaking {
-                synthesizer.stopSpeaking(at: .immediate)
-            }
-            if currentStoryTitle != nil {
-                updateNowPlayingInfo()
-            }
+            speakCurrentParagraph(fromUTF16Offset: resumeCharacterOffset)
+        } else if currentStoryTitle != nil {
+            updateNowPlayingInfo()
         }
     }
 
     func selectVoice(_ identifier: String?) {
         selectedVoiceIdentifier = identifier
         if isPlaying {
-            synthesizer.stopSpeaking(at: .immediate)
-            speakCurrentParagraph()
-        } else if synthesizer.isPaused || synthesizer.isSpeaking {
-            // Discard paused utterance created with the previous voice so Play uses the new voice immediately.
-            synthesizer.stopSpeaking(at: .immediate)
+            speakCurrentParagraph(fromUTF16Offset: resumeCharacterOffset)
         }
     }
 
@@ -252,22 +292,18 @@ public extension AudioReaderController {
     }
 
     func resume() {
-        if synthesizer.isPaused {
-            synthesizer.continueSpeaking()
-            isPlaying = true
-            updateNowPlayingInfo()
-        } else if !synthesizer.isSpeaking, currentStoryTitle != nil {
-            configureAudioSession()
-            speakCurrentParagraph()
-        }
+        guard currentStoryTitle != nil, !paragraphs.isEmpty else { return }
+        speakCurrentParagraph(fromUTF16Offset: resumeCharacterOffset)
     }
 
+    /// Uses deterministic stop + saved character offset instead of AVSpeechSynthesizer.pauseSpeaking(at:),
+    /// which silently fails on certain iOS Enhanced/Premium neural voices.
     func pause() {
-        guard isPlaying else { return }
-        if synthesizer.isSpeaking, !synthesizer.isPaused {
-            synthesizer.pauseSpeaking(at: .word)
+        guard isPlaying || synthesizer.isSpeaking else { return }
+        if let range = spokenRange {
+            resumeCharacterOffset = range.location
         }
-        isPlaying = false
+        stopCurrentUtteranceOnly()
         saveCurrentPosition()
         updateNowPlayingInfo()
     }
@@ -286,13 +322,14 @@ public extension AudioReaderController {
             return
         }
         let wasPlaying = isPlaying
-        synthesizer.stopSpeaking(at: .immediate)
+        stopCurrentUtteranceOnly()
         currentParagraphIndex += 1
         currentParagraphText = paragraphs[currentParagraphIndex]
         spokenRange = nil
+        resumeCharacterOffset = 0
         saveCurrentPosition()
         if wasPlaying {
-            speakCurrentParagraph()
+            speakCurrentParagraph(fromUTF16Offset: 0)
         } else {
             updateNowPlayingInfo()
         }
@@ -301,13 +338,14 @@ public extension AudioReaderController {
     func skipBackwardParagraph() {
         guard currentParagraphIndex > 0 else { return }
         let wasPlaying = isPlaying
-        synthesizer.stopSpeaking(at: .immediate)
+        stopCurrentUtteranceOnly()
         currentParagraphIndex -= 1
         currentParagraphText = paragraphs[currentParagraphIndex]
         spokenRange = nil
+        resumeCharacterOffset = 0
         saveCurrentPosition()
         if wasPlaying {
-            speakCurrentParagraph()
+            speakCurrentParagraph(fromUTF16Offset: 0)
         } else {
             updateNowPlayingInfo()
         }
@@ -320,6 +358,7 @@ public extension AudioReaderController {
                 persistSavedPositions()
             }
             stopCurrentUtteranceOnly()
+            resumeCharacterOffset = 0
             updateNowPlayingInfo()
             return
         }
@@ -328,58 +367,31 @@ public extension AudioReaderController {
     }
 }
 
-extension AudioReaderController: AVSpeechSynthesizerDelegate {
-    internal func saveCurrentPosition() {
-        guard let storyID = currentStoryID, storyID != 0 else { return }
-        savedPositions[storyID] = currentParagraphIndex
-        persistSavedPositions()
+internal extension AudioReaderController {
+    func handleWillSpeakRange(utterance: AVSpeechUtterance, range: NSRange) {
+        guard utterance === activeUtterance else { return }
+        let absoluteLocation = activeUtteranceBaseOffset + range.location
+        spokenRange = NSRange(location: absoluteLocation, length: range.length)
+        resumeCharacterOffset = absoluteLocation
     }
 
-    internal func loadSavedPositions() {
-        guard let raw = UserDefaults.standard.dictionary(forKey: savedPositionsKey) as? [String: Int] else { return }
-        var decoded: [Int: Int] = [:]
-        for (key, value) in raw {
-            if let storyID = Int(key) {
-                decoded[storyID] = value
+    func handleDidFinish(utterance: AVSpeechUtterance) {
+        guard utterance === activeUtterance, isPlaying else { return }
+        activeUtterance = nil
+        resumeCharacterOffset = 0
+        if currentParagraphIndex + 1 < paragraphs.count {
+            currentParagraphIndex += 1
+            speakCurrentParagraph(fromUTF16Offset: 0)
+        } else if !queue.isEmpty {
+            playNextQueued()
+        } else {
+            if let storyID = currentStoryID {
+                savedPositions.removeValue(forKey: storyID)
+                persistSavedPositions()
             }
-        }
-        savedPositions = decoded
-    }
-
-    internal func persistSavedPositions() {
-        let trimmed = savedPositions.count > 200
-            ? Dictionary(uniqueKeysWithValues: savedPositions.prefix(200).map { ($0.key, $0.value) })
-            : savedPositions
-        let encoded = Dictionary(uniqueKeysWithValues: trimmed.map { (String($0.key), $0.value) })
-        UserDefaults.standard.set(encoded, forKey: savedPositionsKey)
-    }
-
-    nonisolated public func speechSynthesizer(
-        _ synthesizer: AVSpeechSynthesizer,
-        willSpeakRangeOfSpeechString characterRange: NSRange,
-        utterance: AVSpeechUtterance
-    ) {
-        Task { @MainActor in
-            self.spokenRange = characterRange
-        }
-    }
-
-    nonisolated public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in
-            guard self.isPlaying else { return }
-            if self.currentParagraphIndex + 1 < self.paragraphs.count {
-                self.currentParagraphIndex += 1
-                self.speakCurrentParagraph()
-            } else if !self.queue.isEmpty {
-                self.playNextQueued()
-            } else {
-                if let storyID = self.currentStoryID {
-                    self.savedPositions.removeValue(forKey: storyID)
-                    self.persistSavedPositions()
-                }
-                self.isPlaying = false
-                self.updateNowPlayingInfo()
-            }
+            isPlaying = false
+            stopSilentKeepAlive()
+            updateNowPlayingInfo()
         }
     }
 }

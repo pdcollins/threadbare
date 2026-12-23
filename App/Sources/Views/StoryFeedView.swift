@@ -26,6 +26,14 @@ struct StoryFeedView: View {
         var id: String { rawValue }
     }
 
+    private var displayedStories: [Story] {
+        if !stories.isEmpty { return stories }
+        if filterMode == .all && searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+            return container.cachedFeedStories[selectedFeed] ?? []
+        }
+        return []
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Picker("Filter", selection: $filterMode) {
@@ -37,7 +45,7 @@ struct StoryFeedView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
 
-            List(stories) { story in
+            List(displayedStories) { story in
                 storyRow(for: story)
             }
             .listStyle(.plain)
@@ -217,6 +225,9 @@ struct StoryFeedView: View {
             mutedDomains: container.downloadSettings.mutedDomains
         )) ?? []
         stories = fetched
+        if filterMode == .all {
+            container.cachedFeedStories[selectedFeed] = fetched
+        }
         await loadReadingMinutes(for: fetched)
     }
 

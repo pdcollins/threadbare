@@ -2,6 +2,7 @@ import ArticleArchiver
 import HNCore
 import OfflineStorage
 import SwiftUI
+import UIKit
 
 enum ReaderDisplayMode: String, CaseIterable, Identifiable {
     case reader = "Reader"
@@ -23,14 +24,38 @@ struct ArticleReaderView: View {
     @State private var currentStatus: OfflineStatus = .notDownloaded
     @State private var isDownloading = false
     @State private var downloadFailedOffline = false
+    @State private var checkedStoryID: Int?
     @State private var tappedLinkURL: URL?
     @State private var expandedImage: ExpandedImageItem?
     @State private var embeddedLinks: [URL] = []
     @State private var embeddedArchives: [URL: ArchivedArticle] = [:]
 
+    /// Synchronously resolves cached archive on Frame 0 so switching cached articles or unfolding
+    /// iPhone Duo NEVER flashes a loading or fallback screen before `.task` runs.
+    private var activeArchive: ArchivedArticle? {
+        if let archive, archive.storyID == story.id {
+            return archive
+        }
+        return container.repository.fetchArchiveSync(storyID: story.id)
+    }
+
+    private var activeDirectory: URL {
+        if let storyDirectory, archive?.storyID == story.id {
+            return storyDirectory
+        }
+        return container.fileStore.storyDirectoryURL(for: story.id)
+    }
+
+    private var themeBackgroundUIColor: UIColor {
+        if let swiftUIColor = container.typography.theme.swiftUIBackgroundColor {
+            return UIColor(swiftUIColor)
+        }
+        return .systemBackground
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            if currentStatus == .commentsOnlyPaywalled && story.url != nil && archive == nil {
+            if currentStatus == .commentsOnlyPaywalled && story.url != nil && activeArchive == nil {
                 ArticlePaywallBanner(articleURL: story.url) { openURL($0) }
             }
             if !embeddedLinks.isEmpty {
@@ -51,29 +76,32 @@ struct ArticleReaderView: View {
 
     @ViewBuilder
     private var readerBody: some View {
-        if let archive, let dir = storyDirectory {
+        if let resolvedArchive = activeArchive {
+            let dir = activeDirectory
             switch viewMode {
             case .pdf:
-                if let pdfPath = archive.pdfPath {
+                if let pdfPath = resolvedArchive.pdfPath {
                     PDFKitView(fileURL: dir.appendingPathComponent(pdfPath))
                 }
             case .webArchive:
-                if let waPath = archive.webArchivePath {
+                if let waPath = resolvedArchive.webArchivePath {
                     OfflineHTMLWebView(
-                        content: .webArchive(fileURL: dir.appendingPathComponent(waPath), originalURL: archive.sourceURL),
+                        content: .webArchive(fileURL: dir.appendingPathComponent(waPath), originalURL: resolvedArchive.sourceURL),
+                        poolKey: story.id,
+                        backgroundColor: themeBackgroundUIColor,
                         onLinkTapped: { tappedLinkURL = $0 }
                     )
                 }
             case .reader:
-                if let htmlPath = archive.readerHTMLPath,
+                if let htmlPath = resolvedArchive.readerHTMLPath,
                    let rawHTML = try? String(contentsOf: dir.appendingPathComponent(htmlPath), encoding: .utf8) {
                     let styled = container.typography.wrapReaderHTML(
                         metadata: ReaderArticleMetadata(
-                            title: archive.extractedTitle,
+                            title: resolvedArchive.extractedTitle,
                             domain: story.domain,
-                            byline: archive.byline ?? "by \(story.author)",
-                            excerpt: archive.excerpt,
-                            readingMinutes: archive.estimatedReadingMinutes,
+                            byline: resolvedArchive.byline ?? "by \(story.author)",
+                            excerpt: resolvedArchive.excerpt,
+                            readingMinutes: resolvedArchive.estimatedReadingMinutes,
                             score: story.score,
                             posterNoteHTML: story.textHTML
                         ),
@@ -81,13 +109,13 @@ struct ArticleReaderView: View {
                     )
                     OfflineHTMLWebView(
                         content: .readerHTML(html: styled, baseDirectory: dir),
+                        poolKey: story.id,
+                        backgroundColor: themeBackgroundUIColor,
                         onLinkTapped: { handleReaderLinkTap($0) },
                         onImageTapped: { expandedImage = $0 }
                     )
                 }
             }
-        } else if isDownloading {
-            ArticleEditorialLoadingView(story: story)
         } else if let selfText = story.textHTML, !selfText.isEmpty {
             let styled = container.typography.wrapReaderHTML(
                 metadata: ReaderArticleMetadata(
@@ -99,16 +127,22 @@ struct ArticleReaderView: View {
                 bodyHTML: selfText
             )
             OfflineHTMLWebView(
-                content: .readerHTML(html: styled, baseDirectory: storyDirectory ?? FileManager.default.temporaryDirectory),
+                content: .readerHTML(html: styled, baseDirectory: activeDirectory),
+                poolKey: story.id,
+                backgroundColor: themeBackgroundUIColor,
                 onLinkTapped: { tappedLinkURL = $0 }
             )
-        } else {
+        } else if isDownloading {
+            ArticleEditorialLoadingView(story: story)
+        } else if checkedStoryID == story.id {
             ArticleOfflineFallbackView(
                 story: story,
                 isOfflineError: downloadFailedOffline,
                 onRetry: { Task { await downloadOnDemand() } },
                 onOpenInBrowser: { openURL($0) }
             )
+        } else {
+            Color.clear
         }
     }
 }
@@ -118,9 +152,19 @@ private extension ArticleReaderView {
         currentStatus = story.offlineStatus
         downloadFailedOffline = false
         embeddedLinks = EmbeddedLinkExtractor.extractArticleLinks(from: story.textHTML, excluding: story.url)
-        archive = try? await container.repository.fetchArchive(storyID: story.id)
-        storyDirectory = try? await container.fileStore.storyDirectory(for: story.id)
-        selectDefaultViewMode()
+
+        let syncArchive = container.repository.fetchArchiveSync(storyID: story.id)
+        let dir = container.fileStore.storyDirectoryURL(for: story.id)
+        archive = syncArchive
+        storyDirectory = dir
+        selectDefaultViewMode(for: syncArchive)
+
+        if syncArchive != nil {
+            checkedStoryID = story.id
+            // Touch lastAccessedAt asynchronously without blocking Frame 0
+            Task { _ = try? await container.repository.fetchArchive(storyID: story.id) }
+        }
+
         await refreshEmbeddedArchives()
         try? await container.repository.markRead(storyID: story.id)
         container.schedulePredictivePrefetch(afterReading: story)
@@ -132,7 +176,7 @@ private extension ArticleReaderView {
            ) {
             currentStatus = offlineStatus
             archive = try? await container.repository.fetchArchive(storyID: story.id)
-            selectDefaultViewMode()
+            selectDefaultViewMode(for: archive)
             container.notifyLibraryChanged()
         }
 
@@ -141,6 +185,7 @@ private extension ArticleReaderView {
         } else if !embeddedLinks.isEmpty {
             await prefetchMissingEmbeddedLinks()
         }
+        checkedStoryID = story.id
     }
 
     func refreshEmbeddedArchives() async {
@@ -180,7 +225,7 @@ private extension ArticleReaderView {
             currentStatus = status
             archive = try? await container.repository.fetchArchive(storyID: story.id)
             storyDirectory = try? await container.fileStore.storyDirectory(for: story.id)
-            selectDefaultViewMode()
+            selectDefaultViewMode(for: archive)
             container.notifyLibraryChanged()
         } catch {
             downloadFailedOffline = true
@@ -199,13 +244,13 @@ private extension ArticleReaderView {
         }
     }
 
-    func selectDefaultViewMode() {
-        hasWebArchive = archive?.webArchivePath != nil
-        if archive?.pdfPath != nil {
+    func selectDefaultViewMode(for resolved: ArchivedArticle?) {
+        hasWebArchive = resolved?.webArchivePath != nil
+        if resolved?.pdfPath != nil {
             viewMode = .pdf
-        } else if archive?.readerHTMLPath != nil {
+        } else if resolved?.readerHTMLPath != nil {
             viewMode = .reader
-        } else if archive?.webArchivePath != nil {
+        } else if resolved?.webArchivePath != nil {
             viewMode = .webArchive
         } else {
             viewMode = .reader

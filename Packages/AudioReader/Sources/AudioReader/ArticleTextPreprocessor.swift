@@ -1,24 +1,63 @@
 import Foundation
 
 /// Cleans technical Hacker News articles and HTML self-posts for natural spoken narration:
-/// strips HTML tags/entities, skips raw code blocks, and replaces bare URLs with a brief spoken cue.
+/// strips HTML tags/entities, splits long single-line text into natural sentence chunks,
+/// skips raw code blocks, and replaces bare URLs with a brief spoken cue.
 public enum ArticleTextPreprocessor {
+    private static let maxChunkLength = 280
+
     public static func paragraphsForSpeech(from rawText: String) -> [String] {
         let normalized = stripHTMLIfNeeded(rawText)
-        return normalized
+        let rawParagraphs = normalized
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-            .map { paragraph in
-                if looksLikeCode(paragraph) {
-                    return "Code snippet skipped."
-                }
-                return paragraph.replacingOccurrences(
-                    of: "https?://\\S+",
-                    with: "link",
-                    options: .regularExpression
-                )
+
+        var chunks: [String] = []
+        for paragraph in rawParagraphs {
+            if looksLikeCode(paragraph) {
+                chunks.append("Code snippet skipped.")
+                continue
             }
+            let cleaned = paragraph.replacingOccurrences(
+                of: "https?://\\S+",
+                with: "link",
+                options: .regularExpression
+            )
+            if cleaned.count <= maxChunkLength {
+                chunks.append(cleaned)
+            } else {
+                chunks.append(contentsOf: splitIntoSentenceChunks(cleaned, maxLength: maxChunkLength))
+            }
+        }
+        return chunks
+    }
+
+    private static func splitIntoSentenceChunks(_ text: String, maxLength: Int) -> [String] {
+        var sentences: [String] = []
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .bySentences) { substring, _, _, _ in
+            if let trimmed = substring?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                sentences.append(trimmed)
+            }
+        }
+        guard !sentences.isEmpty else { return [text] }
+
+        var result: [String] = []
+        var buffer = ""
+        for sentence in sentences {
+            if buffer.isEmpty {
+                buffer = sentence
+            } else if buffer.count + 1 + sentence.count <= maxLength {
+                buffer += " " + sentence
+            } else {
+                result.append(buffer)
+                buffer = sentence
+            }
+        }
+        if !buffer.isEmpty {
+            result.append(buffer)
+        }
+        return result
     }
 
     private static func stripHTMLIfNeeded(_ text: String) -> String {
