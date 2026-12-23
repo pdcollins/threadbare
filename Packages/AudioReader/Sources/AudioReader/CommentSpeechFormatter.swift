@@ -94,7 +94,8 @@ public enum CommentSpeechFormatter {
 }
 
 public extension AudioReaderController {
-    /// Opens the player bar and starts playing immediately (restoring saved position if any).
+    /// Opens the player bar and starts playing immediately.
+    /// Reopening the same story resumes where you left off; switching to a different story starts from the beginning.
     func playNow(
         storyID: Int,
         storyTitle: String,
@@ -108,6 +109,7 @@ public extension AudioReaderController {
             if !isPlaying { resume() }
             return
         }
+        let isSwitchingToDifferentStory = currentStoryID != nil && currentStoryID != storyID
         let item = AudioQueueItem(
             storyID: storyID,
             storyTitle: storyTitle,
@@ -115,7 +117,7 @@ public extension AudioReaderController {
             sourceDomain: sourceDomain,
             artworkDirectory: artworkDirectory
         )
-        loadItem(item, autoplay: true)
+        loadItem(item, autoplay: true, startFromBeginning: isSwitchingToDifferentStory)
         isPlayerVisible = true
     }
 
@@ -129,6 +131,7 @@ public extension AudioReaderController {
         statusText: String = "Downloading article...",
         resolveText: @escaping @Sendable () async -> String?
     ) {
+        let isSwitchingToDifferentStory = currentStoryID != nil && currentStoryID != storyID
         activeLoadTask?.cancel()
         saveCurrentPosition()
         stopCurrentUtteranceOnly(deactivateSession: false)
@@ -143,6 +146,9 @@ public extension AudioReaderController {
         currentParagraphIndex = 0
         currentUnitNumber = 1
         totalUnits = 1
+        activeUtteranceBaseOffset = 0
+        resumeCharacterOffset = 0
+        spokenRange = nil
         preparingStatusText = statusText
         isPreparingPlayback = true
         isPlaying = true
@@ -159,7 +165,7 @@ public extension AudioReaderController {
                 sourceDomain: sourceDomain,
                 artworkDirectory: artworkDirectory
             )
-            self.loadItem(item, autoplay: true)
+            self.loadItem(item, autoplay: true, startFromBeginning: isSwitchingToDifferentStory)
         }
     }
 
@@ -202,6 +208,7 @@ public extension AudioReaderController {
             if !isPlaying { resume() }
             return
         }
+        let isSwitchingToDifferentStory = currentStoryID != nil && currentStoryID != commentsID
         let item = AudioQueueItem(
             storyID: commentsID,
             storyTitle: "Comments: \(storyTitle)",
@@ -211,7 +218,7 @@ public extension AudioReaderController {
             sourceDomain: sourceDomain ?? "Hacker News",
             artworkDirectory: artworkDirectory
         )
-        loadItem(item, autoplay: true)
+        loadItem(item, autoplay: true, startFromBeginning: isSwitchingToDifferentStory)
         isPlayerVisible = true
     }
 

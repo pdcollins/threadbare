@@ -52,22 +52,32 @@ struct FlightPackLiveActivityWidget: Widget {
                 Image(systemName: iconName)
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(accentColor)
+                    .contentTransition(.identity)
+                    .frame(width: 20, height: 20)
             } compactTrailing: {
-                if state.phase == .complete {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.green)
-                } else {
-                    DynamicIslandProgressRing(progress: fraction, tint: accentColor)
+                Group {
+                    if state.phase == .complete {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.green)
+                    } else {
+                        DynamicIslandProgressRing(progress: fraction, tint: accentColor)
+                    }
                 }
+                .contentTransition(.identity)
+                .frame(width: 20, height: 20)
             } minimal: {
-                if state.phase == .complete {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(.green)
-                } else {
-                    DynamicIslandProgressRing(progress: fraction, symbolName: iconName, tint: accentColor)
+                Group {
+                    if state.phase == .complete {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.green)
+                    } else {
+                        DynamicIslandProgressRing(progress: fraction, symbolName: iconName, tint: accentColor)
+                    }
                 }
+                .contentTransition(.identity)
+                .frame(width: 20, height: 20)
             }
         }
     }

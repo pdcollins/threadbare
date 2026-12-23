@@ -22,6 +22,9 @@ final class ReaderWebViewPool {
     private var entries: [Int: Entry] = [:]
     private var accessOrder: [Int] = []
     private let maxEntries = 3
+    /// Tracks the currently visible story across fold/unfold transitions so reparenting
+    /// the same open article stays instant, while cleared whenever no story is selected.
+    public var activeVisibleStoryID: Int?
 
     func acquire(
         for key: Int,

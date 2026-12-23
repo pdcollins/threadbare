@@ -1,4 +1,6 @@
 import ArticleArchiver
+import AudioReader
+import AVFAudio
 import HNCore
 import OfflineStorage
 import SwiftUI
@@ -6,6 +8,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(AppContainer.self) private var container
+    @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.dismiss) private var dismiss
 
     @State private var diskUsageBytes: Int64 = 0
@@ -14,6 +17,7 @@ struct SettingsView: View {
     @State private var showExporter = false
     @State private var showImporter = false
     @State private var showClearCacheConfirm = false
+    @State private var showVoicePicker = false
     @State private var statusBanner: String?
 
     private static let commentLimitChoices = [500, 1_000, 2_500, 5_000, 10_000]
@@ -29,6 +33,7 @@ struct SettingsView: View {
                 }
 
                 backgroundDownloadsSection(bindable: $bindable)
+                audioReaderSection
                 appleIntelligenceSection(bindable: $bindable)
                 feedsToPrefetchSection
                 storageAndPrivacySection(bindable: $bindable)
@@ -85,13 +90,18 @@ struct SettingsView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showVoicePicker) {
+                VoicePickerSheet()
+            }
             .task {
                 diskUsageBytes = await container.fileStore.totalDiskUsageBytes()
             }
         }
     }
+}
 
-    private func backgroundDownloadsSection(bindable: Bindable<AppContainer>) -> some View {
+private extension SettingsView {
+    func backgroundDownloadsSection(bindable: Bindable<AppContainer>) -> some View {
         Section {
             Picker("Cadence", selection: bindable.downloadSettings.cadence) {
                 ForEach(BackgroundCadence.allCases) { cadence in
@@ -130,7 +140,38 @@ struct SettingsView: View {
         }
     }
 
-    private func appleIntelligenceSection(bindable: Bindable<AppContainer>) -> some View {
+    var currentVoiceName: String {
+        if let id = audioReader.selectedVoiceIdentifier,
+           let match = audioReader.availableVoicesCache.first(where: { $0.identifier == id }) ?? AVSpeechSynthesisVoice(identifier: id) {
+            return match.name
+        }
+        return audioReader.availableVoicesCache.first?.name ?? "System Default"
+    }
+
+    var audioReaderSection: some View {
+        Section {
+            Button {
+                showVoicePicker = true
+            } label: {
+                LabeledContent("Voice", value: currentVoiceName)
+                    .foregroundStyle(.primary)
+            }
+            Picker("Playback Speed", selection: Binding(
+                get: { audioReader.playbackSpeedMultiplier },
+                set: { audioReader.setPlaybackSpeed($0) }
+            )) {
+                ForEach(AudioReaderController.speedPresets, id: \.self) { speed in
+                    Text(speed == floor(speed) ? "\(Int(speed))×" : String(format: "%.2g×", speed)).tag(speed)
+                }
+            }
+        } header: {
+            Text("Audio Reader")
+        } footer: {
+            Text("Voice and speed are saved as user settings and are not affected when clearing the offline cache.")
+        }
+    }
+
+    func appleIntelligenceSection(bindable: Bindable<AppContainer>) -> some View {
         Section {
             LabeledContent("On-Device Model", value: ArticleIntelligenceCleaner.availability.statusLabel)
             Toggle(
@@ -151,7 +192,7 @@ struct SettingsView: View {
         }
     }
 
-    private var feedsToPrefetchSection: some View {
+    var feedsToPrefetchSection: some View {
         Section("Feeds to Prefetch") {
             ForEach(FeedType.allCases) { feed in
                 Toggle(feed.displayName, isOn: Binding(
@@ -168,7 +209,7 @@ struct SettingsView: View {
         }
     }
 
-    private func storageAndPrivacySection(bindable: Bindable<AppContainer>) -> some View {
+    func storageAndPrivacySection(bindable: Bindable<AppContainer>) -> some View {
         Section("Storage & Privacy") {
             LabeledContent("Current Offline Cache", value: ByteCountFormatter.string(fromByteCount: diskUsageBytes, countStyle: .file))
             Stepper(
@@ -194,7 +235,7 @@ struct SettingsView: View {
         }
     }
 
-    private func iCloudAndBackupsSection(bindable: Bindable<AppContainer>) -> some View {
+    func iCloudAndBackupsSection(bindable: Bindable<AppContainer>) -> some View {
         Section {
             Toggle("iCloud Sync", isOn: bindable.iCloudSyncEnabled)
             if container.iCloudSyncEnabled {
@@ -228,7 +269,7 @@ struct SettingsView: View {
         }
     }
 
-    private func mutedDomainsSection(bindable: Bindable<AppContainer>) -> some View {
+    func mutedDomainsSection(bindable: Bindable<AppContainer>) -> some View {
         Section("Muted Domains") {
             HStack {
                 TextField("example.com", text: $newMutedDomain)

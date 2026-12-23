@@ -26,12 +26,31 @@ struct ArticleReaderView: View {
     @State private var isDownloading = false
     @State private var downloadFailedOffline = false
     @State private var checkedStoryID: Int?
-    @State private var didShowLoadingForStoryID: Int?
+    @State private var visibleArticleStoryID: Int?
     @State private var paintedStoryID: Int?
     @State private var tappedLinkURL: URL?
     @State private var expandedImage: ExpandedImageItem?
     @State private var embeddedLinks: [URL] = []
     @State private var embeddedArchives: [URL: ArchivedArticle] = [:]
+
+    init(
+        story: Story,
+        viewMode: Binding<ReaderDisplayMode>,
+        hasWebArchive: Binding<Bool>,
+        archive: Binding<ArchivedArticle?>,
+        storyDirectory: Binding<URL?>
+    ) {
+        self.story = story
+        self._viewMode = viewMode
+        self._hasWebArchive = hasWebArchive
+        self._archive = archive
+        self._storyDirectory = storyDirectory
+        // Keep the same story immediately visible across iPhone Duo fold/unfold transitions;
+        // every fresh open (including Return to Article from an empty screen) starts at 0 and fades in.
+        let isSameStoryUnfold = ReaderWebViewPool.shared.activeVisibleStoryID == story.id
+        self._visibleArticleStoryID = State(initialValue: isSameStoryUnfold ? story.id : nil)
+        self._paintedStoryID = State(initialValue: isSameStoryUnfold ? story.id : nil)
+    }
 
     /// Synchronously resolves cached archive on Frame 0 so switching cached articles or unfolding
     /// iPhone Duo NEVER flashes a loading or fallback screen before `.task` runs.
@@ -60,8 +79,8 @@ struct ArticleReaderView: View {
         container.stageAnimator.box(for: story.id)
     }
 
-    private var isAwaitingFirstPaintCrossfade: Bool {
-        didShowLoadingForStoryID == story.id && paintedStoryID != story.id && viewMode != .pdf
+    private var isAwaitingFadeIn: Bool {
+        visibleArticleStoryID != story.id && viewMode != .pdf
     }
 
     var body: some View {
@@ -83,6 +102,12 @@ struct ArticleReaderView: View {
         .sheet(item: $tappedLinkURL) { linkURL in LinkedArticleReaderSheet(url: linkURL) }
         .fullScreenCover(item: $expandedImage) { imageItem in ImageLightboxView(item: imageItem) }
         .task(id: story.id) { await loadOrDownloadOnTheFly() }
+        .onChange(of: story.id) { _, _ in
+            // Smoothly fade in whenever switching to a different article.
+            if visibleArticleStoryID != story.id {
+                paintedStoryID = nil
+            }
+        }
         .onChange(of: container.libraryRevision) { _, _ in
             reloadCachedArchiveIfAvailable()
         }
@@ -96,16 +121,17 @@ struct ArticleReaderView: View {
     @ViewBuilder
     private var readerBody: some View {
         let resolvedArchive = activeArchive
-        let showLoadingOverlay = (resolvedArchive == nil && (isDownloading || stageBox.stage != nil || (checkedStoryID != story.id && story.url != nil)))
-            || (resolvedArchive != nil && isAwaitingFirstPaintCrossfade)
+        let isStillLoading = resolvedArchive == nil
+            && (isDownloading || stageBox.stage != nil || (checkedStoryID != story.id && story.url != nil))
 
         ZStack {
             if let resolvedArchive {
                 renderedArchiveView(resolvedArchive)
-                    .opacity(isAwaitingFirstPaintCrossfade ? 0 : 1)
+                    .opacity(isAwaitingFadeIn ? 0 : 1)
             } else if let selfText = story.textHTML, !selfText.isEmpty {
                 renderedSelfTextView(selfText)
-            } else if !showLoadingOverlay && checkedStoryID == story.id {
+                    .opacity(isAwaitingFadeIn ? 0 : 1)
+            } else if !isStillLoading && checkedStoryID == story.id {
                 ArticleOfflineFallbackView(
                     story: story,
                     isOfflineError: downloadFailedOffline,
@@ -115,15 +141,15 @@ struct ArticleReaderView: View {
                 .transition(.opacity)
             }
 
-            if showLoadingOverlay {
+            if isStillLoading {
                 ArticleEditorialLoadingView(story: story, statusText: loadingStatusText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(container.typography.theme.swiftUIBackgroundColor ?? Color(.systemBackground))
                     .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: showLoadingOverlay)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: paintedStoryID)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: isStillLoading)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: visibleArticleStoryID)
     }
 
     private var loadingStatusText: String {
@@ -196,13 +222,25 @@ struct ArticleReaderView: View {
             content: .readerHTML(html: styled, baseDirectory: activeDirectory),
             poolKey: story.id,
             backgroundColor: themeBackgroundUIColor,
-            onLinkTapped: { tappedLinkURL = $0 }
+            onLinkTapped: { tappedLinkURL = $0 },
+            onFirstPaint: { markPainted() }
         )
     }
 
     private func markPainted() {
-        guard paintedStoryID != story.id else { return }
-        paintedStoryID = story.id
+        let targetID = story.id
+        paintedStoryID = targetID
+        guard visibleArticleStoryID != targetID else {
+            ReaderWebViewPool.shared.activeVisibleStoryID = targetID
+            return
+        }
+        Task { @MainActor in
+            // Wait one frame so SwiftUI commits opacity 0 before animating the smooth fade-in.
+            try? await Task.sleep(for: .milliseconds(20))
+            guard story.id == targetID else { return }
+            visibleArticleStoryID = targetID
+            ReaderWebViewPool.shared.activeVisibleStoryID = targetID
+        }
     }
 }
 
@@ -220,10 +258,8 @@ private extension ArticleReaderView {
 
         if syncArchive != nil {
             checkedStoryID = story.id
-            paintedStoryID = story.id
         } else if story.url != nil {
-            // Remember that we displayed the loading overlay so we smoothly crossfade when ready.
-            didShowLoadingForStoryID = story.id
+            visibleArticleStoryID = nil
             paintedStoryID = nil
         }
 

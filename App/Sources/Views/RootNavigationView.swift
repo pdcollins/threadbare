@@ -49,6 +49,9 @@ struct RootNavigationView: View {
             }
         }
         .onChange(of: selectedStory) { _, newStory in
+            if newStory == nil {
+                ReaderWebViewPool.shared.activeVisibleStoryID = nil
+            }
             guard horizontalSizeClass == .compact else { return }
             if let newStory {
                 if compactPath.last != newStory {

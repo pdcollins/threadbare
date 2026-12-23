@@ -28,6 +28,7 @@ struct CommentTreeView: View {
     var headerDragGesture: AnyGesture<Void>?
 
     @Environment(AppContainer.self) private var container
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var collapsedIDs: Set<Int> = []
     @State private var threadFilter = ""
 
@@ -68,6 +69,7 @@ struct CommentTreeView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86), value: collapsedIDs)
             .contentMargins(.bottom, 24, for: .scrollContent)
             .overlay {
                 if comments.isEmpty {
@@ -237,10 +239,17 @@ struct CommentTreeView: View {
     }
 
     private func toggleCollapse(_ id: Int) {
-        if collapsedIDs.contains(id) {
-            collapsedIDs.remove(id)
+        let performToggle = {
+            if collapsedIDs.contains(id) {
+                collapsedIDs.remove(id)
+            } else {
+                collapsedIDs.insert(id)
+            }
+        }
+        if reduceMotion {
+            performToggle()
         } else {
-            collapsedIDs.insert(id)
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86), performToggle)
         }
         let snapshot = collapsedIDs
         Task { try? await container.repository.saveCollapsedCommentIDs(snapshot, for: story.id) }
@@ -249,7 +258,14 @@ struct CommentTreeView: View {
     private func collapseRootFor(_ comment: Comment) {
         guard let idx = comments.firstIndex(where: { $0.id == comment.id }) else { return }
         for cursor in stride(from: idx, through: 0, by: -1) where comments[cursor].depth == 0 {
-            collapsedIDs.insert(comments[cursor].id)
+            let rootID = comments[cursor].id
+            if reduceMotion {
+                collapsedIDs.insert(rootID)
+            } else {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                    _ = collapsedIDs.insert(rootID)
+                }
+            }
             let snapshot = collapsedIDs
             Task { try? await container.repository.saveCollapsedCommentIDs(snapshot, for: story.id) }
             return
@@ -273,124 +289,4 @@ private struct VisibleCommentEntry: Identifiable {
     let comment: Comment
     let hiddenDescendantCount: Int
     var id: Int { comment.id }
-}
-
-private struct CommentRowView: View {
-    let comment: Comment
-    let isOP: Bool
-    let isCollapsed: Bool
-    let hiddenDescendantCount: Int
-    let onToggleCollapse: () -> Void
-
-    private static let depthColors: [Color] = [.orange, .blue, .green, .purple, .pink, .teal]
-
-    private var compactAge: String {
-        let seconds = max(0, Int(Date.now.timeIntervalSince(comment.createdAt)))
-        if seconds < 3600 { return "\(max(1, seconds / 60))m" }
-        if seconds < 86_400 { return "\(seconds / 3600)h" }
-        return "\(seconds / 86_400)d"
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if comment.depth > 0 {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(Self.depthColors[comment.depth % Self.depthColors.count].opacity(0.85))
-                    .frame(width: 2.5)
-                    .padding(.leading, CGFloat(min(comment.depth, 5) * 10))
-                    .accessibilityHidden(true)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(comment.author)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(isOP ? .orange : (comment.isDeleted ? .secondary : .primary))
-                    if isOP {
-                        Text("OP")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(.orange.opacity(0.16), in: Capsule())
-                    }
-                    Text(compactAge)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                    if isCollapsed {
-                        Text(hiddenDescendantCount > 0 ? "+\(hiddenDescendantCount)" : "Collapsed")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                    }
-                }
-                if !isCollapsed {
-                    formattedCommentBody
-                }
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onToggleCollapse)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilitySummary)
-        .accessibilityHint("Double-tap to \(isCollapsed ? "expand" : "collapse") thread")
-    }
-
-    @ViewBuilder
-    private var formattedCommentBody: some View {
-        let paragraphs = Self.plainCommentText(from: comment.textHTML)
-            .components(separatedBy: "\n\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        VStack(alignment: .leading, spacing: 7) {
-            ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
-                if paragraph.hasPrefix(">") {
-                    HStack(alignment: .top, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(Color.orange.opacity(0.65))
-                            .frame(width: 2.5)
-                        Text(paragraph.dropFirst().trimmingCharacters(in: .whitespaces))
-                            .font(.subheadline)
-                            .italic()
-                            .foregroundStyle(.secondary)
-                            .lineSpacing(3)
-                            .textSelection(.enabled)
-                    }
-                    .padding(.vertical, 2)
-                } else {
-                    Text(paragraph)
-                        .font(.subheadline)
-                        .lineSpacing(3)
-                        .foregroundStyle(comment.isDeleted ? .secondary : .primary)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-    }
-
-    private var accessibilitySummary: String {
-        let age = comment.createdAt.formatted(.relative(presentation: .named))
-        let role = isOP ? ", original poster" : ""
-        let body = isCollapsed
-            ? "Collapsed, \(hiddenDescendantCount) replies hidden."
-            : Self.plainCommentText(from: comment.textHTML)
-        return "Reply level \(comment.depth) by \(comment.author)\(role), \(age). \(body)"
-    }
-
-    private static func plainCommentText(from html: String) -> String {
-        html
-            .replacingOccurrences(of: "<p>", with: "\n\n")
-            .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
-            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "&#x27;", with: "'")
-            .replacingOccurrences(of: "&#x2F;", with: "/")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&lt;", with: "<")
-    }
 }

@@ -117,3 +117,48 @@ import Testing
         controller.stop()
     }
 }
+
+@Test func switchingToDifferentStoryResetsToBeginningAndVoicePersists() async {
+    let voiceKey = "threadbare.audio.selectedVoiceIdentifier.v1"
+    let speedKey = "threadbare.audio.playbackSpeedMultiplier.v1"
+    let previousVoice = UserDefaults.standard.string(forKey: voiceKey)
+    let previousSpeed = UserDefaults.standard.object(forKey: speedKey)
+    defer {
+        if let previousVoice {
+            UserDefaults.standard.set(previousVoice, forKey: voiceKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: voiceKey)
+        }
+        if let previousSpeed {
+            UserDefaults.standard.set(previousSpeed, forKey: speedKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: speedKey)
+        }
+    }
+
+    await MainActor.run {
+        let controller = AudioReaderController()
+        controller.selectedVoiceIdentifier = "com.apple.voice.enhanced.en-US.TestVoice"
+        controller.playbackSpeedMultiplier = 1.5
+
+        // Verify a newly instantiated controller restores the persisted voice and speed
+        let restored = AudioReaderController()
+        #expect(restored.selectedVoiceIdentifier == "com.apple.voice.enhanced.en-US.TestVoice")
+        #expect(restored.playbackSpeedMultiplier == 1.5)
+
+        // Pause mid-way through Story A, then Listen Now on Story B -> must start at paragraph 0
+        let storyA = Int.random(in: 100_000_000...500_000_000)
+        let storyB = storyA + 1
+        controller.openOrToggle(storyID: storyA, storyTitle: "Story A", plainText: "A1.\nA2.\nA3.")
+        controller.skipForwardParagraph()
+        #expect(controller.currentParagraphIndex == 1)
+        controller.pause()
+
+        // Even if Story B previously had a saved mid-article position, switching to it via playNow resets to 0
+        controller.playNow(storyID: storyB, storyTitle: "Story B", plainText: "B1.\nB2.\nB3.")
+        controller.pause()
+        #expect(controller.currentStoryID == storyB)
+        #expect(controller.currentParagraphIndex == 0)
+        controller.stop()
+    }
+}

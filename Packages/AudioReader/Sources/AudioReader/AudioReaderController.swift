@@ -94,10 +94,19 @@ public final class AudioReaderController {
     public var playbackSpeedMultiplier: Float = 1.0 {
         didSet {
             playbackRate = Self.utteranceRate(forSpeedMultiplier: playbackSpeedMultiplier)
+            UserDefaults.standard.set(playbackSpeedMultiplier, forKey: savedSpeedKey)
         }
     }
     public var playbackRate: Float = AVSpeechUtteranceDefaultSpeechRate
-    public var selectedVoiceIdentifier: String?
+    public var selectedVoiceIdentifier: String? {
+        didSet {
+            if let selectedVoiceIdentifier {
+                UserDefaults.standard.set(selectedVoiceIdentifier, forKey: savedVoiceKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: savedVoiceKey)
+            }
+        }
+    }
 
     @ObservationIgnored internal let engine = SpeechAudioEngine()
     @ObservationIgnored internal var activeToken: UUID?
@@ -110,8 +119,17 @@ public final class AudioReaderController {
     @ObservationIgnored internal var artworkTask: Task<Void, Never>?
     @ObservationIgnored internal var savedPositions: [Int: Int] = [:]
     @ObservationIgnored internal let savedPositionsKey = "threadbare.audio.savedParagraphPositions.v1"
+    @ObservationIgnored internal let savedVoiceKey = "threadbare.audio.selectedVoiceIdentifier.v1"
+    @ObservationIgnored internal let savedSpeedKey = "threadbare.audio.playbackSpeedMultiplier.v1"
 
     public init() {
+        let storedSpeed = UserDefaults.standard.float(forKey: savedSpeedKey)
+        if storedSpeed >= 0.5 && storedSpeed <= 2.5 {
+            self.playbackSpeedMultiplier = storedSpeed
+            self.playbackRate = Self.utteranceRate(forSpeedMultiplier: storedSpeed)
+        }
+        self.selectedVoiceIdentifier = UserDefaults.standard.string(forKey: savedVoiceKey)
+
         engine.onDidStart = { [weak self] token in
             Task { @MainActor in self?.handleDidStart(token: token) }
         }
@@ -201,41 +219,29 @@ public final class AudioReaderController {
             if !isPlayerVisible { isPlayerVisible = true }
         }
     }
+}
 
-    internal func loadItem(_ item: AudioQueueItem, autoplay: Bool) {
+internal extension AudioReaderController {
+    func loadItem(_ item: AudioQueueItem, autoplay: Bool, startFromBeginning: Bool = false) {
         saveCurrentPosition()
         stopCurrentUtteranceOnly(deactivateSession: false)
+
+        if startFromBeginning && item.storyID != 0 {
+            savedPositions.removeValue(forKey: item.storyID)
+            persistSavedPositions()
+        }
 
         currentStoryID = item.storyID
         currentStoryTitle = item.storyTitle
         currentSourceDomain = item.sourceDomain
         currentUnitLabel = item.unitLabel
+        activeUtteranceBaseOffset = 0
+        resumeCharacterOffset = 0
+        spokenRange = nil
         refreshLockScreenArtwork(storyID: item.storyID, directory: item.artworkDirectory, domain: item.sourceDomain)
 
-        // Parse long articles off the main thread so opening the playback bar never hitches menus or transitions.
         if item.segments == nil && item.plainText.count > 2_500 {
-            segments = []
-            paragraphDurations = []
-            totalParagraphs = 0
-            currentParagraphIndex = 0
-            currentUnitNumber = 1
-            totalUnits = 1
-            preparingStatusText = "Preparing audio..."
-            isPreparingPlayback = autoplay
-            isPlaying = autoplay
-            let title = item.storyTitle
-            let text = item.plainText
-            let targetStoryID = item.storyID
-            activeLoadTask?.cancel()
-            activeLoadTask = Task { [weak self] in
-                let (built, durations) = await Task.detached(priority: .userInitiated) {
-                    let parsed = [title] + ArticleTextPreprocessor.paragraphsForSpeech(from: text)
-                    let segs = parsed.enumerated().map { SpokenSegment(text: $0.element, chainIndex: $0.offset) }
-                    return (segs, AudioReaderController.estimateParagraphDurations(for: parsed))
-                }.value
-                guard let self, !Task.isCancelled, self.currentStoryID == targetStoryID else { return }
-                self.applyBuiltSegments(built, durations: durations, storyID: targetStoryID, autoplay: autoplay)
-            }
+            loadLargeItemAsync(item, autoplay: autoplay, startFromBeginning: startFromBeginning)
             return
         }
 
@@ -247,23 +253,56 @@ public final class AudioReaderController {
             builtSegments = parsed.enumerated().map { SpokenSegment(text: $0.element, chainIndex: $0.offset) }
         }
         let durations = Self.estimateParagraphDurations(for: builtSegments.map(\.text))
-        applyBuiltSegments(builtSegments, durations: durations, storyID: item.storyID, autoplay: autoplay)
+        applyBuiltSegments(
+            builtSegments, durations: durations, storyID: item.storyID,
+            autoplay: autoplay, startFromBeginning: startFromBeginning
+        )
     }
 
-    internal func applyBuiltSegments(
+    private func loadLargeItemAsync(_ item: AudioQueueItem, autoplay: Bool, startFromBeginning: Bool) {
+        segments = []
+        paragraphDurations = []
+        totalParagraphs = 0
+        currentParagraphIndex = 0
+        currentUnitNumber = 1
+        totalUnits = 1
+        preparingStatusText = "Preparing audio..."
+        isPreparingPlayback = autoplay
+        isPlaying = autoplay
+        let title = item.storyTitle
+        let text = item.plainText
+        let targetStoryID = item.storyID
+        activeLoadTask?.cancel()
+        activeLoadTask = Task { [weak self] in
+            let (built, durations) = await Task.detached(priority: .userInitiated) {
+                let parsed = [title] + ArticleTextPreprocessor.paragraphsForSpeech(from: text)
+                let segs = parsed.enumerated().map { SpokenSegment(text: $0.element, chainIndex: $0.offset) }
+                return (segs, AudioReaderController.estimateParagraphDurations(for: parsed))
+            }.value
+            guard let self, !Task.isCancelled, self.currentStoryID == targetStoryID else { return }
+            self.applyBuiltSegments(
+                built, durations: durations, storyID: targetStoryID,
+                autoplay: autoplay, startFromBeginning: startFromBeginning
+            )
+        }
+    }
+
+    func applyBuiltSegments(
         _ builtSegments: [SpokenSegment],
         durations: [TimeInterval],
         storyID: Int,
-        autoplay: Bool
+        autoplay: Bool,
+        startFromBeginning: Bool = false
     ) {
         segments = builtSegments
         paragraphDurations = durations
         totalParagraphs = builtSegments.count
 
-        let restored = (storyID != 0 ? savedPositions[storyID] : nil) ?? 0
+        let restored = startFromBeginning ? 0 : ((storyID != 0 ? savedPositions[storyID] : nil) ?? 0)
         currentParagraphIndex = min(max(0, restored), max(0, builtSegments.count - 1))
         currentParagraphText = builtSegments.indices.contains(currentParagraphIndex) ? builtSegments[currentParagraphIndex].text : ""
         syncUnitCounters()
+        activeUtteranceBaseOffset = 0
         spokenRange = nil
         resumeCharacterOffset = 0
 
@@ -275,14 +314,14 @@ public final class AudioReaderController {
         }
     }
 
-    internal func stopCurrentUtteranceOnly(deactivateSession: Bool = false) {
+    func stopCurrentUtteranceOnly(deactivateSession: Bool = false) {
         activeToken = nil
         isPlaying = false
         isPreparingPlayback = false
         engine.stop(deactivateSession: deactivateSession)
     }
 
-    internal func speakCurrentParagraph(fromUTF16Offset offset: Int = 0, showPreparingIndicator: Bool = false) {
+    func speakCurrentParagraph(fromUTF16Offset offset: Int = 0, showPreparingIndicator: Bool = false) {
         guard currentParagraphIndex < segments.count else {
             playNextQueued()
             return
@@ -306,7 +345,7 @@ public final class AudioReaderController {
         updateNowPlayingInfo()
     }
 
-    internal func syncUnitCounters() {
+    func syncUnitCounters() {
         guard !segments.isEmpty else {
             currentUnitNumber = 1
             totalUnits = 1
