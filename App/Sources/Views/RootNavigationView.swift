@@ -111,6 +111,7 @@ struct RootNavigationView: View {
                 BulkDownloadToolbarButton(
                     bulkBox: container.stageAnimator.bulkBox,
                     defaultCount: container.downloadSettings.storiesPerSync,
+                    processingSymbolName: container.processingSymbolName,
                     onDownload: { container.triggerFlightPackDownload(count: $0) },
                     onCancel: { container.cancelFlightPackDownload() }
                 )
@@ -123,6 +124,7 @@ struct RootNavigationView: View {
                 BulkDownloadToolbarButton(
                     bulkBox: container.stageAnimator.bulkBox,
                     defaultCount: container.downloadSettings.storiesPerSync,
+                    processingSymbolName: container.processingSymbolName,
                     onDownload: { container.triggerFlightPackDownload(count: $0) },
                     onCancel: { container.cancelFlightPackDownload() }
                 )
@@ -152,6 +154,7 @@ struct RootNavigationView: View {
 private struct BulkDownloadToolbarButton: View {
     let bulkBox: StoryStageBox
     let defaultCount: Int
+    let processingSymbolName: String
     let onDownload: (Int?) -> Void
     let onCancel: () -> Void
 
@@ -186,12 +189,12 @@ private struct BulkDownloadToolbarButton: View {
             CircularDownloadProgressIcon(progress: progress, symbolName: "arrow.down", tint: .orange, size: 22)
                 .accessibilityLabel("Downloading articles")
         case .downloadedPendingProcessing:
-            Image(systemName: "sparkles")
+            Image(systemName: processingSymbolName)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.blue)
                 .accessibilityLabel("Downloaded, preparing to process")
         case let .processing(progress):
-            CircularDownloadProgressIcon(progress: progress, symbolName: "sparkles", tint: .blue, size: 22)
+            CircularDownloadProgressIcon(progress: progress, symbolName: processingSymbolName, tint: .blue, size: 22)
                 .accessibilityLabel("Processing articles offline")
         }
     }

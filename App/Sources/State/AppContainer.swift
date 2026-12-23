@@ -54,6 +54,7 @@ public final class AppContainer {
     public var activeFeed: FeedType = .top
     public var isOnline: Bool = true
     public var cachedFeedStories: [FeedType: [Story]] = [:]
+    public var loadedFeedsInSession: Set<FeedType> = []
     public var pendingNavigationTarget: StoryNavigationTarget?
     public var lastCloudSyncDate: Date?
     public var libraryRevision: Int = 0
@@ -108,6 +109,9 @@ public final class AppContainer {
     private func warmUpBackgroundAssets() {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(1.2))
+            // Pre-warm haptic engine so the first context menu long-press never stalls XPC / audio.
+            UIImpactFeedbackGenerator(style: .medium).prepare()
+            UISelectionFeedbackGenerator().prepare()
             self?.audioReader.warmUpInBackground()
         }
     }
@@ -156,6 +160,11 @@ public final class AppContainer {
                 try? fileManager.moveItem(at: source, to: target)
             }
         }
+    }
+
+    public var processingSymbolName: String {
+        let useAI = downloadSettings.enableOnDeviceIntelligenceCleaning && ArticleIntelligenceCleaner.availability.isAvailable
+        return useAI ? "sparkles" : "doc.plaintext"
     }
 
     public func notifyLibraryChanged() {

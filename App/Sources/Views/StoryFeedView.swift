@@ -10,8 +10,8 @@ struct StoryFeedView: View {
     var isSplitSidebar: Bool = false
 
     @Environment(AppContainer.self) private var container
-    @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var stories: [Story] = []
     @State private var readingMinutesByStoryID: [Int: Int] = [:]
     @State private var searchText = ""
@@ -50,7 +50,11 @@ struct StoryFeedView: View {
                 storyRow(for: story)
             }
             .listStyle(.plain)
-            .refreshable { await refreshFromNetwork() }
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86),
+                value: displayedStories.map(\.id)
+            )
+            .refreshable { await refreshFromNetwork(animated: true) }
         }
         .navigationTitle(selectedFeed.displayName)
         .navigationBarTitleDisplayMode(.inline)
@@ -71,15 +75,20 @@ struct StoryFeedView: View {
         }
         .task(id: selectedFeed) {
             container.activeFeed = selectedFeed
-            await reloadLocal()
-            await refreshFromNetwork()
+            await reloadLocal(preserveOrder: false, animated: false)
+            // Only auto-refresh a feed on its first load in this session (or if empty) so posts
+            // never silently reorder while the user is reading unless they manually pull to refresh.
+            if !container.loadedFeedsInSession.contains(selectedFeed) || stories.isEmpty {
+                container.loadedFeedsInSession.insert(selectedFeed)
+                await refreshFromNetwork(animated: !stories.isEmpty)
+            }
         }
         .onChange(of: filterMode) { _, _ in
-            Task { await reloadLocal() }
+            Task { await reloadLocal(preserveOrder: false, animated: true) }
         }
         .onChange(of: container.libraryRevision) { _, _ in
             if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-                Task { await reloadLocal() }
+                Task { await reloadLocal(preserveOrder: filterMode == .all, animated: filterMode != .all) }
             }
         }
         .onChange(of: searchText) { _, newValue in
@@ -136,6 +145,7 @@ struct StoryFeedView: View {
                 story: story,
                 readingMinutes: readingMinutesByStoryID[story.id],
                 stageBox: container.stageAnimator.box(for: story.id),
+                processingSymbolName: container.processingSymbolName,
                 onQuickDownload: { Task { await container.archiveStoryImmediately(story) } },
                 onSelectStory: { selectedStory = story }
             )
@@ -145,6 +155,7 @@ struct StoryFeedView: View {
                     story: story,
                     readingMinutes: readingMinutesByStoryID[story.id],
                     stageBox: container.stageAnimator.box(for: story.id),
+                    processingSymbolName: container.processingSymbolName,
                     onQuickDownload: { Task { await container.archiveStoryImmediately(story) } }
                 )
             }
@@ -191,7 +202,7 @@ struct StoryFeedView: View {
         searchTask?.cancel()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            Task { await reloadLocal() }
+            Task { await reloadLocal(preserveOrder: false, animated: true) }
             return
         }
 
@@ -216,21 +227,40 @@ struct StoryFeedView: View {
 
     private func toggleBookmark(_ story: Story) async {
         _ = try? await container.repository.toggleBookmark(storyID: story.id)
-        await reloadLocal()
+        await reloadLocal(preserveOrder: filterMode == .all, animated: filterMode != .all)
     }
 
-    private func reloadLocal() async {
+    private func reloadLocal(preserveOrder: Bool = false, animated: Bool = false) async {
         let fetched = (try? await container.repository.fetchStories(
             feed: filterMode == .bookmarked ? nil : selectedFeed,
             onlyOfflineReady: filterMode == .offlineOnly,
             onlyBookmarked: filterMode == .bookmarked,
             mutedDomains: container.downloadSettings.mutedDomains
         )) ?? []
-        stories = fetched
-        if filterMode == .all {
-            container.cachedFeedStories[selectedFeed] = fetched
+
+        let resolved: [Story]
+        if preserveOrder, !stories.isEmpty {
+            // Update statuses, scores, bookmarks, and read flags in-place without reordering visible rows.
+            let byID = Dictionary(uniqueKeysWithValues: fetched.map { ($0.id, $0) })
+            let updatedExisting = stories.compactMap { byID[$0.id] }
+            let existingIDs = Set(updatedExisting.map(\.id))
+            let newTrailing = fetched.filter { !existingIDs.contains($0.id) }
+            resolved = updatedExisting + newTrailing
+        } else {
+            resolved = fetched
         }
-        await loadReadingMinutes(for: fetched)
+
+        if animated && !reduceMotion {
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                stories = resolved
+            }
+        } else {
+            stories = resolved
+        }
+        if filterMode == .all {
+            container.cachedFeedStories[selectedFeed] = resolved
+        }
+        await loadReadingMinutes(for: resolved)
     }
 
     private func loadReadingMinutes(for list: [Story]) async {
@@ -238,11 +268,11 @@ struct StoryFeedView: View {
         readingMinutesByStoryID = (try? await container.repository.fetchEstimatedReadingMinutes(storyIDs: ids)) ?? [:]
     }
 
-    private func refreshFromNetwork() async {
+    private func refreshFromNetwork(animated: Bool = true) async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
         _ = try? await container.syncCoordinator.refreshFeed(selectedFeed, limit: 50)
-        await reloadLocal()
+        await reloadLocal(preserveOrder: false, animated: animated)
     }
 }

@@ -67,6 +67,9 @@ internal final class SpeechAudioEngine: NSObject, AVSpeechSynthesizerDelegate, @
             // Note: `.allowBluetoothA2DP` is invalid for `.playback` and throws OSStatus -50;
             // `.playback` automatically routes to Bluetooth A2DP & AirPlay without extra options.
             try? session.setCategory(.playback, mode: .spokenAudio, options: [])
+            // 23ms spoken-audio IO buffer prevents audio stutter when UIKit cold-compiles
+            // first-time context menu glass shaders or connects to CoreHaptics.
+            try? session.setPreferredIOBufferDuration(0.023)
             isSessionConfigured = true
         }
         if !isSessionActive {

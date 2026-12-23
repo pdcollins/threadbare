@@ -6,6 +6,7 @@ struct StoryRowView: View {
     let story: Story
     let readingMinutes: Int?
     let stageBox: StoryStageBox
+    var processingSymbolName: String = "sparkles"
     let onQuickDownload: () -> Void
     var onSelectStory: (() -> Void)?
 
@@ -31,6 +32,7 @@ struct StoryRowView: View {
             StorySyncBadgeView(
                 stageBox: stageBox,
                 offlineStatus: story.offlineStatus,
+                processingSymbolName: processingSymbolName,
                 onQuickDownload: onQuickDownload
             )
         }
@@ -119,6 +121,7 @@ struct StoryRowView: View {
 private struct StorySyncBadgeView: View {
     let stageBox: StoryStageBox
     let offlineStatus: OfflineStatus
+    let processingSymbolName: String
     let onQuickDownload: () -> Void
 
     var body: some View {
@@ -128,11 +131,11 @@ private struct StorySyncBadgeView: View {
                 .frame(width: 30, height: 30)
                 .accessibilityLabel("Downloading \(Int(progress * 100)) percent")
         case .downloadedPendingProcessing:
-            BreathingSparklesIcon(tint: .blue, size: 17)
+            BreathingProcessingIcon(symbolName: processingSymbolName, tint: .blue, size: 17)
                 .frame(width: 30, height: 30)
                 .accessibilityLabel("Downloaded, waiting to process offline")
         case let .processing(progress):
-            CircularDownloadProgressIcon(progress: progress, symbolName: "sparkles", tint: .blue, size: 22)
+            CircularDownloadProgressIcon(progress: progress, symbolName: processingSymbolName, tint: .blue, size: 22)
                 .frame(width: 30, height: 30)
                 .accessibilityLabel("Processing offline \(Int(progress * 100)) percent")
         case nil:
@@ -157,13 +160,14 @@ private struct StorySyncBadgeView: View {
     }
 }
 
-private struct BreathingSparklesIcon: View {
+private struct BreathingProcessingIcon: View {
+    let symbolName: String
     let tint: Color
     var size: CGFloat = 17
     @State private var isFaded = false
 
     var body: some View {
-        Image(systemName: "sparkles")
+        Image(systemName: symbolName)
             .font(.system(size: size, weight: .semibold))
             .foregroundStyle(tint)
             .opacity(isFaded ? 0.30 : 0.95)

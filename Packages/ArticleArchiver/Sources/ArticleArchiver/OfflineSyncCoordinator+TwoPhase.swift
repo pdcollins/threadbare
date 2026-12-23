@@ -19,20 +19,25 @@ extension OfflineSyncCoordinator {
     func fetchPendingTopStories(settings: DownloadSettings) async throws -> [Story] {
         var targets: [Story] = []
         let feeds = settings.feedsToSync.isEmpty ? [FeedType.top] : Array(settings.feedsToSync)
-        // Always refresh at least 50 stories so the "All" front page is never truncated to Top 10!
         let feedRefreshLimit = max(50, settings.storiesPerSync)
+
         for feed in feeds {
-            let fetched = try await refreshFeed(
-                feed,
-                limit: feedRefreshLimit,
-                allowsExpensiveNetworkAccess: !settings.wifiOnly,
-                allowsConstrainedNetworkAccess: !settings.respectLowDataMode
-            )
-            targets.append(contentsOf: fetched)
+            // When the user already has this feed loaded locally, preserve their visible list order
+            // instead of silently refreshing and reordering posts while they look at the screen.
+            let local = (try? await repository.fetchStories(feed: feed, mutedDomains: settings.mutedDomains)) ?? []
+            if local.count >= min(settings.storiesPerSync, 10) {
+                targets.append(contentsOf: local)
+            } else {
+                let fetched = try await refreshFeed(
+                    feed,
+                    limit: feedRefreshLimit,
+                    allowsExpensiveNetworkAccess: !settings.wifiOnly,
+                    allowsConstrainedNetworkAccess: !settings.respectLowDataMode
+                )
+                targets.append(contentsOf: fetched)
+            }
         }
 
-        // Deduplicate across feeds, slice to the requested Top N FIRST, then download ONLY uncached items
-        // so tapping Download Top N never re-downloads cached stories or spills past Top N.
         var seen = Set<Int>()
         let topN = targets.filter { seen.insert($0.id).inserted }.prefix(settings.storiesPerSync)
         return topN.filter { !$0.offlineStatus.isAvailableOffline }
