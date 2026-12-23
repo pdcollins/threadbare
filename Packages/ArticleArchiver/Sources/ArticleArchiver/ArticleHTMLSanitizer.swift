@@ -3,8 +3,9 @@ import ImageIO
 import SwiftSoup
 
 /// Post-Readability semantic HTML sanitizer designed to produce Apple News-caliber Reader views:
-/// - Strips interactive chrome (`<button>`, `<nav>`, `<svg>` UI icons, forms, modals, TOC chips, hidden nodes)
+/// - Strips interactive chrome (`<button>`, `<nav>`, `<svg>` UI icons, author avatars, forms, modals, TOC chips)
 /// - Strips inline `style`, `class`, `width`, `height`, and event handlers so site CSS can never cause overlapping text
+/// - Formats raw ISO-8601 live-blog timestamps (e.g. `2026-12-22T19:40:09.193Z`) into human-readable dates
 /// - Deduplicates leading title/byline blocks that repeat the Reader masthead
 /// - Validates downloaded images via `ImageIO` to reject corrupt files, 1×1 pixels, and tiny UI icons
 public enum ArticleHTMLSanitizer {
@@ -18,6 +19,7 @@ public enum ArticleHTMLSanitizer {
         "[class*=newsletter]", "[class*=subscribe]", "[class*=related]", "[class*=breadcrumb]",
         "[class*=cookie]", "[class*=modal]", "[class*=popup]", "[class*=sidebar]", "[class*=toolbar]",
         "[class*=sr-only]", "[class*=visually-hidden]",
+        "[class*=author-avatar]", "[class*=avatar] img", "[class*=byline] img", "[class*=author-image]", "[class*=headshot]",
         "[id*=toc]", "[id*=table-of-contents]", "[id*=comments]", "[id*=sidebar]"
     ]
 
@@ -31,7 +33,8 @@ public enum ArticleHTMLSanitizer {
     ]
 
     private static let ignoredImageKeywords = [
-        "logo", "icon", "avatar", "badge", "emoji", "spinner", "loader", "pixel", "spacer", "1x1", "favicon"
+        "logo", "icon", "avatar", "badge", "emoji", "spinner", "loader",
+        "pixel", "spacer", "1x1", "favicon", "headshot", "profile-pic", "author-photo"
     ]
 
     /// Pre-cleans raw HTML before Readability or cleans Readability output into pure semantic article HTML.
@@ -40,6 +43,7 @@ public enum ArticleHTMLSanitizer {
             _ = try? doc.select(selector).remove()
         }
         try stripAllNoiseAttributes(in: doc)
+        try formatRawISOTimestamps(in: doc)
         try removeDuplicateTitleHeading(in: doc, articleTitle: articleTitle)
         try removeEmptyContainers(in: doc)
     }
@@ -49,8 +53,8 @@ public enum ArticleHTMLSanitizer {
     public static func isValidArticleImage(data: Data, url: URL) -> Bool {
         guard data.count >= 1_024, data.count <= 18_000_000 else { return false }
 
-        let filename = url.lastPathComponent.lowercased()
-        if ignoredImageKeywords.contains(where: { filename.contains($0) }) {
+        let fullPath = url.path.lowercased()
+        if ignoredImageKeywords.contains(where: { fullPath.contains($0) }) {
             return false
         }
 
@@ -61,9 +65,35 @@ public enum ArticleHTMLSanitizer {
             return false
         }
 
-        // Reject tiny icons/avatars/spacers while allowing wide banners/diagrams
         guard width >= 160, height >= 90 else { return false }
         return true
+    }
+
+    /// Converts raw ISO-8601 strings (like `2026-12-22T19:40:09.193Z` common on live blogs)
+    /// into clean editorial timestamps (`Dec 22, 2026 · 2:40 PM`).
+    public static func formatRawISOTimestamps(in doc: Document) throws {
+        guard let body = doc.body() else { return }
+        let isoRegex = try NSRegularExpression(
+            pattern: #"^\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s*$"#
+        )
+        let isoWithFractional = ISO8601DateFormatter()
+        isoWithFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoBasic = ISO8601DateFormatter()
+        isoBasic.formatOptions = [.withInternetDateTime]
+
+        let displayFormatter = DateFormatter()
+        displayFormatter.dateFormat = "MMM d, yyyy · h:mm a"
+
+        let candidates = try body.select("time, p, span, div")
+        for element in candidates.array() where element.children().isEmpty() {
+            let text = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.count >= 19, text.count <= 32 else { continue }
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            guard isoRegex.firstMatch(in: text, range: range) != nil else { continue }
+            if let date = isoWithFractional.date(from: text) ?? isoBasic.date(from: text) {
+                _ = try? element.text(displayFormatter.string(from: date))
+            }
+        }
     }
 
     private static func stripAllNoiseAttributes(in doc: Document) throws {

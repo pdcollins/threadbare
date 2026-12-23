@@ -23,6 +23,7 @@ struct DownloadedImageAsset: Sendable {
     let sourceURL: URL
     let fileURL: URL
     let bytes: Int64
+    let contentHash: String
 }
 
 struct LocalizedHTMLResult: Sendable {
@@ -44,6 +45,72 @@ public actor ArticleArchiver {
     public init(fileStore: ArchiveFileStore, session: URLSession = .shared) {
         self.fileStore = fileStore
         self.session = session
+    }
+
+    /// Runs 100% offline Apple Intelligence cleanup on an already-cached article (zero network calls)
+    /// so articles downloaded earlier can still be polished in Airplane Mode.
+    public func enhanceCachedArchiveOffline(
+        _ archive: ArchivedArticle,
+        filterImages: Bool = true
+    ) async throws -> ArchivedArticle? {
+        guard ArticleIntelligenceCleaner.availability.isAvailable,
+              let readerPath = archive.readerHTMLPath else { return nil }
+        let dir = try await fileStore.storyDirectory(for: archive.storyID)
+        let htmlURL = dir.appendingPathComponent(readerPath)
+        guard let rawHTML = try? String(contentsOf: htmlURL, encoding: .utf8) else { return nil }
+
+        let doc = try SwiftSoup.parseBodyFragment(rawHTML)
+        await ArticleIntelligenceCleaner.pruneJunkBlocks(in: doc)
+
+        if filterImages {
+            await filterCachedImagesOffline(in: doc, directory: dir)
+        }
+
+        let cleanedHTML = try doc.body()?.html() ?? rawHTML
+        let cleanedText = try doc.body()?.text() ?? archive.plainText
+        _ = try await fileStore.writeFile(Data(cleanedHTML.utf8), storyID: archive.storyID, filename: readerPath)
+
+        let header = await ArticleIntelligenceCleaner.normalizeHeaderMetadata(
+            rawTitle: archive.extractedTitle,
+            existingByline: archive.byline,
+            existingExcerpt: archive.excerpt,
+            bodyPlainText: cleanedText
+        )
+
+        return ArchivedArticle(
+            storyID: archive.storyID,
+            sourceURL: archive.sourceURL,
+            extractedTitle: header.title,
+            byline: header.author,
+            excerpt: header.subtitle,
+            readerHTMLPath: archive.readerHTMLPath,
+            webArchivePath: archive.webArchivePath,
+            pdfPath: archive.pdfPath,
+            plainText: cleanedText,
+            estimatedReadingMinutes: max(1, cleanedText.split(whereSeparator: \.isWhitespace).count / 220),
+            byteSize: archive.byteSize,
+            archivedAt: archive.archivedAt,
+            lastAccessedAt: .now
+        )
+    }
+
+    private func filterCachedImagesOffline(in doc: Document, directory: URL) async {
+        let images = Array((try? doc.select("img").array().prefix(8)) ?? [])
+        for img in images {
+            guard let src = try? img.attr("src"), !src.isEmpty else { continue }
+            let fileURL = directory.appendingPathComponent(src)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
+            let verdict = await ArticleIntelligenceCleaner.classifyAndDescribeImage(
+                at: fileURL,
+                existingAlt: try? img.attr("alt")
+            )
+            if !verdict.keepAsEditorialImage {
+                try? FileManager.default.removeItem(at: fileURL)
+                try? img.remove()
+            } else if let alt = verdict.altText, !alt.isEmpty {
+                _ = try? img.attr("alt", alt)
+            }
+        }
     }
 
     public func archive(story: Story, settings: DownloadSettings) async throws -> (ArchivedArticle?, OfflineStatus) {

@@ -27,6 +27,7 @@ struct ArticleReaderView: View {
     @State private var epubURL: URL?
     @State private var markdownExportText: String = ""
     @State private var isDownloading = false
+    @State private var isPolishingOffline = false
     @State private var downloadFailedOffline = false
     @State private var showThemeSheet = false
     @State private var showHighlightSheet = false
@@ -107,8 +108,22 @@ struct ArticleReaderView: View {
 
         ShareLink(item: markdownExportText) { Label("Export as Markdown", systemImage: "doc.plaintext") }
 
+        if archive != nil && ArticleIntelligenceCleaner.availability.isAvailable {
+            Button {
+                Task { await polishOfflineWithIntelligence() }
+            } label: {
+                Label(
+                    isPolishingOffline ? "Polishing Offline..." : "Polish Offline with Apple Intelligence",
+                    systemImage: "sparkles"
+                )
+            }
+            .disabled(isPolishingOffline)
+        }
+
         if let articleURL = story.url {
-            Button { Task { await downloadOnDemand() } } label: { Label("Re-extract Clean Reader", systemImage: "arrow.clockwise") }
+            Button { Task { await downloadOnDemand() } } label: {
+                Label(archive == nil ? "Download for Offline" : "Re-extract Clean Reader", systemImage: "arrow.down.circle")
+            }
             Button { safariSheetURL = articleURL } label: { Label("Open Original in In-App Safari", systemImage: "safari") }
         }
         Button { openURL(story.hackerNewsWebURL) } label: { Label("Open on HN to Vote / Reply", systemImage: "arrow.up.right.square") }
@@ -180,8 +195,10 @@ struct ArticleReaderView: View {
             )
         }
     }
+}
 
-    private func loadOrDownloadOnTheFly() async {
+private extension ArticleReaderView {
+    func loadOrDownloadOnTheFly() async {
         currentStatus = story.offlineStatus
         epubURL = nil
         downloadFailedOffline = false
@@ -200,7 +217,7 @@ struct ArticleReaderView: View {
         }
     }
 
-    private func refreshEmbeddedArchives() async {
+    func refreshEmbeddedArchives() async {
         var found: [URL: ArchivedArticle] = [:]
         for link in embeddedLinks {
             let syntheticID = URLSanitizer.stableSyntheticID(for: link)
@@ -211,7 +228,7 @@ struct ArticleReaderView: View {
         embeddedArchives = found
     }
 
-    private func prefetchMissingEmbeddedLinks() async {
+    func prefetchMissingEmbeddedLinks() async {
         guard embeddedArchives.count < embeddedLinks.count else { return }
         var interactiveSettings = container.downloadSettings
         interactiveSettings.wifiOnly = false
@@ -221,7 +238,7 @@ struct ArticleReaderView: View {
         await refreshEmbeddedArchives()
     }
 
-    private func downloadOnDemand() async {
+    func downloadOnDemand() async {
         guard !isDownloading else { return }
         isDownloading = true
         downloadFailedOffline = false
@@ -244,7 +261,16 @@ struct ArticleReaderView: View {
         }
     }
 
-    private func selectDefaultViewMode() {
+    func polishOfflineWithIntelligence() async {
+        guard !isPolishingOffline else { return }
+        isPolishingOffline = true
+        defer { isPolishingOffline = false }
+        if let polished = await container.polishCachedArticleOffline(storyID: story.id) {
+            archive = polished
+        }
+    }
+
+    func selectDefaultViewMode() {
         if archive?.pdfPath != nil {
             viewMode = .pdf
         } else if archive?.readerHTMLPath != nil {
@@ -254,7 +280,7 @@ struct ArticleReaderView: View {
         }
     }
 
-    private func prepareEPUB() async {
+    func prepareEPUB() async {
         let html: String
         if let archive, let dir = storyDirectory, let path = archive.readerHTMLPath,
            let cached = try? String(contentsOf: dir.appendingPathComponent(path), encoding: .utf8) {
@@ -271,7 +297,7 @@ struct ArticleReaderView: View {
         )
     }
 
-    private func refreshMarkdownExport() async {
+    func refreshMarkdownExport() async {
         let storyHighlights = (try? await container.repository.fetchHighlights(storyID: story.id)) ?? []
         markdownExportText = MarkdownExporter().exportNotes(story: story, highlights: storyHighlights)
     }

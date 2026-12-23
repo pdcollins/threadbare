@@ -197,9 +197,9 @@ public enum ArticleIntelligenceCleaner {
             instructions: Instructions(
                 """
                 Evaluate an image extracted from a web article.
-                Set keepAsEditorialImage = false ONLY if it is clearly an ad banner, newsletter promo graphic,
-                social-share button graphic, website logo, or generic UI icon.
-                Set keepAsEditorialImage = true for all photos, charts, diagrams, screenshots, illustrations, and artwork.
+                Set keepAsEditorialImage = false if it is an ad banner, newsletter promo graphic,
+                social-share button graphic, website logo, reporter headshot / author avatar portrait, or generic UI icon.
+                Set keepAsEditorialImage = true for all news/article photos, charts, diagrams, screenshots, illustrations, and artwork.
                 Provide a concise, objective one-sentence altText description suitable for VoiceOver.
                 """
             )

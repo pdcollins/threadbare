@@ -135,6 +135,49 @@ import Testing
     #expect(!indices.contains(2))
 }
 
+@Test func parsesCommaBearingFutureCDNSrcsetURLsWithoutSplittingCommas() throws {
+    let srcset = """
+    https://cdn.mos.cms.futurecdn.net/v2/t:0,l:0,cw:1920,ch:1080,q:80,w:420/PJHM7BPs.png.webp 420w, \
+    https://cdn.mos.cms.futurecdn.net/v2/t:0,l:0,cw:1920,ch:1080,q:80,w:1920/PJHM7BPs.png.webp 1920w, \
+    https://cdn.mos.cms.futurecdn.net/v2/t:0,l:0,cw:1920,ch:1080,q:80,w:1200/PJHM7BPs.png.webp 1200w
+    """
+    let urls = ArticleArchiver.highestResolutionSrcsetURLs(
+        from: [srcset],
+        baseURL: URL(string: "https://www.space.com/news/live/starship")!
+    )
+    #expect(urls.count == 3)
+    #expect(
+        urls.first?.absoluteString
+            == "https://cdn.mos.cms.futurecdn.net/v2/t:0,l:0,cw:1920,ch:1080,q:80,w:1920/PJHM7BPs.png.webp"
+    )
+    #expect(urls.allSatisfy { $0.absoluteString.hasPrefix("https://cdn.mos.cms.futurecdn.net/v2/t:0,") })
+}
+
+@Test func canonicalImageKeyDeduplicatesCDNFormatAndResizeVariants() throws {
+    let webp = URL(string: "https://cdn.mos.cms.futurecdn.net/v2/t:0,w:1200/PJHM7BPs.png.webp")!
+    let png = URL(string: "https://cdn.mos.cms.futurecdn.net/PJHM7BPs.png")!
+    #expect(ArticleArchiver.canonicalImageKey(for: webp) == ArticleArchiver.canonicalImageKey(for: png))
+}
+
+@Test func sanitizerFormatsRawISOTimestampsAndStripsAuthorAvatars() throws {
+    let liveBlogHTML = """
+    <div>
+      <div class="author-avatar"><img src="https://cdn.example.com/tariq-headshot.jpg" alt="Tariq" /></div>
+      <p>2026-12-22T19:40:09.193Z</p>
+      <h2>Starship nears landing catch attempt</h2>
+      <p>The spacecraft descended cleanly toward the tower arms.</p>
+    </div>
+    """
+    let doc = try SwiftSoup.parse(liveBlogHTML)
+    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Starship Flight 16")
+    let cleaned = try doc.body()?.html() ?? ""
+
+    #expect(!cleaned.contains("tariq-headshot.jpg"))
+    #expect(!cleaned.contains("2026-12-22T19:40:09.193Z"))
+    #expect(cleaned.contains("Dec 22, 2026"))
+    #expect(cleaned.contains("Starship nears landing catch attempt"))
+}
+
 @Test func downloadSettingsDefaultsAndByteCalculations() throws {
     let settings = DownloadSettings()
     #expect(settings.maxPDFBytes == 15 * 1_024 * 1_024)

@@ -98,6 +98,7 @@ struct ThreadbareApp: App {
         )
 
         registerFlightPackTaskIfSupported()
+        bgSync.scheduleBackgroundTasks(settings: container.downloadSettings)
     }
 
     private func registerFlightPackTaskIfSupported() {

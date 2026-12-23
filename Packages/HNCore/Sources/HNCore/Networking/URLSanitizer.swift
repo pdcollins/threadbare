@@ -44,7 +44,7 @@ public enum EmbeddedLinkExtractor {
     public static func extractArticleLinks(
         from textHTML: String?,
         excluding primaryURL: URL? = nil,
-        maxCount: Int = 4
+        maxCount: Int = 5
     ) -> [URL] {
         guard let textHTML, !textHTML.isEmpty else { return [] }
 

@@ -23,22 +23,12 @@ struct StoryFeedView: View {
         var id: String { rawValue }
     }
 
+    private var offlineReadyCount: Int {
+        stories.filter { $0.offlineStatus.isAvailableOffline }.count
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            if let progress = container.activeSyncProgress {
-                HStack(spacing: 10) {
-                    ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
-                        .tint(.orange)
-                        .frame(maxWidth: 110)
-                    Text("Flight Pack \(progress.completed)/\(progress.total)")
-                        .font(.caption.weight(.medium).monospacedDigit())
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial)
-            }
-
             Picker("Filter", selection: $filterMode) {
                 ForEach(FeedFilter.allCases) { mode in
                     Text(mode.rawValue).tag(mode)
@@ -46,19 +36,27 @@ struct StoryFeedView: View {
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+
+            quickDownloadHeader
 
             List(stories, selection: $selectedStory) { story in
                 NavigationLink(value: story) {
                     StoryRowView(
                         story: story,
-                        readingMinutes: readingMinutesByStoryID[story.id]
+                        readingMinutes: readingMinutesByStoryID[story.id],
+                        isDownloading: container.downloadingStoryIDs.contains(story.id)
+                            || story.offlineStatus == .downloading,
+                        onQuickDownload: {
+                            Task { await container.archiveStoryImmediately(story) }
+                        }
                     )
                 }
                 .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
                 .swipeActions(edge: .trailing) {
                     Button {
-                        Task { await archiveStory(story) }
+                        Task { await container.archiveStoryImmediately(story) }
                     } label: {
                         Label("Save Offline", systemImage: "arrow.down.circle")
                     }
@@ -76,7 +74,7 @@ struct StoryFeedView: View {
                     .tint(.orange)
                 }
                 .accessibilityAction(named: "Save for Offline Reading") {
-                    Task { await archiveStory(story) }
+                    Task { await container.archiveStoryImmediately(story) }
                 }
                 .accessibilityAction(named: story.isBookmarked ? "Remove Bookmark" : "Bookmark Story") {
                     Task { await toggleBookmark(story) }
@@ -123,6 +121,61 @@ struct StoryFeedView: View {
         }
     }
 
+    @ViewBuilder
+    private var quickDownloadHeader: some View {
+        if let progress = container.activeSyncProgress {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Downloading \(progress.completed)/\(progress.total)")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                    Text(progress.currentTitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        container.cancelFlightPackDownload()
+                    } label: {
+                        Text("Cancel")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.orange)
+                }
+                ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
+                    .tint(.orange)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Color(.secondarySystemBackground))
+        } else {
+            HStack(spacing: 10) {
+                Button {
+                    container.triggerFlightPackDownload()
+                } label: {
+                    Label(
+                        "Download Top \(container.downloadSettings.storiesPerSync)",
+                        systemImage: "arrow.down.circle.fill"
+                    )
+                    .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.small)
+
+                Spacer(minLength: 4)
+
+                Text("\(offlineReadyCount) offline")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+    }
+
     @ToolbarContentBuilder
     private var flightPackToolbarItem: some ToolbarContent {
         if #available(iOS 27.0, *) {
@@ -130,7 +183,7 @@ struct StoryFeedView: View {
                 Button {
                     container.triggerFlightPackDownload()
                 } label: {
-                    Label("Download Flight Pack", systemImage: "airplane.circle")
+                    Label("Download Top Stories", systemImage: "airplane.circle")
                 }
                 .disabled(container.activeSyncProgress != nil)
             }
@@ -140,7 +193,7 @@ struct StoryFeedView: View {
                 Button {
                     container.triggerFlightPackDownload()
                 } label: {
-                    Label("Download Flight Pack", systemImage: "airplane.circle")
+                    Label("Download Top Stories", systemImage: "airplane.circle")
                 }
                 .disabled(container.activeSyncProgress != nil)
             }
@@ -172,17 +225,6 @@ struct StoryFeedView: View {
                 await loadReadingMinutes(for: merged)
             }
         }
-    }
-
-    private func archiveStory(_ story: Story) async {
-        var interactiveSettings = container.downloadSettings
-        interactiveSettings.wifiOnly = false
-        interactiveSettings.respectLowDataMode = false
-        _ = try? await container.syncCoordinator.archiveSingleStory(
-            story,
-            settings: interactiveSettings
-        )
-        await reloadLocal()
     }
 
     private func toggleBookmark(_ story: Story) async {
@@ -224,6 +266,8 @@ struct StoryFeedView: View {
 private struct StoryRowView: View {
     let story: Story
     let readingMinutes: Int?
+    let isDownloading: Bool
+    let onQuickDownload: () -> Void
 
     private var compactAge: String {
         let seconds = max(0, Int(Date.now.timeIntervalSince(story.createdAt)))
@@ -233,76 +277,75 @@ private struct StoryRowView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Line 1: Editorial publisher eyebrow + compact age + subtle bookmark/offline status
-            HStack(spacing: 6) {
-                Text((story.domain ?? "Hacker News").uppercased())
-                    .font(.caption2.weight(.bold))
-                    .tracking(0.6)
-                    .foregroundStyle(story.domain == nil ? Color.orange : Color.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text((story.domain ?? "Hacker News").uppercased())
+                        .font(.caption2.weight(.bold))
+                        .tracking(0.6)
+                        .foregroundStyle(story.domain == nil ? Color.orange : Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
 
-                Spacer(minLength: 4)
+                    Spacer(minLength: 4)
 
-                if story.isBookmarked {
-                    Image(systemName: "bookmark.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-                }
+                    if story.isBookmarked {
+                        Image(systemName: "bookmark.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .accessibilityHidden(true)
+                    }
 
-                offlineIndicator
-
-                Text(compactAge)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-
-            // Line 2: Clean editorial headline
-            Text(story.title)
-                .font(.system(.headline, design: .serif, weight: .semibold))
-                .lineSpacing(2)
-                .lineLimit(3)
-                .foregroundStyle(story.isRead ? .secondary : .primary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            // Line 3: Compact non-wrapping metadata footer
-            HStack(spacing: 12) {
-                HStack(spacing: 3) {
-                    Image(systemName: "arrowtriangle.up.fill")
-                        .font(.system(size: 8))
-                        .foregroundStyle(.orange.opacity(0.85))
-                    Text("\(story.score)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-
-                HStack(spacing: 3) {
-                    Image(systemName: "bubble.right")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text("\(story.commentCount)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-
-                if let readingMinutes {
-                    Text("\(readingMinutes)m read")
-                        .font(.caption)
+                    Text(compactAge)
+                        .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
 
-                Spacer(minLength: 0)
+                Text(story.title)
+                    .font(.system(.headline, design: .serif, weight: .semibold))
+                    .lineSpacing(2)
+                    .lineLimit(3)
+                    .foregroundStyle(story.isRead ? .secondary : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 12) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrowtriangle.up.fill")
+                            .font(.system(size: 8))
+                            .foregroundStyle(.orange.opacity(0.85))
+                        Text("\(story.score)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    HStack(spacing: 3) {
+                        Image(systemName: "bubble.right")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Text("\(story.commentCount)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    if let readingMinutes {
+                        Text("\(readingMinutes)m read")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Spacer(minLength: 0)
+                }
             }
+
+            quickDownloadAccessory
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -314,25 +357,39 @@ private struct StoryRowView: View {
     }
 
     @ViewBuilder
-    private var offlineIndicator: some View {
-        switch story.offlineStatus {
-        case .downloading:
+    private var quickDownloadAccessory: some View {
+        if isDownloading {
             ProgressView()
-                .controlSize(.mini)
-        case .pdfCached:
-            Image(systemName: "doc.fill")
-                .font(.caption2)
+                .controlSize(.small)
+                .frame(width: 30, height: 30)
+        } else if story.offlineStatus == .readerCached
+            || story.offlineStatus == .webArchiveCached
+            || story.offlineStatus == .pdfCached {
+            Image(systemName: story.offlineStatus == .pdfCached ? "doc.fill" : "checkmark.circle.fill")
+                .font(.system(size: 17))
                 .foregroundStyle(.green)
-        case .readerCached, .webArchiveCached:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.caption2)
-                .foregroundStyle(.green)
-        case .commentsOnlyPaywalled:
-            Image(systemName: "bubble.left.fill")
-                .font(.caption2)
-                .foregroundStyle(.orange.opacity(0.8))
-        case .notDownloaded, .failed:
-            EmptyView()
+                .frame(width: 30, height: 30)
+                .accessibilityLabel("Saved offline")
+        } else if story.offlineStatus == .commentsOnlyPaywalled {
+            Button(action: onQuickDownload) {
+                Image(systemName: "bubble.left.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.orange.opacity(0.85))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Comments cached offline, tap to retry article download")
+        } else {
+            Button(action: onQuickDownload) {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 19))
+                    .foregroundStyle(.orange)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Download article for offline reading")
         }
     }
 }

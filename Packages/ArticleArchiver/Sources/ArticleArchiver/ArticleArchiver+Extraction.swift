@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftSoup
 import WebKit
@@ -65,68 +66,69 @@ extension ArticleArchiver {
         context: LocalizationContext
     ) async throws -> LocalizedHTMLResult {
         let doc = try SwiftSoup.parse(html, context.baseURL.absoluteString)
-
-        // 1. Resolve full-resolution candidate URLs BEFORE stripping `<picture> <source>` & data attributes
-        let imageElements = try doc.select("img").array().prefix(30)
+        let imageElements = Array(try doc.select("img").array().prefix(30))
         let resolvedImageURLs: [ObjectIdentifier: [URL]] = Dictionary(
             uniqueKeysWithValues: imageElements.map { img in
                 (ObjectIdentifier(img), Self.resolveFullResImageCandidates(for: img, baseURL: context.baseURL))
             }
         )
 
-        // 2. Strip UI chrome, `<picture> <source>`, inline styles, buttons, SVGs, and duplicate titles
+        // Strip repeated author-avatar URLs (any image key appearing 3+ times is a live-blog avatar/badge)
+        let repeatedAvatarKeys = Self.detectRepeatedImageKeys(in: imageElements, resolved: resolvedImageURLs)
+        for img in imageElements {
+            if let firstURL = resolvedImageURLs[ObjectIdentifier(img)]?.first,
+               repeatedAvatarKeys.contains(Self.canonicalImageKey(for: firstURL)) {
+                try? img.remove()
+            }
+        }
+
         try doc.select("picture source").remove()
         try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: context.articleTitle)
-
-        // 3. Optional On-Device Apple Intelligence junk-block pruning (never rewrites prose!)
         if context.settings.enableOnDeviceIntelligenceCleaning {
             await ArticleIntelligenceCleaner.pruneJunkBlocks(in: doc)
         }
 
-        // 4. Download highest-resolution available images locally + optional iOS 27 AI image classification
-        var totalImageBytes: Int64 = 0
-        var downloadedSources = Set<String>()
-        var classifiedImageCount = 0
-
+        var state = ImageLocalizationState()
         for (index, img) in imageElements.enumerated() where img.parent() != nil {
             let candidates = resolvedImageURLs[ObjectIdentifier(img)] ?? []
-            let downloaded = await processArticleImage(
-                img,
-                candidates: candidates,
-                index: index,
-                classifiedCount: &classifiedImageCount,
-                context: context
-            )
-            if let downloaded {
-                downloadedSources.insert(downloaded.sourceURL.absoluteString)
-                totalImageBytes += downloaded.bytes
+            if let primary = candidates.first, !state.seenAssetKeys.insert(Self.canonicalImageKey(for: primary)).inserted {
+                try? img.remove()
+                continue
             }
+            await processArticleImage(img, candidates: candidates, index: index, state: &state, context: context)
         }
-
-        if let heroImageURL = context.heroImageURL,
-           !downloadedSources.contains(heroImageURL.absoluteString),
-           let hero = await downloadBestImage(
-               candidates: [heroImageURL],
-               storyID: context.storyID,
-               stem: "hero",
-               settings: context.settings
-           ) {
-            try doc.body()?.prepend("<figure class=\"tb-hero\"><img src=\"\(hero.fileURL.lastPathComponent)\" alt=\"\" /></figure>")
-            totalImageBytes += hero.bytes
-        }
+        try await prependHeroIfNeeded(in: doc, state: &state, context: context)
 
         let bodyHTML = try doc.body()?.html() ?? html
         let plainText = try doc.body()?.text() ?? ""
-        return LocalizedHTMLResult(cleanHTML: bodyHTML, plainText: plainText, imageBytes: totalImageBytes)
+        return LocalizedHTMLResult(cleanHTML: bodyHTML, plainText: plainText, imageBytes: state.totalBytes)
+    }
+
+    private func prependHeroIfNeeded(
+        in doc: Document,
+        state: inout ImageLocalizationState,
+        context: LocalizationContext
+    ) async throws {
+        guard let heroImageURL = context.heroImageURL,
+              !state.seenAssetKeys.contains(Self.canonicalImageKey(for: heroImageURL)),
+              let hero = await downloadBestImage(
+                  candidates: [heroImageURL],
+                  storyID: context.storyID,
+                  stem: "hero",
+                  settings: context.settings
+              ),
+              state.seenContentHashes.insert(hero.contentHash).inserted else { return }
+        try doc.body()?.prepend("<figure class=\"tb-hero\"><img src=\"\(hero.fileURL.lastPathComponent)\" alt=\"\" /></figure>")
+        state.totalBytes += hero.bytes
     }
 
     private func processArticleImage(
         _ img: Element,
         candidates: [URL],
         index: Int,
-        classifiedCount: inout Int,
+        state: inout ImageLocalizationState,
         context: LocalizationContext
-    ) async -> DownloadedImageAsset? {
+    ) async {
         guard let asset = await downloadBestImage(
             candidates: candidates,
             storyID: context.storyID,
@@ -134,13 +136,19 @@ extension ArticleArchiver {
             settings: context.settings
         ) else {
             try? img.remove()
-            return nil
+            return
+        }
+
+        guard state.seenContentHashes.insert(asset.contentHash).inserted else {
+            try? FileManager.default.removeItem(at: asset.fileURL)
+            try? img.remove()
+            return
         }
 
         if context.settings.enableOnDeviceIntelligenceCleaning,
            context.settings.enableIntelligenceImageFiltering,
-           classifiedCount < 8 {
-            classifiedCount += 1
+           state.classifiedCount < 8 {
+            state.classifiedCount += 1
             let verdict = await ArticleIntelligenceCleaner.classifyAndDescribeImage(
                 at: asset.fileURL,
                 existingAlt: try? img.attr("alt")
@@ -148,7 +156,7 @@ extension ArticleArchiver {
             if !verdict.keepAsEditorialImage {
                 try? FileManager.default.removeItem(at: asset.fileURL)
                 try? img.remove()
-                return nil
+                return
             }
             if let alt = verdict.altText, !alt.isEmpty {
                 _ = try? img.attr("alt", alt)
@@ -159,7 +167,8 @@ extension ArticleArchiver {
         _ = try? img.removeAttr("srcset")
         _ = try? img.removeAttr("sizes")
         _ = try? img.removeAttr("loading")
-        return asset
+        state.seenAssetKeys.insert(Self.canonicalImageKey(for: asset.sourceURL))
+        state.totalBytes += asset.bytes
     }
 
     private func downloadBestImage(
@@ -169,6 +178,9 @@ extension ArticleArchiver {
         settings: DownloadSettings
     ) async -> DownloadedImageAsset? {
         for candidate in candidates {
+            guard let scheme = candidate.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                continue
+            }
             let req = makeRequest(url: candidate, settings: settings, timeout: 12)
             guard let (imgData, imgResponse) = try? await session.data(for: req),
                   let http = imgResponse as? HTTPURLResponse,
@@ -178,18 +190,39 @@ extension ArticleArchiver {
             }
             let ext = Self.imageFileExtension(mimeType: imgResponse.mimeType, url: candidate)
             let filename = "\(stem).\(ext)"
+            let digest = SHA256.hash(data: imgData).compactMap { String(format: "%02x", $0) }.joined()
             if let fileURL = try? await fileStore.writeFile(imgData, storyID: storyID, filename: filename) {
-                return DownloadedImageAsset(sourceURL: candidate, fileURL: fileURL, bytes: Int64(imgData.count))
+                return DownloadedImageAsset(sourceURL: candidate, fileURL: fileURL, bytes: Int64(imgData.count), contentHash: digest)
             }
         }
         return nil
     }
 
-    /// Collects image URLs ordered from highest-resolution full-size candidate down to fallback `src`:
-    /// 1. Explicit full-res data attributes (`data-orig-file`, `data-full-url`, `data-large-file`, `data-zoom-src`)
-    /// 2. Parent `<a href="...jpg/png/webp">` direct image links
-    /// 3. Highest width/density descriptor from `<picture> <source srcset>` and `<img srcset>` / `data-srcset`
-    /// 4. Lazy-loading attributes (`data-src`, `data-original`) and standard `src`
+    /// Normalizes CDN resize variants (like FutureCDN `.../w:1200/PJHM7BPs.png.webp` vs `.../PJHM7BPs.png`)
+    /// to a single canonical asset key so duplicate hero/inline photos and repeated author avatars are detected reliably.
+    public static func canonicalImageKey(for url: URL) -> String {
+        let host = url.host?.lowercased() ?? ""
+        var stem = url.lastPathComponent.lowercased()
+        for suffix in [".webp", ".avif", ".jpg", ".jpeg", ".png", ".gif", ".heic"] where stem.hasSuffix(suffix) {
+            stem = String(stem.dropLast(suffix.count))
+        }
+        return "\(host)/\(stem)"
+    }
+
+    private static func detectRepeatedImageKeys(
+        in images: [Element],
+        resolved: [ObjectIdentifier: [URL]]
+    ) -> Set<String> {
+        var counts: [String: Int] = [:]
+        for img in images {
+            guard let url = resolved[ObjectIdentifier(img)]?.first else { continue }
+            counts[canonicalImageKey(for: url), default: 0] += 1
+        }
+        // Any image repeated 3+ times in one article is a live-blog reporter avatar or UI badge
+        return Set(counts.filter { $0.value >= 3 }.keys)
+    }
+
+    /// Collects image URLs ordered from highest-resolution full-size candidate down to fallback `src`.
     public static func resolveFullResImageCandidates(for img: Element, baseURL: URL) -> [URL] {
         var ordered: [URL] = []
 
@@ -198,16 +231,16 @@ extension ArticleArchiver {
                   !raw.isEmpty,
                   !raw.hasPrefix("data:"),
                   let url = URL(string: raw, relativeTo: baseURL)?.absoluteURL,
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
                   !ordered.contains(url) else { return }
             ordered.append(url)
         }
 
-        // 1. Explicit full-res attributes
         for attr in ["data-orig-file", "data-full-url", "data-large-file", "data-zoom-src", "data-hi-res-src"] {
             appendIfValid(try? img.attr(attr))
         }
 
-        // 2. Parent anchor pointing directly to a full-res image file
         if let parent = img.parent(), parent.tagName().lowercased() == "a",
            let href = try? parent.attr("abs:href"),
            let linkURL = URL(string: href),
@@ -215,7 +248,6 @@ extension ArticleArchiver {
             appendIfValid(linkURL.absoluteString)
         }
 
-        // 3. Parse srcset from `<picture> <source>` and `<img>` sorted by highest resolution descriptor
         var srcsetStrings: [String] = []
         if let picture = img.parent(), picture.tagName().lowercased() == "picture",
            let sources = try? picture.select("source[srcset]") {
@@ -234,7 +266,6 @@ extension ArticleArchiver {
             appendIfValid(bestURL.absoluteString)
         }
 
-        // 4. Lazy-load attributes and standard src fallback
         for attr in ["data-src", "data-lazy-src", "data-original", "data-actualsrc"] {
             appendIfValid(try? img.attr(attr))
         }
@@ -242,18 +273,32 @@ extension ArticleArchiver {
         return ordered
     }
 
-    static func highestResolutionSrcsetURLs(from srcsets: [String], baseURL: URL) -> [URL] {
+    /// Parses HTML5 `srcset` safely even when URLs contain commas (e.g., FutureCDN `t:0,l:0,cw:1920,w:1200/...`,
+    /// Cloudflare `/cdn-cgi/image/width=1200,quality=80/...`, Cloudinary, or Substack transforms).
+    public static func highestResolutionSrcsetURLs(from srcsets: [String], baseURL: URL) -> [URL] {
+        // Match `<url> [<descriptor>]` separated by comma + whitespace (or end of string)
+        let entryPattern = #"(\S+?)(?:\s+(\d+(?:\.\d+)?[wx]))?(?=\s*,\s*(?:https?://|/|//)|\s*$)"#
+        guard let regex = try? NSRegularExpression(pattern: entryPattern, options: .caseInsensitive) else {
+            return []
+        }
+
         var scored: [(score: Double, url: URL)] = []
         for srcset in srcsets {
-            for entry in srcset.split(separator: ",") {
-                let parts = entry.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .split(whereSeparator: \.isWhitespace)
-                guard let rawURL = parts.first.map(String.init),
+            let trimmed = srcset.trimmingCharacters(in: .whitespacesAndNewlines)
+            let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+            for match in regex.matches(in: trimmed, range: range) {
+                guard let urlRange = Range(match.range(at: 1), in: trimmed) else { continue }
+                let rawURL = String(trimmed[urlRange]).trimmingCharacters(in: CharacterSet(charactersIn: ","))
+                guard !rawURL.isEmpty,
                       !rawURL.hasPrefix("data:"),
-                      let url = URL(string: rawURL, relativeTo: baseURL)?.absoluteURL else { continue }
+                      let url = URL(string: rawURL, relativeTo: baseURL)?.absoluteURL,
+                      let scheme = url.scheme?.lowercased(),
+                      scheme == "http" || scheme == "https" else { continue }
+
                 var score: Double = 1.0
-                if parts.count >= 2 {
-                    let descriptor = String(parts[1]).lowercased()
+                if match.numberOfRanges > 2,
+                   let descRange = Range(match.range(at: 2), in: trimmed) {
+                    let descriptor = String(trimmed[descRange]).lowercased()
                     if descriptor.hasSuffix("w"), let width = Double(descriptor.dropLast()) {
                         score = width
                     } else if descriptor.hasSuffix("x"), let dpr = Double(descriptor.dropLast()) {
@@ -284,6 +329,13 @@ extension ArticleArchiver {
             }
         }
     }
+}
+
+private struct ImageLocalizationState {
+    var totalBytes: Int64 = 0
+    var seenAssetKeys: Set<String> = []
+    var seenContentHashes: Set<String> = []
+    var classifiedCount: Int = 0
 }
 
 @MainActor

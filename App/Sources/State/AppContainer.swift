@@ -6,6 +6,7 @@ import Foundation
 import HNCore
 import Observation
 import OfflineStorage
+import UIKit
 
 /// Central dependency container shared across the app via SwiftUI `.environment()`.
 @MainActor
@@ -36,9 +37,11 @@ public final class AppContainer {
     }
 
     public var activeSyncProgress: SyncProgress?
+    public var downloadingStoryIDs: Set<Int> = []
     public var lastCloudSyncDate: Date?
     public var libraryRevision: Int = 0
     private var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
+    private var activeFlightPackTask: Task<Void, Never>?
 
     public init() {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.example.threadbare"
@@ -72,20 +75,13 @@ public final class AppContainer {
             isEnabled: iCloudFlag
         )
         self.audioReader = AudioReaderController()
+        self.downloadSettings = Self.loadDecoded(DownloadSettings.self, key: "downloadSettings") ?? DownloadSettings()
+        self.typography = Self.loadDecoded(ReaderTypographySettings.self, key: "readerTypography") ?? ReaderTypographySettings()
+    }
 
-        if let data = UserDefaults.standard.data(forKey: "downloadSettings"),
-           let decoded = try? JSONDecoder().decode(DownloadSettings.self, from: data) {
-            self.downloadSettings = decoded
-        } else {
-            self.downloadSettings = DownloadSettings()
-        }
-
-        if let data = UserDefaults.standard.data(forKey: "readerTypography"),
-           let decoded = try? JSONDecoder().decode(ReaderTypographySettings.self, from: data) {
-            self.typography = decoded
-        } else {
-            self.typography = ReaderTypographySettings()
-        }
+    private static func loadDecoded<T: Decodable>(_ type: T.Type, key: String) -> T? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
     }
 
     private static func openStorage(preferredDirectory: URL) -> (DatabaseManager, ArchiveFileStore) {
@@ -123,28 +119,72 @@ public final class AppContainer {
         libraryRevision += 1
     }
 
-    /// Triggers a user-initiated "Flight Pack" download using iOS 26+ `BGContinuedProcessingTask`
-    /// when available, falling back to an in-app Live Activity task (e.g., on Simulator).
+    /// Immediately starts downloading, sanitizing, and AI-cleaning Top N stories while the app is open
+    /// (instead of being deferred by iOS background task scheduling), with Live Activity and background-time grace.
     public func triggerFlightPackDownload() {
         guard activeSyncProgress == nil else { return }
+        activeSyncProgress = SyncProgress(
+            completed: 0,
+            total: downloadSettings.storiesPerSync,
+            currentTitle: "Fetching top stories..."
+        )
 
-        if #available(iOS 26.0, *) {
-            do {
-                try backgroundSync.submitFlightPackTask(
-                    title: "Downloading Top \(downloadSettings.storiesPerSync) HN Stories"
-                )
-                return
-            } catch {
-                // Simulator or restricted environments fall back cleanly to foreground + Live Activity
+        activeFlightPackTask = Task { [weak self] in
+            let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "ThreadbareFlightPack") { [weak self] in
+                Task { @MainActor in self?.cancelFlightPackDownload() }
             }
-        }
-
-        Task {
-            await runFlightPackDownload(onSystemProgress: nil)
+            defer {
+                if bgTaskID != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTaskID)
+                }
+            }
+            await self?.runFlightPackDownload(interactive: true, onSystemProgress: nil)
         }
     }
 
+    public func cancelFlightPackDownload() {
+        activeFlightPackTask?.cancel()
+        activeFlightPackTask = nil
+        activeSyncProgress = nil
+        Task {
+            await activeFlightPackActivity?.end(nil, dismissalPolicy: .immediate)
+            activeFlightPackActivity = nil
+            notifyLibraryChanged()
+        }
+    }
+
+    /// Immediately downloads, extracts, sanitizes, and AI-cleans a single story + comments + companion links.
+    public func archiveStoryImmediately(_ story: Story) async {
+        guard !downloadingStoryIDs.contains(story.id) else { return }
+        downloadingStoryIDs.insert(story.id)
+        defer {
+            downloadingStoryIDs.remove(story.id)
+            notifyLibraryChanged()
+        }
+
+        var interactiveSettings = downloadSettings
+        interactiveSettings.wifiOnly = false
+        interactiveSettings.respectLowDataMode = false
+        interactiveSettings.includeComments = true
+        _ = try? await syncCoordinator.archiveSingleStory(story, settings: interactiveSettings)
+    }
+
+    /// Runs on-device Apple Intelligence cleanup on an already-cached article 100% offline (zero network needed).
+    public func polishCachedArticleOffline(storyID: Int) async -> ArchivedArticle? {
+        guard let existing = try? await repository.fetchArchive(storyID: storyID),
+              let polished = try? await archiver.enhanceCachedArchiveOffline(
+                  existing,
+                  filterImages: downloadSettings.enableIntelligenceImageFiltering
+              ) else {
+            return nil
+        }
+        try? await repository.saveArchive(polished, status: .readerCached)
+        notifyLibraryChanged()
+        return polished
+    }
+
     public func runFlightPackDownload(
+        interactive: Bool = false,
         onSystemProgress: (@Sendable (SyncProgress) -> Void)?
     ) async {
         let initialState = FlightPackActivityAttributes.ContentState(
@@ -157,16 +197,24 @@ public final class AppContainer {
             content: .init(state: initialState, staleDate: nil)
         )
 
-        _ = try? await syncCoordinator.syncTopStories(settings: downloadSettings) { progress in
+        var effectiveSettings = downloadSettings
+        if interactive {
+            effectiveSettings.wifiOnly = false
+            effectiveSettings.respectLowDataMode = false
+        }
+
+        _ = try? await syncCoordinator.syncTopStories(settings: effectiveSettings) { progress in
             onSystemProgress?(progress)
             await MainActor.run {
                 self.activeSyncProgress = progress.completed >= progress.total ? nil : progress
+                self.notifyLibraryChanged()
             }
             await self.updateFlightPackActivity(progress: progress)
         }
 
         await activeFlightPackActivity?.end(nil, dismissalPolicy: .default)
         activeFlightPackActivity = nil
+        activeFlightPackTask = nil
         activeSyncProgress = nil
         notifyLibraryChanged()
     }

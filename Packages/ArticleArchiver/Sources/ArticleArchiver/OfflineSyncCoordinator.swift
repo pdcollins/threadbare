@@ -7,6 +7,12 @@ public struct SyncProgress: Sendable {
     public let completed: Int
     public let total: Int
     public let currentTitle: String
+
+    public init(completed: Int, total: Int, currentTitle: String) {
+        self.completed = completed
+        self.total = total
+        self.currentTitle = currentTitle
+    }
 }
 
 /// End-to-end offline sync engine connecting Firebase + Algolia + ArticleArchiver + GRDB + LRU Storage.
@@ -76,14 +82,17 @@ public actor OfflineSyncCoordinator {
 
         do {
             let (archive, status) = try await archiver.archive(story: story, settings: settings)
+            let embeddedCount = await archiveEmbeddedLinks(in: story, settings: settings)
             if let archive {
                 try await repository.saveArchive(archive, status: status)
                 await onStoryArchived?(story, archive)
             } else {
-                try await repository.updateOfflineStatus(storyID: story.id, status: status)
+                // Pure HN posts (no primary URL) with cached companion links or comments are offline-ready
+                let resolvedStatus: OfflineStatus = (story.url == nil && embeddedCount > 0) ? .readerCached : status
+                try await repository.updateOfflineStatus(storyID: story.id, status: resolvedStatus)
+                try await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
+                return resolvedStatus
             }
-            // Also pre-archive external article links embedded in the HN post text (e.g., BBC/CNN links)
-            await archiveEmbeddedLinks(in: story, settings: settings)
             try await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
             return status
         } catch {
@@ -92,17 +101,20 @@ public actor OfflineSyncCoordinator {
         }
     }
 
-    /// Archives external article URLs embedded inside an HN post's text body so they open
-    /// instantaneously offline alongside the main post.
-    public func archiveEmbeddedLinks(in story: Story, settings: DownloadSettings) async {
+    /// Archives up to 5 external companion article URLs embedded inside an HN post's text body
+    /// during both background syncs and on-demand opens so they open instantaneously offline.
+    @discardableResult
+    public func archiveEmbeddedLinks(in story: Story, settings: DownloadSettings) async -> Int {
         let links = EmbeddedLinkExtractor.extractArticleLinks(
             from: story.textHTML,
             excluding: story.url,
-            maxCount: 3
+            maxCount: 5
         )
+        var cachedCount = 0
         for url in links {
             let syntheticID = URLSanitizer.stableSyntheticID(for: url)
             if (try? await repository.fetchArchive(storyID: syntheticID)) != nil {
+                cachedCount += 1
                 continue
             }
             if let (archived, status) = try? await archiver.archiveURL(
@@ -117,8 +129,10 @@ public actor OfflineSyncCoordinator {
                     archive: archived,
                     status: status
                 )
+                cachedCount += 1
             }
         }
+        return cachedCount
     }
 
     public func syncTopStories(
