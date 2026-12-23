@@ -45,12 +45,14 @@ targets:
       base:
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
+        CODE_SIGN_STYLE: Automatic
         INFOPLIST_KEY_CFBundleDisplayName: $(APP_DISPLAY_NAME)
         PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER)
         SUPPORTS_LIVE_ACTIVITIES: YES
     info:
       path: App/Resources/Info.plist
       properties:
+        CFBundleDisplayName: $(APP_DISPLAY_NAME)
         UILaunchScreen: {}
         UIBackgroundModes:
           - fetch
@@ -93,10 +95,12 @@ targets:
     settings:
       base:
         SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Automatic
         PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER).ShareExtension
     info:
       path: Extensions/ShareExtension/Info.plist
       properties:
+        CFBundleDisplayName: $(APP_DISPLAY_NAME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
@@ -120,10 +124,12 @@ targets:
     settings:
       base:
         SWIFT_VERSION: "6.0"
+        CODE_SIGN_STYLE: Automatic
         PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER).WidgetExtension
     info:
       path: Extensions/WidgetExtension/Info.plist
       properties:
+        CFBundleDisplayName: $(APP_DISPLAY_NAME)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
