@@ -62,7 +62,7 @@ struct RootNavigationView: View {
                 compactPath = [story]
             }
         }
-        .safeAreaInset(edge: .bottom) {
+        .overlay(alignment: .bottom) {
             AudioMiniPlayerBar()
         }
         .sheet(isPresented: $showSettings) {

@@ -1,3 +1,5 @@
+import AudioReader
+import ExportKit
 import HNCore
 import SwiftUI
 
@@ -19,17 +21,14 @@ enum CommentsPaneSide: String, CaseIterable, Identifiable {
     }
 }
 
-/// Article-first detail view with silky-smooth 120Hz floating slide-out Comments across all orientations:
-/// - `ArticleReaderView` stays mounted at fixed full width so `WKWebView` NEVER resizes, reflows, or jumps scroll.
-/// - Landscape wide screens (iPhone Duo unfolded landscape / iPad): a single fixed-width floating drawer slides
-///   smoothly in/out from Left or Right via GPU `.offset(x:)` (zero squished list cells, zero double-drawer glitch,
-///   tap outside scrim or swipe header to dismiss, and clear of iPhone Duo's right-edge floating toolbar rail).
-/// - Portrait screens (folded 5.4" and unfolded 7.6" portrait): native floating bottom sheet with detents.
-/// - Comments are always cached locally alongside the article in SQLite.
+/// Article-first detail view with silky-smooth 120Hz floating slide-out Comments across all orientations
+/// and a unified article toolbar ordered: Comments → Listen → Share → Overflow Menu.
 struct DuoStoryDetailView: View {
     let story: Story
 
     @Environment(AppContainer.self) private var container
+    @Environment(AudioReaderController.self) private var audioReader
+    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @AppStorage("commentsPaneSide") private var commentsSideRaw: String = CommentsPaneSide.trailing.rawValue
@@ -41,6 +40,11 @@ struct DuoStoryDetailView: View {
     @State private var comments: [Comment] = []
     @State private var readerMode: ReaderDisplayMode = .reader
     @State private var hasWebArchive = false
+    @State private var archive: ArchivedArticle?
+    @State private var storyDirectory: URL?
+    @State private var showThemeSheet = false
+    @State private var showHighlightSheet = false
+    @State private var sharePayload: ShareSheetPayload?
 
     private var isLandscapeWide: Bool {
         containerSize.width > containerSize.height && containerSize.width >= 640
@@ -76,14 +80,14 @@ struct DuoStoryDetailView: View {
         ZStack(alignment: commentsSide == .leading ? .leading : .trailing) {
             ArticleReaderView(
                 story: story,
-                comments: comments,
                 viewMode: $readerMode,
-                hasWebArchive: $hasWebArchive
+                hasWebArchive: $hasWebArchive,
+                archive: $archive,
+                storyDirectory: $storyDirectory
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if isLandscapeWide {
-                // Tap-outside dimming scrim
                 Color.black
                     .opacity(isShowingComments ? 0.30 : 0)
                     .ignoresSafeArea()
@@ -112,6 +116,12 @@ struct DuoStoryDetailView: View {
             .presentationCornerRadius(24)
             .presentationBackgroundInteraction(.enabled(upThrough: .fraction(0.68)))
         }
+        .sheet(isPresented: $showThemeSheet) { ReaderThemeSheet() }
+        .sheet(isPresented: $showHighlightSheet) { HighlightComposerSheet(storyID: story.id) {} }
+        .sheet(item: $sharePayload) { payload in
+            ActivityShareSheet(items: payload.items)
+                .presentationDetents([.medium, .large])
+        }
         .navigationTitle(story.domain ?? "Hacker News")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -127,7 +137,10 @@ struct DuoStoryDetailView: View {
                     .disabled(!hasWebArchive)
                 }
             }
-            commentsToolbarItem
+            primaryArticleToolbarItems
+            ToolbarItemGroup(placement: .secondaryAction) {
+                secondaryArticleMenuItems
+            }
         }
         .userActivity("\(Bundle.main.bundleIdentifier ?? "com.example.threadbare").viewStory") { activity in
             activity.title = story.title
@@ -136,6 +149,7 @@ struct DuoStoryDetailView: View {
             activity.isEligibleForHandoff = true
         }
         .task(id: story.id) {
+            sharePayload = nil
             await loadAndCacheCommentsOfflineFirst()
         }
     }
@@ -196,14 +210,127 @@ struct DuoStoryDetailView: View {
                 }
             }
     }
+}
 
-    private func dismissComments() {
+private extension DuoStoryDetailView {
+    @ToolbarContentBuilder
+    var primaryArticleToolbarItems: some ToolbarContent {
+        if #available(iOS 27.0, *) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                commentsToggleControl
+                listenToolbarButton
+                shareToolbarMenu
+            }
+            .visibilityPriority(.high)
+        } else {
+            ToolbarItemGroup(placement: .primaryAction) {
+                commentsToggleControl
+                listenToolbarButton
+                shareToolbarMenu
+            }
+        }
+    }
+
+    var commentsToggleControl: some View {
+        Button {
+            performAnimated {
+                isShowingComments.toggle()
+            }
+        } label: {
+            Label(
+                isShowingComments ? "Hide Comments" : "Comments (\(displayedCommentCount))",
+                systemImage: isShowingComments ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right"
+            )
+        }
+        .contextMenu {
+            if isLandscapeWide {
+                Button { openComments(on: .leading) } label: {
+                    Label("Open Comments on Left", systemImage: "sidebar.left")
+                }
+                Button { openComments(on: .trailing) } label: {
+                    Label("Open Comments on Right", systemImage: "sidebar.right")
+                }
+            }
+        }
+    }
+
+    var listenToolbarButton: some View {
+        Button {
+            let text = archive?.plainText ?? story.textHTML ?? story.title
+            audioReader.openOrToggle(storyID: story.id, storyTitle: story.title, plainText: text)
+        } label: {
+            Label("Listen", systemImage: "headphones")
+        }
+    }
+
+    var shareToolbarMenu: some View {
+        ArticleShareMenu(
+            story: story,
+            onShareArticleLink: { sharePayload = ShareSheetPayload(items: [$0]) },
+            onShareHNLink: { sharePayload = ShareSheetPayload(items: [story.hackerNewsWebURL]) },
+            onExportAsBook: { Task { await exportAsBook() } },
+            onExportMarkdown: { Task { await exportMarkdown() } }
+        )
+    }
+
+    @ViewBuilder
+    var secondaryArticleMenuItems: some View {
+        Button {
+            let text = archive?.plainText ?? story.textHTML ?? story.title
+            audioReader.enqueue(storyID: story.id, storyTitle: story.title, plainText: text)
+        } label: { Label("Add to Audio Queue", systemImage: "text.badge.plus") }
+
+        Divider()
+
+        Button { showThemeSheet = true } label: { Label("Typography & Theme", systemImage: "textformat.size") }
+        Button { showHighlightSheet = true } label: { Label("Highlight", systemImage: "highlighter") }
+
+        Divider()
+
+        if let articleURL = story.url {
+            Button { openURL(articleURL) } label: { Label("Open Article in Browser", systemImage: "safari") }
+        }
+        Button { openURL(story.hackerNewsWebURL) } label: {
+            Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square")
+        }
+    }
+
+    func exportAsBook() async {
+        if let pdfPath = archive?.pdfPath, let dir = storyDirectory {
+            sharePayload = ShareSheetPayload(items: [dir.appendingPathComponent(pdfPath)])
+            return
+        }
+        let html: String
+        if let archive, let dir = storyDirectory, let path = archive.readerHTMLPath,
+           let cached = try? String(contentsOf: dir.appendingPathComponent(path), encoding: .utf8) {
+            html = cached
+        } else {
+            html = story.textHTML ?? "<p>Offline article</p>"
+        }
+        if let epubURL = try? EPUBBuilder().buildEPUB(
+            story: story,
+            articleHTML: html,
+            comments: comments,
+            mediaDirectory: storyDirectory,
+            outputDirectory: FileManager.default.temporaryDirectory
+        ) {
+            sharePayload = ShareSheetPayload(items: [epubURL])
+        }
+    }
+
+    func exportMarkdown() async {
+        let storyHighlights = (try? await container.repository.fetchHighlights(storyID: story.id)) ?? []
+        let markdown = MarkdownExporter().exportNotes(story: story, highlights: storyHighlights)
+        sharePayload = ShareSheetPayload(items: [markdown])
+    }
+
+    func dismissComments() {
         performAnimated {
             isShowingComments = false
         }
     }
 
-    private func swapCommentsSide() {
+    func swapCommentsSide() {
         guard !isSwappingSide else { return }
         if reduceMotion {
             commentsSide = commentsSide.toggled
@@ -227,45 +354,6 @@ struct DuoStoryDetailView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private var commentsToolbarItem: some ToolbarContent {
-        if #available(iOS 27.0, *) {
-            ToolbarItem(placement: .primaryAction) {
-                commentsToggleControl
-            }
-            .visibilityPriority(.high)
-        } else {
-            ToolbarItem(placement: .primaryAction) {
-                commentsToggleControl
-            }
-        }
-    }
-
-    private var commentsToggleControl: some View {
-        Button {
-            performAnimated {
-                isShowingComments.toggle()
-            }
-        } label: {
-            Label(
-                isShowingComments ? "Hide Comments" : "Comments (\(displayedCommentCount))",
-                systemImage: isShowingComments ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right"
-            )
-        }
-        .contextMenu {
-            if isLandscapeWide {
-                Button { openComments(on: .leading) } label: {
-                    Label("Open Comments on Left", systemImage: "sidebar.left")
-                }
-                Button { openComments(on: .trailing) } label: {
-                    Label("Open Comments on Right", systemImage: "sidebar.right")
-                }
-            }
-        }
-    }
-}
-
-private extension DuoStoryDetailView {
     func openComments(on side: CommentsPaneSide) {
         if isShowingComments && commentsSide != side {
             swapCommentsSide()

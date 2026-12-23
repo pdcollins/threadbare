@@ -1,10 +1,12 @@
 import AudioReader
-import AVFAudio
 import SwiftUI
 
 struct AudioMiniPlayerBar: View {
     @Environment(AudioReaderController.self) private var audioReader
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showVoicePicker = false
+    @State private var isQueueExpanded = false
+    @State private var queueEditMode: EditMode = .inactive
 
     private var speedLabel: String {
         let rate = audioReader.playbackSpeedMultiplier
@@ -19,32 +21,73 @@ struct AudioMiniPlayerBar: View {
         return min(1, max(0, Double(audioReader.currentParagraphIndex + 1) / Double(total)))
     }
 
+    private var glideAnimation: Animation {
+        .spring(response: 0.34, dampingFraction: 0.88, blendDuration: 0.08)
+    }
+
     var body: some View {
-        if let title = audioReader.currentStoryTitle {
-            VStack(spacing: 0) {
-                progressBar
-                VStack(spacing: 12) {
-                    headerRow(title: title)
-                    controlsRow
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+        ZStack(alignment: .bottom) {
+            if audioReader.isPlayerVisible && isQueueExpanded {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .onTapGesture { collapseQueue() }
+                    .transition(.opacity)
             }
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
-            )
-            .shadow(color: .black.opacity(0.22), radius: 14, x: 0, y: 6)
-            .frame(maxWidth: 560)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity)
-            .sheet(isPresented: $showVoicePicker) {
-                VoicePickerSheet()
+
+            if audioReader.isPlayerVisible, let title = audioReader.currentStoryTitle {
+                playerCard(title: title)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .allowsHitTesting(audioReader.isPlayerVisible)
+        .animation(reduceMotion ? nil : glideAnimation, value: audioReader.isPlayerVisible)
+        .animation(reduceMotion ? nil : glideAnimation, value: isQueueExpanded)
+        .onChange(of: audioReader.isPlayerVisible) { _, visible in
+            if !visible {
+                isQueueExpanded = false
+                queueEditMode = .inactive
+            }
+        }
+        .onChange(of: audioReader.queue.count) { _, count in
+            if count <= 1 {
+                queueEditMode = .inactive
+            }
+        }
+        .sheet(isPresented: $showVoicePicker) {
+            VoicePickerSheet()
+        }
+    }
+
+    private func playerCard(title: String) -> some View {
+        VStack(spacing: 0) {
+            if isQueueExpanded {
+                AudioQueueDrawerSection(
+                    editMode: $queueEditMode,
+                    reduceMotion: reduceMotion,
+                    onCollapse: { collapseQueue() }
+                )
+                Divider()
+            }
+            progressBar
+            VStack(spacing: 12) {
+                headerRow(title: title)
+                controlsRow
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.24), radius: 16, x: 0, y: 6)
+        .frame(maxWidth: 560)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
     }
 
     private var progressBar: some View {
@@ -63,6 +106,30 @@ struct AudioMiniPlayerBar: View {
 
     private func headerRow(title: String) -> some View {
         HStack(spacing: 12) {
+            Button { toggleQueue() } label: {
+                titleHeaderLabel(title: title)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isQueueExpanded ? "Collapse audio queue" : "Expand audio queue")
+
+            Button {
+                isQueueExpanded = false
+                audioReader.dismissPlayer()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 24))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close audio player")
+        }
+    }
+
+    private func titleHeaderLabel(title: String) -> some View {
+        HStack(spacing: 12) {
             Image(systemName: "waveform")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.orange)
@@ -71,9 +138,16 @@ struct AudioMiniPlayerBar: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isQueueExpanded ? 180 : 0))
+                }
                 HStack(spacing: 6) {
                     Text("Paragraph \(audioReader.currentParagraphIndex + 1) of \(max(1, audioReader.totalParagraphs))")
                         .font(.caption)
@@ -87,19 +161,9 @@ struct AudioMiniPlayerBar: View {
                 }
             }
 
-            Spacer(minLength: 8)
-
-            Button { audioReader.stop() } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 24))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Stop audio reader")
+            Spacer(minLength: 4)
         }
+        .contentShape(Rectangle())
     }
 
     private var controlsRow: some View {
@@ -117,41 +181,7 @@ struct AudioMiniPlayerBar: View {
             .accessibilityLabel("Playback speed \(speedLabel)")
 
             Spacer()
-
-            HStack(spacing: 14) {
-                Button { audioReader.skipBackwardParagraph() } label: {
-                    Image(systemName: "backward.fill")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Previous paragraph")
-
-                Button { audioReader.togglePlayPause() } label: {
-                    Image(systemName: audioReader.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(.white)
-                        .offset(x: audioReader.isPlaying ? 0 : 1.5)
-                        .frame(width: 46, height: 46)
-                        .background(Color.orange, in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(audioReader.isPlaying ? "Pause" : "Play")
-
-                Button { audioReader.skipForwardParagraph() } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Next paragraph")
-            }
-
+            transportButtons
             Spacer()
 
             Button { showVoicePicker = true } label: {
@@ -166,98 +196,56 @@ struct AudioMiniPlayerBar: View {
             .accessibilityLabel("Choose voice and speed")
         }
     }
-}
 
-private struct VoicePickerSheet: View {
-    @Environment(AudioReaderController.self) private var audioReader
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var voices: [AVSpeechSynthesisVoice] = AudioReaderController.availableVoices()
+    private var transportButtons: some View {
+        HStack(spacing: 14) {
+            Button { audioReader.skipBackwardParagraph() } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Previous paragraph")
 
-    private var activeVoiceID: String? {
-        audioReader.selectedVoiceIdentifier ?? voices.first?.identifier
+            Button { audioReader.togglePlayPause() } label: {
+                Image(systemName: audioReader.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(.white)
+                    .offset(x: audioReader.isPlaying ? 0 : 1.5)
+                    .frame(width: 46, height: 46)
+                    .background(Color.orange, in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(audioReader.isPlaying ? "Pause" : "Play")
+
+            Button { audioReader.skipForwardParagraph() } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Next paragraph")
+        }
     }
 
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("Playback Speed") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(AudioReaderController.speedPresets, id: \.self) { speed in
-                                let isSelected = abs(audioReader.playbackSpeedMultiplier - speed) < 0.05
-                                Button {
-                                    audioReader.setPlaybackSpeed(speed)
-                                } label: {
-                                    Text(speed == floor(speed) ? "\(Int(speed))×" : String(format: "%.2g×", speed))
-                                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(isSelected ? .white : .primary)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .background(
-                                            isSelected ? Color.orange : Color.primary.opacity(0.10),
-                                            in: Capsule()
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
+    private func toggleQueue() {
+        withAnimation(reduceMotion ? nil : glideAnimation) {
+            isQueueExpanded.toggle()
+            if !isQueueExpanded {
+                queueEditMode = .inactive
+            }
+        }
+    }
 
-                Section {
-                    Text(
-                        "Tip: Download Apple's Enhanced or Premium voices in iOS Settings → Accessibility → Read & Speak → Voices for Siri-grade offline narration."
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-
-                Section("Available On-Device Voices") {
-                    ForEach(voices, id: \.identifier) { voice in
-                        Button {
-                            audioReader.selectVoice(voice.identifier)
-                            dismiss()
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(voice.name)
-                                    Text(voice.language)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if voice.quality == .premium {
-                                    Text("Premium")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(.orange)
-                                } else if voice.quality == .enhanced {
-                                    Text("Enhanced")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(.blue)
-                                }
-                                if activeVoiceID == voice.identifier {
-                                    Image(systemName: "checkmark")
-                                        .foregroundStyle(.orange)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Audio Reader Voice")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-            .onAppear { voices = AudioReaderController.availableVoices() }
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .active {
-                    voices = AudioReaderController.availableVoices()
-                }
-            }
+    private func collapseQueue() {
+        withAnimation(reduceMotion ? nil : glideAnimation) {
+            isQueueExpanded = false
+            queueEditMode = .inactive
         }
     }
 }

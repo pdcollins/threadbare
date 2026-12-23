@@ -30,3 +30,42 @@ import Testing
     let paragraphs = ArticleTextPreprocessor.paragraphsForSpeech(from: html)
     #expect(paragraphs == ["What's your favorite & cleanest setup?", "Visit example."])
 }
+
+@Test func estimatesPositiveDurationsAndQueueReordering() async {
+    let durations = AudioReaderController.estimateParagraphDurations(for: [
+        "Short title",
+        String(repeating: "word ", count: 58)
+    ])
+    #expect(durations.count == 2)
+    #expect(durations[0] >= 1.0)
+    #expect(durations[1] > 18.0)
+
+    await MainActor.run {
+        let controller = AudioReaderController()
+        let storyID = 999_888_777
+        controller.openOrToggle(storyID: storyID, storyTitle: "Story A", plainText: "First.\nSecond.\nThird.")
+        #expect(controller.isPlayerVisible)
+        #expect(!controller.isPlaying)
+        #expect(controller.totalDurationSeconds > 3.0)
+
+        controller.skipForwardParagraph()
+        #expect(controller.currentParagraphIndex == 1)
+        controller.dismissPlayer()
+        #expect(!controller.isPlayerVisible)
+
+        // Reopening restores exact saved paragraph without autoplaying
+        controller.openOrToggle(storyID: storyID, storyTitle: "Story A", plainText: "First.\nSecond.\nThird.")
+        #expect(controller.isPlayerVisible)
+        #expect(!controller.isPlaying)
+        #expect(controller.currentParagraphIndex == 1)
+
+        // Queue reorder and remove
+        controller.enqueue(storyID: 1, storyTitle: "Queued 1", plainText: "Body one.")
+        controller.enqueue(storyID: 2, storyTitle: "Queued 2", plainText: "Body two.")
+        controller.moveQueueItems(fromOffsets: IndexSet(integer: 1), toOffset: 0)
+        #expect(controller.queue.map(\.storyTitle) == ["Queued 2", "Queued 1"])
+        controller.removeQueueItem(id: controller.queue[0].id)
+        #expect(controller.queue.map(\.storyTitle) == ["Queued 1"])
+        controller.stop()
+    }
+}

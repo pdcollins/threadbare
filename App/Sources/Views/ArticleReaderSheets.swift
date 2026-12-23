@@ -17,6 +17,47 @@ struct ActivityShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
+struct ArticleShareMenu: View {
+    let story: Story
+    let onShareArticleLink: (URL) -> Void
+    let onShareHNLink: () -> Void
+    let onExportAsBook: () -> Void
+    let onExportMarkdown: () -> Void
+
+    var body: some View {
+        Menu {
+            if let articleURL = story.url {
+                Button {
+                    onShareArticleLink(articleURL)
+                } label: {
+                    Label("Share Article Link", systemImage: "link")
+                }
+            }
+            Button {
+                onShareHNLink()
+            } label: {
+                Label("Share Hacker News Link", systemImage: "bubble.left.and.bubble.right")
+            }
+
+            Divider()
+
+            Button {
+                onExportAsBook()
+            } label: {
+                Label("Export as Book", systemImage: "book")
+            }
+
+            Button {
+                onExportMarkdown()
+            } label: {
+                Label("Export as Markdown", systemImage: "doc.plaintext")
+            }
+        } label: {
+            Label("Share", systemImage: "square.and.arrow.up")
+        }
+    }
+}
+
 struct ArticlePaywallBanner: View {
     let articleURL: URL?
     let onOpenInBrowser: (URL) -> Void

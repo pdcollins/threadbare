@@ -1,6 +1,4 @@
 import ArticleArchiver
-import AudioReader
-import ExportKit
 import HNCore
 import OfflineStorage
 import SwiftUI
@@ -14,36 +12,26 @@ enum ReaderDisplayMode: String, CaseIterable, Identifiable {
 
 struct ArticleReaderView: View {
     let story: Story
-    let comments: [Comment]
     @Binding var viewMode: ReaderDisplayMode
     @Binding var hasWebArchive: Bool
+    @Binding var archive: ArchivedArticle?
+    @Binding var storyDirectory: URL?
 
     @Environment(AppContainer.self) private var container
-    @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.openURL) private var openURL
 
-    @State private var archive: ArchivedArticle?
-    @State private var storyDirectory: URL?
     @State private var currentStatus: OfflineStatus = .notDownloaded
-    @State private var sharePayload: ShareSheetPayload?
     @State private var isDownloading = false
     @State private var downloadFailedOffline = false
-    @State private var showThemeSheet = false
-    @State private var showHighlightSheet = false
     @State private var tappedLinkURL: URL?
     @State private var expandedImage: ExpandedImageItem?
     @State private var embeddedLinks: [URL] = []
     @State private var embeddedArchives: [URL: ArchivedArticle] = [:]
 
-    private var cachedPDFURL: URL? {
-        guard let pdfPath = archive?.pdfPath, let dir = storyDirectory else { return nil }
-        return dir.appendingPathComponent(pdfPath)
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             if currentStatus == .commentsOnlyPaywalled && story.url != nil && archive == nil {
-                paywallBanner
+                ArticlePaywallBanner(articleURL: story.url) { openURL($0) }
             }
             if !embeddedLinks.isEmpty {
                 EmbeddedLinksStripView(
@@ -56,88 +44,9 @@ struct ArticleReaderView: View {
             readerBody
         }
         .background(container.typography.theme.swiftUIBackgroundColor ?? Color(.systemBackground))
-        .toolbar {
-            ToolbarItemGroup(placement: .secondaryAction) {
-                readerMenuActions
-            }
-        }
-        .sheet(isPresented: $showThemeSheet) { ReaderThemeSheet() }
-        .sheet(isPresented: $showHighlightSheet) {
-            HighlightComposerSheet(storyID: story.id) {}
-        }
         .sheet(item: $tappedLinkURL) { linkURL in LinkedArticleReaderSheet(url: linkURL) }
-        .sheet(item: $sharePayload) { payload in
-            ActivityShareSheet(items: payload.items)
-                .presentationDetents([.medium, .large])
-        }
         .fullScreenCover(item: $expandedImage) { imageItem in ImageLightboxView(item: imageItem) }
         .task(id: story.id) { await loadOrDownloadOnTheFly() }
-    }
-
-    @ViewBuilder
-    private var readerMenuActions: some View {
-        Button {
-            let text = archive?.plainText ?? story.textHTML ?? story.title
-            audioReader.play(storyTitle: story.title, plainText: text)
-        } label: { Label("Listen", systemImage: "headphones") }
-
-        Button {
-            let text = archive?.plainText ?? story.textHTML ?? story.title
-            audioReader.enqueue(storyTitle: story.title, plainText: text)
-        } label: { Label("Add to Audio Queue", systemImage: "text.badge.plus") }
-
-        Divider()
-
-        Button { showThemeSheet = true } label: { Label("Typography & Theme", systemImage: "textformat.size") }
-        Button { showHighlightSheet = true } label: { Label("Save Highlight / Note", systemImage: "highlighter") }
-
-        Divider()
-
-        Menu {
-            if let articleURL = story.url {
-                Button {
-                    sharePayload = ShareSheetPayload(items: [articleURL])
-                } label: {
-                    Label("Share Article Link", systemImage: "link")
-                }
-            }
-            Button {
-                sharePayload = ShareSheetPayload(items: [story.hackerNewsWebURL])
-            } label: {
-                Label("Share Hacker News Link", systemImage: "bubble.left.and.bubble.right")
-            }
-
-            Divider()
-
-            Button {
-                Task { await exportToBooks() }
-            } label: {
-                Label("Export to Books", systemImage: "book")
-            }
-
-            Button {
-                Task { await exportMarkdown() }
-            } label: {
-                Label("Export as Markdown", systemImage: "doc.plaintext")
-            }
-        } label: {
-            Label("Share & Export", systemImage: "square.and.arrow.up")
-        }
-
-        Divider()
-
-        if let articleURL = story.url {
-            Button { openURL(articleURL) } label: {
-                Label("Open Article in Browser", systemImage: "safari")
-            }
-        }
-        Button { openURL(story.hackerNewsWebURL) } label: {
-            Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square")
-        }
-    }
-
-    private var paywallBanner: some View {
-        ArticlePaywallBanner(articleURL: story.url) { openURL($0) }
     }
 
     @ViewBuilder
@@ -207,7 +116,6 @@ struct ArticleReaderView: View {
 private extension ArticleReaderView {
     func loadOrDownloadOnTheFly() async {
         currentStatus = story.offlineStatus
-        sharePayload = nil
         downloadFailedOffline = false
         embeddedLinks = EmbeddedLinkExtractor.extractArticleLinks(from: story.textHTML, excluding: story.url)
         archive = try? await container.repository.fetchArchive(storyID: story.id)
@@ -302,36 +210,5 @@ private extension ArticleReaderView {
         } else {
             viewMode = .reader
         }
-    }
-
-    func exportToBooks() async {
-        if let pdfURL = cachedPDFURL {
-            sharePayload = ShareSheetPayload(items: [pdfURL])
-            return
-        }
-
-        let html: String
-        if let archive, let dir = storyDirectory, let path = archive.readerHTMLPath,
-           let cached = try? String(contentsOf: dir.appendingPathComponent(path), encoding: .utf8) {
-            html = cached
-        } else {
-            html = story.textHTML ?? "<p>Offline article</p>"
-        }
-
-        if let epubURL = try? EPUBBuilder().buildEPUB(
-            story: story,
-            articleHTML: html,
-            comments: comments,
-            mediaDirectory: storyDirectory,
-            outputDirectory: FileManager.default.temporaryDirectory
-        ) {
-            sharePayload = ShareSheetPayload(items: [epubURL])
-        }
-    }
-
-    func exportMarkdown() async {
-        let storyHighlights = (try? await container.repository.fetchHighlights(storyID: story.id)) ?? []
-        let markdown = MarkdownExporter().exportNotes(story: story, highlights: storyHighlights)
-        sharePayload = ShareSheetPayload(items: [markdown])
     }
 }
