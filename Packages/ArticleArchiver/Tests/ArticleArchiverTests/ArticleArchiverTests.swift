@@ -1,5 +1,6 @@
 @testable import ArticleArchiver
 import Foundation
+import OfflineStorage
 import SwiftSoup
 import Testing
 
@@ -176,6 +177,70 @@ import Testing
     #expect(!cleaned.contains("2026-12-22T19:40:09.193Z"))
     #expect(cleaned.contains("Dec 22, 2026"))
     #expect(cleaned.contains("Starship nears landing catch attempt"))
+}
+
+@Test func processesStagedRawArticleCompletelyOfflineAndCleansUpTempFiles() async throws {
+    let tempBase = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ThreadbareTwoPhaseTest-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempBase) }
+
+    let fileStore = try ArchiveFileStore(baseDirectory: tempBase)
+    let archiver = ArticleArchiver(fileStore: fileStore)
+    let storyID = 987_654
+    try await stageSampleOfflineArticle(in: fileStore, storyID: storyID)
+
+    #expect(await fileStore.listStagedStoryIDs() == [storyID])
+    #expect(await archiver.hasStagedRawPayload(storyID: storyID))
+
+    var settings = DownloadSettings()
+    settings.enableOnDeviceIntelligenceCleaning = false
+    let (archive, status) = try await archiver.processStagedArticleOffline(
+        storyID: storyID,
+        settings: settings,
+        allowOnlineWebArchive: false
+    )
+
+    #expect(status == .readerCached)
+    #expect(archive?.extractedTitle == "Orbital Flight Report")
+    #expect(archive?.readerHTMLPath == "reader.html")
+
+    let dir = try await fileStore.storyDirectory(for: storyID)
+    let readerHTML = try String(contentsOf: dir.appendingPathComponent("reader.html"), encoding: .utf8)
+    #expect(readerHTML.contains("img_0.jpg"))
+    #expect(!readerHTML.contains("Subscribe"))
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(ArticleArchiver.rawHTMLFilename).path))
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(ArticleArchiver.rawManifestFilename).path))
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("unused_sidebar.jpg").path))
+    #expect(await fileStore.listStagedStoryIDs().isEmpty)
+}
+
+private func stageSampleOfflineArticle(in fileStore: ArchiveFileStore, storyID: Int) async throws {
+    let rawHTML = """
+    <!doctype html><html><head><title>Orbital Flight Report</title></head><body>
+    <header><nav><button>Subscribe</button></nav></header>
+    <article><h1>Orbital Flight Report</h1>
+    <p>The spacecraft completed its orbital insertion burn and telemetry remained nominal across every stage of the flight test.</p>
+    <figure><img src="https://cdn.example.com/rocket.jpg" alt="Rocket launch" /></figure>
+    <p>Engineering teams confirmed all thermal protection tiles performed within design margins during atmospheric re-entry and recovery.</p>
+    </article></body></html>
+    """
+    _ = try await fileStore.writeFile(Data(rawHTML.utf8), storyID: storyID, filename: ArticleArchiver.rawHTMLFilename)
+    _ = try await fileStore.writeFile(Data([0xFF, 0xD8, 0xFF, 0xD9]), storyID: storyID, filename: "img_0.jpg")
+    _ = try await fileStore.writeFile(Data([0xFF, 0xD8, 0xFF, 0xD9]), storyID: storyID, filename: "unused_sidebar.jpg")
+    let keptKey = ArticleArchiver.canonicalImageKey(for: URL(string: "https://cdn.example.com/rocket.jpg")!)
+    let unusedKey = ArticleArchiver.canonicalImageKey(for: URL(string: "https://cdn.example.com/sidebar.jpg")!)
+    let manifest = RawArticleManifest(
+        storyID: storyID,
+        sourceURL: URL(string: "https://example.com/flight-report")!,
+        fallbackTitle: "Orbital Flight Report",
+        rawHTMLFilename: ArticleArchiver.rawHTMLFilename,
+        heroImageFilename: nil,
+        imageFilesByCanonicalKey: [keptKey: "img_0.jpg", unusedKey: "unused_sidebar.jpg"],
+        downloadedBytes: 512,
+        fetchedAt: .now
+    )
+    let manifestData = try JSONEncoder().encode(manifest)
+    _ = try await fileStore.writeFile(manifestData, storyID: storyID, filename: ArticleArchiver.rawManifestFilename)
 }
 
 @Test func downloadSettingsDefaultsAndByteCalculations() throws {

@@ -1,0 +1,224 @@
+import Foundation
+import HNCore
+import OfflineStorage
+
+struct StagedStoryItem: Sendable {
+    let story: Story
+    let hasStagedPrimary: Bool
+    let stagedEmbeddedLinks: [(syntheticID: Int, url: URL)]
+}
+
+private struct QueuedDownloadOutcome: Sendable {
+    let stagedItem: StagedStoryItem?
+    let wasImmediate: Bool
+    let title: String
+}
+
+extension OfflineSyncCoordinator {
+    func fetchPendingTopStories(settings: DownloadSettings) async throws -> [Story] {
+        var targets: [Story] = []
+        let feeds = settings.feedsToSync.isEmpty ? [FeedType.top] : Array(settings.feedsToSync)
+        for feed in feeds {
+            let fetched = try await refreshFeed(
+                feed,
+                limit: settings.storiesPerSync,
+                allowsExpensiveNetworkAccess: !settings.wifiOnly,
+                allowsConstrainedNetworkAccess: !settings.respectLowDataMode
+            )
+            targets.append(contentsOf: fetched)
+        }
+
+        var seen = Set<Int>()
+        let pending = targets.filter { story in
+            guard seen.insert(story.id).inserted else { return false }
+            return !story.offlineStatus.isAvailableOffline
+        }.prefix(settings.storiesPerSync)
+        return Array(pending)
+    }
+
+    func downloadPhaseConcurrently(
+        queue: [Story],
+        settings: DownloadSettings,
+        onProgress: (@Sendable (SyncProgress) async -> Void)?
+    ) async -> ([StagedStoryItem], Int) {
+        var stagedItems: [StagedStoryItem] = []
+        var immediateCount = 0
+        var downloadedCount = 0
+
+        await withTaskGroup(of: QueuedDownloadOutcome.self) { group in
+            var iterator = queue.makeIterator()
+            for _ in 0..<5 {
+                if let next = iterator.next() {
+                    group.addTask { await self.downloadRawStoryForQueue(next, settings: settings) }
+                }
+            }
+
+            while let outcome = await group.next() {
+                downloadedCount += 1
+                if outcome.wasImmediate { immediateCount += 1 }
+                if let staged = outcome.stagedItem { stagedItems.append(staged) }
+                await onProgress?(SyncProgress(
+                    phase: .downloading,
+                    completed: downloadedCount,
+                    total: queue.count,
+                    currentTitle: outcome.title
+                ))
+                if !Task.isCancelled, let next = iterator.next() {
+                    group.addTask { await self.downloadRawStoryForQueue(next, settings: settings) }
+                }
+            }
+        }
+        return (stagedItems, immediateCount)
+    }
+
+    func processPhaseOffline(
+        stagedItems: [StagedStoryItem],
+        settings: DownloadSettings,
+        onProgress: (@Sendable (SyncProgress) async -> Void)?
+    ) async -> Int {
+        guard !stagedItems.isEmpty else { return 0 }
+        let allowWebArchive: Bool
+        if settings.archiveMode == .fullWebArchive {
+            allowWebArchive = await isNetworkPermitted(settings: settings)
+        } else {
+            allowWebArchive = false
+        }
+        var processedCount = 0
+
+        for (index, item) in stagedItems.enumerated() {
+            if Task.isCancelled { break }
+            await onProgress?(SyncProgress(
+                phase: .processing,
+                completed: index,
+                total: stagedItems.count,
+                currentTitle: item.story.title
+            ))
+            if await processSingleStagedItem(item, settings: settings, allowWebArchive: allowWebArchive) {
+                processedCount += 1
+            }
+            await onProgress?(SyncProgress(
+                phase: .processing,
+                completed: index + 1,
+                total: stagedItems.count,
+                currentTitle: item.story.title
+            ))
+        }
+        return processedCount
+    }
+}
+
+private extension OfflineSyncCoordinator {
+    func downloadRawStoryForQueue(
+        _ story: Story,
+        settings: DownloadSettings
+    ) async -> QueuedDownloadOutcome {
+        try? await repository.updateOfflineStatus(storyID: story.id, status: .downloading)
+
+        if settings.includeComments {
+            if let comments = try? await algolia.fetchCommentTree(
+                storyID: story.id,
+                maxComments: settings.maxCommentsPerStory,
+                allowsExpensiveNetworkAccess: !settings.wifiOnly,
+                allowsConstrainedNetworkAccess: !settings.respectLowDataMode
+            ) {
+                try? await repository.saveComments(comments, for: story.id)
+            }
+        }
+
+        var hasStagedPrimary = false
+        var immediatePDF = false
+
+        if let articleURL = story.url {
+            if let outcome = try? await archiver.fetchRawURL(
+                articleURL, storyID: story.id, fallbackTitle: story.title, settings: settings
+            ) {
+                switch outcome {
+                case .stagedHTML:
+                    hasStagedPrimary = true
+                case .immediateArchive(let archive, let status):
+                    try? await repository.saveArchive(archive, status: status)
+                    await onStoryArchived?(story, archive)
+                    immediatePDF = true
+                case .unavailable(let status):
+                    try? await repository.updateOfflineStatus(storyID: story.id, status: status)
+                }
+            } else {
+                try? await repository.updateOfflineStatus(storyID: story.id, status: .failed)
+            }
+        }
+
+        let stagedEmbedded = await downloadRawEmbeddedLinks(for: story, settings: settings)
+        if !hasStagedPrimary && !immediatePDF && story.url == nil && stagedEmbedded.isEmpty {
+            try? await repository.updateOfflineStatus(storyID: story.id, status: .commentsOnlyPaywalled)
+            return QueuedDownloadOutcome(stagedItem: nil, wasImmediate: true, title: story.title)
+        }
+
+        let item = (hasStagedPrimary || !stagedEmbedded.isEmpty)
+            ? StagedStoryItem(story: story, hasStagedPrimary: hasStagedPrimary, stagedEmbeddedLinks: stagedEmbedded)
+            : nil
+        return QueuedDownloadOutcome(stagedItem: item, wasImmediate: immediatePDF, title: story.title)
+    }
+
+    func downloadRawEmbeddedLinks(
+        for story: Story,
+        settings: DownloadSettings
+    ) async -> [(syntheticID: Int, url: URL)] {
+        let links = EmbeddedLinkExtractor.extractArticleLinks(from: story.textHTML, excluding: story.url, maxCount: 5)
+        var staged: [(syntheticID: Int, url: URL)] = []
+        for url in links {
+            let syntheticID = URLSanitizer.stableSyntheticID(for: url)
+            if (try? await repository.fetchArchive(storyID: syntheticID)) != nil { continue }
+            guard let outcome = try? await archiver.fetchRawURL(
+                url, storyID: syntheticID, fallbackTitle: url.host ?? "Linked Article", settings: settings
+            ) else { continue }
+            switch outcome {
+            case .stagedHTML:
+                staged.append((syntheticID, url))
+            case .immediateArchive(let archive, let status):
+                try? await repository.saveEmbeddedLinkArchive(
+                    syntheticID: syntheticID, url: url, archive: archive, status: status
+                )
+            case .unavailable:
+                break
+            }
+        }
+        return staged
+    }
+
+    func processSingleStagedItem(
+        _ item: StagedStoryItem,
+        settings: DownloadSettings,
+        allowWebArchive: Bool
+    ) async -> Bool {
+        var cachedEmbedded = 0
+        for link in item.stagedEmbeddedLinks {
+            if let (archive, status) = try? await archiver.processStagedArticleOffline(
+                storyID: link.syntheticID, settings: settings, allowOnlineWebArchive: false
+            ), let archive, status.isAvailableOffline {
+                try? await repository.saveEmbeddedLinkArchive(
+                    syntheticID: link.syntheticID, url: link.url, archive: archive, status: status
+                )
+                cachedEmbedded += 1
+            }
+        }
+
+        if item.hasStagedPrimary {
+            if let (archive, status) = try? await archiver.processStagedArticleOffline(
+                storyID: item.story.id, settings: settings, allowOnlineWebArchive: allowWebArchive
+            ), let archive {
+                try? await repository.saveArchive(archive, status: status)
+                await onStoryArchived?(item.story, archive)
+                return true
+            }
+            try? await repository.updateOfflineStatus(storyID: item.story.id, status: .failed)
+            return false
+        }
+
+        if item.story.url == nil {
+            let resolved: OfflineStatus = cachedEmbedded > 0 ? .readerCached : .commentsOnlyPaywalled
+            try? await repository.updateOfflineStatus(storyID: item.story.id, status: resolved)
+            return true
+        }
+        return false
+    }
+}

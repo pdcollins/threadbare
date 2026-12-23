@@ -183,6 +183,16 @@ public final class AppContainer {
         return polished
     }
 
+    /// Finishes offline processing for any previously downloaded `raw_manifest.json` payloads on disk
+    /// (e.g. if the app was closed or entered Airplane Mode mid-processing).
+    public func resumePendingOfflineProcessing() async {
+        guard activeSyncProgress == nil else { return }
+        let processed = await syncCoordinator.processAllPendingStagedOffline(settings: downloadSettings)
+        if processed > 0 {
+            notifyLibraryChanged()
+        }
+    }
+
     public func runFlightPackDownload(
         interactive: Bool = false,
         onSystemProgress: (@Sendable (SyncProgress) -> Void)?
@@ -206,8 +216,10 @@ public final class AppContainer {
         _ = try? await syncCoordinator.syncTopStories(settings: effectiveSettings) { progress in
             onSystemProgress?(progress)
             await MainActor.run {
-                self.activeSyncProgress = progress.completed >= progress.total ? nil : progress
-                self.notifyLibraryChanged()
+                self.activeSyncProgress = progress.phase == .complete ? nil : progress
+                if progress.phase == .processing || progress.phase == .complete {
+                    self.notifyLibraryChanged()
+                }
             }
             await self.updateFlightPackActivity(progress: progress)
         }
@@ -220,10 +232,11 @@ public final class AppContainer {
     }
 
     private func updateFlightPackActivity(progress: SyncProgress) async {
+        let label = "\(progress.phase.label): \(progress.currentTitle)"
         let updated = FlightPackActivityAttributes.ContentState(
             completedStories: progress.completed,
             totalStories: max(1, progress.total),
-            currentTitle: progress.currentTitle
+            currentTitle: label
         )
         await activeFlightPackActivity?.update(.init(state: updated, staleDate: nil))
     }

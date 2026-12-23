@@ -36,6 +36,22 @@ public actor ArchiveFileStore {
         }
     }
 
+    /// Returns all story IDs that have a downloaded `raw_manifest.json` waiting for offline processing.
+    public func listStagedStoryIDs() -> [Int] {
+        guard let folders = try? fileManager.contentsOfDirectory(
+            at: rootURL,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        return folders.compactMap { folder in
+            guard let id = Int(folder.lastPathComponent),
+                  fileManager.fileExists(atPath: folder.appendingPathComponent("raw_manifest.json").path) else {
+                return nil
+            }
+            return id
+        }
+    }
+
     public func totalDiskUsageBytes() -> Int64 {
         guard let enumerator = fileManager.enumerator(
             at: rootURL,

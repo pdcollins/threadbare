@@ -171,7 +171,7 @@ extension ArticleArchiver {
         state.totalBytes += asset.bytes
     }
 
-    private func downloadBestImage(
+    func downloadBestImage(
         candidates: [URL],
         storyID: Int,
         stem: String,
@@ -209,7 +209,7 @@ extension ArticleArchiver {
         return "\(host)/\(stem)"
     }
 
-    private static func detectRepeatedImageKeys(
+    static func detectRepeatedImageKeys(
         in images: [Element],
         resolved: [ObjectIdentifier: [URL]]
     ) -> Set<String> {

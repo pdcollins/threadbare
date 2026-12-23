@@ -13,7 +13,7 @@ struct LocalizationContext: Sendable {
     let settings: DownloadSettings
 }
 
-private struct WebArchiveCaptureResult: Sendable {
+struct WebArchiveCaptureResult: Sendable {
     let filename: String?
     let bytes: Int64
     let status: OfflineStatus
@@ -172,7 +172,7 @@ public actor ArticleArchiver {
         return request
     }
 
-    private func preflightPDFSizeIfNeeded(url: URL, settings: DownloadSettings) async throws -> Bool? {
+    func preflightPDFSizeIfNeeded(url: URL, settings: DownloadSettings) async throws -> Bool? {
         guard url.pathExtension.lowercased() == "pdf" else { return nil }
         let headRequest = makeRequest(url: url, settings: settings, timeout: 10, method: "HEAD")
         guard let (_, response) = try? await session.data(for: headRequest),
@@ -185,7 +185,7 @@ public actor ArticleArchiver {
         return false
     }
 
-    private func archivePDF(
+    func archivePDF(
         data: Data,
         url: URL,
         storyID: Int,
@@ -275,7 +275,7 @@ public actor ArticleArchiver {
         return (archived, capture.status)
     }
 
-    private func captureWebArchiveIfNeeded(
+    func captureWebArchiveIfNeeded(
         url: URL,
         storyID: Int,
         plainText: String,
@@ -294,7 +294,7 @@ public actor ArticleArchiver {
         return WebArchiveCaptureResult(filename: waURL.lastPathComponent, bytes: Int64(archiveData.count), status: .webArchiveCached)
     }
 
-    private func resolveFinalHeader(
+    func resolveFinalHeader(
         rawTitle: String,
         readability: ReadabilityExtraction?,
         plainText: String,

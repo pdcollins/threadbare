@@ -210,6 +210,17 @@ private extension ArticleReaderView {
         await refreshMarkdownExport()
         try? await container.repository.markRead(storyID: story.id)
 
+        if archive == nil,
+           let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(
+               story,
+               settings: container.downloadSettings
+           ) {
+            currentStatus = offlineStatus
+            archive = try? await container.repository.fetchArchive(storyID: story.id)
+            selectDefaultViewMode()
+            container.notifyLibraryChanged()
+        }
+
         if archive == nil, story.url != nil {
             await downloadOnDemand()
         } else if !embeddedLinks.isEmpty {

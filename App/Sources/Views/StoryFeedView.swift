@@ -124,28 +124,28 @@ struct StoryFeedView: View {
     @ViewBuilder
     private var quickDownloadHeader: some View {
         if let progress = container.activeSyncProgress {
+            let isOfflineProcessing = progress.phase == .processing
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.mini)
-                    Text("Downloading \(progress.completed)/\(progress.total)")
+                    Image(systemName: isOfflineProcessing ? "checkmark.icloud.fill" : "arrow.down.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(isOfflineProcessing ? .green : .orange)
+                    Text(isOfflineProcessing
+                        ? "Offline Ready · Cleaning \(progress.completed)/\(progress.total)"
+                        : "Downloading \(progress.completed)/\(progress.total)")
                         .font(.caption.weight(.semibold).monospacedDigit())
                     Text(progress.currentTitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Button {
-                        container.cancelFlightPackDownload()
-                    } label: {
-                        Text("Cancel")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.orange)
+                    Button("Cancel") { container.cancelFlightPackDownload() }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.orange)
                 }
                 ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
-                    .tint(.orange)
+                    .tint(isOfflineProcessing ? .green : .orange)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)

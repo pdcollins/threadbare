@@ -28,7 +28,10 @@ struct ThreadbareApp: App {
                     if phase == .background {
                         container.backgroundSync.scheduleBackgroundTasks(settings: container.downloadSettings)
                     } else if phase == .active {
-                        Task { await processShareExtensionQueue() }
+                        Task {
+                            await processShareExtensionQueue()
+                            await container.resumePendingOfflineProcessing()
+                        }
                     }
                 }
                 .onContinueUserActivity(handoffActivityType) { activity in
