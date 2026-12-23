@@ -34,11 +34,15 @@ struct DuoStoryDetailView: View {
 
     @AppStorage("commentsPaneSide") private var commentsSideRaw: String = CommentsPaneSide.trailing.rawValue
     @State private var isShowingComments = false
-    @State private var isLandscapeWide = false
+    @State private var containerSize: CGSize = .zero
     @State private var isSwappingSide = false
     @State private var portraitSheetDetent: PresentationDetent = .fraction(0.68)
     @GestureState private var headerDragOffset: CGFloat = 0
     @State private var comments: [Comment] = []
+
+    private var isLandscapeWide: Bool {
+        containerSize.width > containerSize.height && containerSize.width >= 640
+    }
 
     private var commentsSide: CommentsPaneSide {
         get { CommentsPaneSide(rawValue: commentsSideRaw) ?? .trailing }
@@ -65,31 +69,27 @@ struct DuoStoryDetailView: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let landscapeWide = proxy.size.width > proxy.size.height && proxy.size.width >= 640
-            let drawerWidth = min(430, max(320, proxy.size.width * 0.45))
+        let drawerWidth = min(430, max(320, containerSize.width * 0.45))
 
-            ZStack(alignment: commentsSide == .leading ? .leading : .trailing) {
-                ArticleReaderView(story: story, comments: comments)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack(alignment: commentsSide == .leading ? .leading : .trailing) {
+            ArticleReaderView(story: story, comments: comments)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if landscapeWide {
-                    // Tap-outside dimming scrim
-                    Color.black
-                        .opacity(isShowingComments ? 0.30 : 0)
-                        .ignoresSafeArea()
-                        .allowsHitTesting(isShowingComments)
-                        .onTapGesture { dismissComments() }
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isShowingComments)
+            if isLandscapeWide {
+                // Tap-outside dimming scrim
+                Color.black
+                    .opacity(isShowingComments ? 0.30 : 0)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(isShowingComments)
+                    .onTapGesture { dismissComments() }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isShowingComments)
 
-                    landscapeFloatingDrawer(width: drawerWidth, containerWidth: proxy.size.width)
-                }
+                landscapeFloatingDrawer(width: drawerWidth, containerWidth: containerSize.width)
             }
-            .clipped()
-            .onAppear { isLandscapeWide = landscapeWide }
-            .onChange(of: landscapeWide) { _, newValue in
-                isLandscapeWide = newValue
-            }
+        }
+        .clipped()
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { newSize in
+            containerSize = newSize
         }
         .sheet(isPresented: portraitSheetBinding) {
             CommentTreeView(

@@ -59,6 +59,7 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
     public var chargingOnly: Bool = false
     public var respectLowPowerMode: Bool = true
     public var respectLowDataMode: Bool = true
+    public var enablePredictivePrefetch: Bool = true
     public var stripTrackersBeforeArchive: Bool = true
     public var enableOnDeviceIntelligenceCleaning: Bool = false
     public var enableIntelligenceImageFiltering: Bool = true
@@ -67,6 +68,27 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
     public var mutedDomains: [String] = []
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        cadence = try container.decodeIfPresent(BackgroundCadence.self, forKey: .cadence) ?? .daily
+        storiesPerSync = try container.decodeIfPresent(Int.self, forKey: .storiesPerSync) ?? 10
+        feedsToSync = try container.decodeIfPresent(Set<FeedType>.self, forKey: .feedsToSync) ?? [.top]
+        archiveMode = try container.decodeIfPresent(ArchiveMode.self, forKey: .archiveMode) ?? .fullWebArchive
+        includeComments = try container.decodeIfPresent(Bool.self, forKey: .includeComments) ?? true
+        maxCommentsPerStory = try container.decodeIfPresent(Int.self, forKey: .maxCommentsPerStory) ?? 10_000
+        wifiOnly = try container.decodeIfPresent(Bool.self, forKey: .wifiOnly) ?? true
+        chargingOnly = try container.decodeIfPresent(Bool.self, forKey: .chargingOnly) ?? false
+        respectLowPowerMode = try container.decodeIfPresent(Bool.self, forKey: .respectLowPowerMode) ?? true
+        respectLowDataMode = try container.decodeIfPresent(Bool.self, forKey: .respectLowDataMode) ?? true
+        enablePredictivePrefetch = try container.decodeIfPresent(Bool.self, forKey: .enablePredictivePrefetch) ?? true
+        stripTrackersBeforeArchive = try container.decodeIfPresent(Bool.self, forKey: .stripTrackersBeforeArchive) ?? true
+        enableOnDeviceIntelligenceCleaning = try container.decodeIfPresent(Bool.self, forKey: .enableOnDeviceIntelligenceCleaning) ?? false
+        enableIntelligenceImageFiltering = try container.decodeIfPresent(Bool.self, forKey: .enableIntelligenceImageFiltering) ?? true
+        maxPDFSizeMB = try container.decodeIfPresent(Int.self, forKey: .maxPDFSizeMB) ?? 15
+        maxStorageBudgetMB = try container.decodeIfPresent(Int.self, forKey: .maxStorageBudgetMB) ?? 500
+        mutedDomains = try container.decodeIfPresent([String].self, forKey: .mutedDomains) ?? []
+    }
 
     public var maxStorageBytes: Int64 { Int64(maxStorageBudgetMB) * 1_024 * 1_024 }
     public var maxPDFBytes: Int64 { Int64(maxPDFSizeMB) * 1_024 * 1_024 }

@@ -37,11 +37,13 @@ public final class AppContainer {
     }
 
     public var activeSyncProgress: SyncProgress?
-    public var storyDownloadProgress: [Int: Double] = [:]
+    public var storySyncStages: [Int: StorySyncStage] = [:]
+    public var activeFeed: FeedType = .top
     public var lastCloudSyncDate: Date?
     public var libraryRevision: Int = 0
     private var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
     private var activeFlightPackTask: Task<Void, Never>?
+    var predictivePrefetchTask: Task<Void, Never>?
 
     public init() {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.example.threadbare"
@@ -123,6 +125,8 @@ public final class AppContainer {
     /// (works on cellular regardless of background Wi-Fi Only preference).
     public func triggerFlightPackDownload(count: Int? = nil) {
         guard activeSyncProgress == nil else { return }
+        predictivePrefetchTask?.cancel()
+        predictivePrefetchTask = nil
         let targetCount = count ?? downloadSettings.storiesPerSync
         activeSyncProgress = SyncProgress(
             phase: .downloading,
@@ -148,7 +152,7 @@ public final class AppContainer {
         activeFlightPackTask?.cancel()
         activeFlightPackTask = nil
         activeSyncProgress = nil
-        storyDownloadProgress.removeAll()
+        storySyncStages.removeAll()
         Task {
             await activeFlightPackActivity?.end(nil, dismissalPolicy: .immediate)
             activeFlightPackActivity = nil
@@ -160,18 +164,18 @@ public final class AppContainer {
     /// Does not re-download already-cached stories unless `force` is true (e.g. explicit context menu action).
     public func archiveStoryImmediately(_ story: Story, force: Bool = false) async {
         if !force && story.offlineStatus.isAvailableOffline { return }
-        guard storyDownloadProgress[story.id] == nil else { return }
-        storyDownloadProgress[story.id] = 0.22
+        guard storySyncStages[story.id] == nil else { return }
+        storySyncStages[story.id] = .downloading(progress: 0.25)
         let ticker = Task { @MainActor [weak self] in
-            for step in [0.45, 0.72, 0.88] {
-                try? await Task.sleep(for: .milliseconds(450))
-                guard !Task.isCancelled, self?.storyDownloadProgress[story.id] != nil else { return }
-                self?.storyDownloadProgress[story.id] = step
+            for step in [0.50, 0.78] {
+                try? await Task.sleep(for: .milliseconds(420))
+                guard !Task.isCancelled, case .downloading = self?.storySyncStages[story.id] else { return }
+                self?.storySyncStages[story.id] = .downloading(progress: step)
             }
         }
         defer {
             ticker.cancel()
-            storyDownloadProgress.removeValue(forKey: story.id)
+            storySyncStages.removeValue(forKey: story.id)
             notifyLibraryChanged()
         }
 
@@ -179,30 +183,10 @@ public final class AppContainer {
         interactiveSettings.wifiOnly = false
         interactiveSettings.respectLowDataMode = false
         interactiveSettings.includeComments = true
-        _ = try? await syncCoordinator.archiveSingleStory(story, settings: interactiveSettings)
-    }
-
-    /// Runs on-device Apple Intelligence cleanup on an already-cached article 100% offline (zero network needed).
-    public func polishCachedArticleOffline(storyID: Int) async -> ArchivedArticle? {
-        guard let existing = try? await repository.fetchArchive(storyID: storyID),
-              let polished = try? await archiver.enhanceCachedArchiveOffline(
-                  existing,
-                  filterImages: downloadSettings.enableIntelligenceImageFiltering
-              ) else {
-            return nil
-        }
-        try? await repository.saveArchive(polished, status: .readerCached)
-        notifyLibraryChanged()
-        return polished
-    }
-
-    /// Finishes offline processing for any previously downloaded `raw_manifest.json` payloads on disk
-    /// (e.g. if the app was closed or entered Airplane Mode mid-processing).
-    public func resumePendingOfflineProcessing() async {
-        guard activeSyncProgress == nil else { return }
-        let processed = await syncCoordinator.processAllPendingStagedOffline(settings: downloadSettings)
-        if processed > 0 {
-            notifyLibraryChanged()
+        _ = try? await syncCoordinator.archiveSingleStory(story, settings: interactiveSettings) { stage in
+            await MainActor.run {
+                self.storySyncStages[story.id] = stage
+            }
         }
     }
 
@@ -234,11 +218,11 @@ public final class AppContainer {
             onSystemProgress?(progress)
             await MainActor.run {
                 self.activeSyncProgress = progress.phase == .complete ? nil : progress
-                if let sid = progress.storyID, let fraction = progress.storyProgress {
-                    if fraction >= 1.0 {
-                        self.storyDownloadProgress.removeValue(forKey: sid)
+                if let sid = progress.storyID {
+                    if let stage = progress.storyStage {
+                        self.storySyncStages[sid] = stage
                     } else {
-                        self.storyDownloadProgress[sid] = fraction
+                        self.storySyncStages.removeValue(forKey: sid)
                     }
                 }
                 if progress.phase == .processing || progress.phase == .complete {
@@ -252,7 +236,7 @@ public final class AppContainer {
         activeFlightPackActivity = nil
         activeFlightPackTask = nil
         activeSyncProgress = nil
-        storyDownloadProgress.removeAll()
+        storySyncStages.removeAll()
         notifyLibraryChanged()
     }
 
@@ -281,6 +265,65 @@ public final class AppContainer {
 }
 
 public extension AppContainer {
+    /// Predictively queues the next uncached unread story (e.g. #11 when reading #1 of Top 10)
+    /// whenever the user is actively reading and no other downloads are running.
+    func schedulePredictivePrefetch(afterReading story: Story) {
+        guard downloadSettings.enablePredictivePrefetch,
+              activeSyncProgress == nil,
+              storySyncStages.isEmpty else { return }
+
+        predictivePrefetchTask?.cancel()
+        let feed = activeFeed
+        predictivePrefetchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1_200))
+            guard !Task.isCancelled, let self else { return }
+            guard self.activeSyncProgress == nil, self.storySyncStages.isEmpty else { return }
+
+            let settings = self.downloadSettings
+            guard let nextStory = await self.syncCoordinator.nextPredictiveStoryToPrefetch(
+                in: feed,
+                settings: settings
+            ) else { return }
+            guard !Task.isCancelled, self.activeSyncProgress == nil, self.storySyncStages[nextStory.id] == nil else {
+                return
+            }
+
+            self.storySyncStages[nextStory.id] = .downloading(progress: 0.25)
+            defer {
+                self.storySyncStages.removeValue(forKey: nextStory.id)
+                self.notifyLibraryChanged()
+            }
+            _ = try? await self.syncCoordinator.archiveSingleStory(nextStory, settings: settings) { stage in
+                await MainActor.run {
+                    self.storySyncStages[nextStory.id] = stage
+                }
+            }
+        }
+    }
+
+    /// Runs on-device Apple Intelligence processing on an already-cached article 100% offline.
+    func polishCachedArticleOffline(storyID: Int) async -> ArchivedArticle? {
+        guard let existing = try? await repository.fetchArchive(storyID: storyID),
+              let polished = try? await archiver.enhanceCachedArchiveOffline(
+                  existing,
+                  filterImages: downloadSettings.enableIntelligenceImageFiltering
+              ) else {
+            return nil
+        }
+        try? await repository.saveArchive(polished, status: .readerCached)
+        notifyLibraryChanged()
+        return polished
+    }
+
+    /// Finishes offline processing for any previously downloaded `raw_manifest.json` payloads on disk.
+    func resumePendingOfflineProcessing() async {
+        guard activeSyncProgress == nil else { return }
+        let processed = await syncCoordinator.processAllPendingStagedOffline(settings: downloadSettings)
+        if processed > 0 {
+            notifyLibraryChanged()
+        }
+    }
+
     /// Two-way opt-in CloudKit Private DB merge (fetch remote -> merge locally -> push combined).
     func syncWithPrivateCloud() async throws {
         guard iCloudSyncEnabled else { return }

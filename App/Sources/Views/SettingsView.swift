@@ -120,6 +120,7 @@ struct SettingsView: View {
             )
             Toggle("Wi-Fi Only", isOn: bindable.downloadSettings.wifiOnly)
             Toggle("Charging Only", isOn: bindable.downloadSettings.chargingOnly)
+            Toggle("Predictive Prefetch While Reading", isOn: bindable.downloadSettings.enablePredictivePrefetch)
             Toggle("Respect Low Power Mode", isOn: bindable.downloadSettings.respectLowPowerMode)
             Toggle("Respect Low Data Mode", isOn: bindable.downloadSettings.respectLowDataMode)
         } header: {

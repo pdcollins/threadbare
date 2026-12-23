@@ -17,13 +17,19 @@ public enum SyncPhase: String, Sendable {
     }
 }
 
+public enum StorySyncStage: Equatable, Sendable {
+    case downloading(progress: Double)
+    case downloadedPendingProcessing
+    case processing
+}
+
 public struct SyncProgress: Sendable {
     public let phase: SyncPhase
     public let completed: Int
     public let total: Int
     public let currentTitle: String
     public let storyID: Int?
-    public let storyProgress: Double?
+    public let storyStage: StorySyncStage?
 
     public init(
         phase: SyncPhase = .downloading,
@@ -31,14 +37,14 @@ public struct SyncProgress: Sendable {
         total: Int,
         currentTitle: String,
         storyID: Int? = nil,
-        storyProgress: Double? = nil
+        storyStage: StorySyncStage? = nil
     ) {
         self.phase = phase
         self.completed = completed
         self.total = total
         self.currentTitle = currentTitle
         self.storyID = storyID
-        self.storyProgress = storyProgress
+        self.storyStage = storyStage
     }
 }
 
@@ -146,41 +152,66 @@ public actor OfflineSyncCoordinator {
         return finished
     }
 
-    public func archiveSingleStory(_ story: Story, settings: DownloadSettings) async throws -> OfflineStatus {
+    public func archiveSingleStory(
+        _ story: Story,
+        settings: DownloadSettings,
+        onStageChange: (@Sendable (StorySyncStage) async -> Void)? = nil
+    ) async throws -> OfflineStatus {
         if let offlineStatus = await processStagedStoryIfPresent(story, settings: settings) {
             return offlineStatus
         }
 
         try await repository.updateOfflineStatus(storyID: story.id, status: .downloading)
+        await onStageChange?(.downloading(progress: 0.20))
 
-        if settings.includeComments {
-            if let comments = try? await algolia.fetchCommentTree(
-                storyID: story.id,
-                maxComments: settings.maxCommentsPerStory,
-                allowsExpensiveNetworkAccess: !settings.wifiOnly,
-                allowsConstrainedNetworkAccess: !settings.respectLowDataMode
-            ) {
-                try await repository.saveComments(comments, for: story.id)
+        let outcome = await downloadRawStoryForQueue(story, settings: settings)
+        if let stagedItem = outcome.stagedItem {
+            await onStageChange?(.processing)
+            let allowWebArchive = await isNetworkPermitted(settings: settings)
+            let succeeded = await processSingleStagedItem(
+                stagedItem,
+                settings: settings,
+                allowWebArchive: allowWebArchive
+            )
+            try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
+            if succeeded, let refreshed = try? await repository.fetchStory(id: story.id) {
+                return refreshed.offlineStatus
             }
+            return succeeded ? .readerCached : .failed
         }
 
-        do {
-            let (archive, status) = try await archiver.archive(story: story, settings: settings)
-            let embeddedCount = await archiveEmbeddedLinks(in: story, settings: settings)
-            if let archive {
-                try await repository.saveArchive(archive, status: status)
-                await onStoryArchived?(story, archive)
-            } else {
-                let resolvedStatus: OfflineStatus = (story.url == nil && embeddedCount > 0) ? .readerCached : status
-                try await repository.updateOfflineStatus(storyID: story.id, status: resolvedStatus)
-                try await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
-                return resolvedStatus
-            }
-            try await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
-            return status
-        } catch {
-            try await repository.updateOfflineStatus(storyID: story.id, status: .failed)
-            throw error
+        try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
+        if let refreshed = try? await repository.fetchStory(id: story.id) {
+            return refreshed.offlineStatus
+        }
+        return outcome.wasImmediate ? .pdfCached : .failed
+    }
+
+    /// Predictively selects the next uncached, unread story in `feed` when the user's unread offline buffer
+    /// drops below `settings.storiesPerSync` (e.g. reading story #1 when Top 10 are cached queues story #11).
+    public func nextPredictiveStoryToPrefetch(
+        in feed: FeedType,
+        settings: DownloadSettings
+    ) async -> Story? {
+        guard settings.enablePredictivePrefetch else { return nil }
+        if settings.respectLowPowerMode && ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return nil
+        }
+        guard await isNetworkPermitted(settings: settings) else { return nil }
+
+        let stories = (try? await repository.fetchStories(
+            feed: feed,
+            mutedDomains: settings.mutedDomains,
+            limit: max(50, settings.storiesPerSync + 20)
+        )) ?? []
+        let unreadOfflineCount = stories.filter { !$0.isRead && $0.offlineStatus.isAvailableOffline }.count
+        guard unreadOfflineCount < settings.storiesPerSync else { return nil }
+
+        return stories.first { story in
+            !story.isRead
+                && !story.offlineStatus.isAvailableOffline
+                && story.offlineStatus != .downloading
+                && story.offlineStatus != .failed
         }
     }
 

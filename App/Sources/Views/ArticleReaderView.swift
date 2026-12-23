@@ -210,6 +210,7 @@ private extension ArticleReaderView {
         await refreshEmbeddedArchives()
         await refreshMarkdownExport()
         try? await container.repository.markRead(storyID: story.id)
+        container.schedulePredictivePrefetch(afterReading: story)
 
         if archive == nil,
            let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(

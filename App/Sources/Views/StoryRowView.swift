@@ -1,0 +1,177 @@
+import ArticleArchiver
+import HNCore
+import SwiftUI
+
+struct StoryRowView: View {
+    let story: Story
+    let readingMinutes: Int?
+    let syncStage: StorySyncStage?
+    let onQuickDownload: () -> Void
+
+    private var compactAge: String {
+        let seconds = max(0, Int(Date.now.timeIntervalSince(story.createdAt)))
+        if seconds < 3600 { return "\(max(1, seconds / 60))m" }
+        if seconds < 86_400 { return "\(seconds / 3600)h" }
+        return "\(seconds / 86_400)d"
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text((story.domain ?? "Hacker News").uppercased())
+                        .font(.caption2.weight(.bold))
+                        .tracking(0.6)
+                        .foregroundStyle(story.domain == nil ? Color.orange : Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer(minLength: 4)
+
+                    if story.isBookmarked {
+                        Image(systemName: "bookmark.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .accessibilityHidden(true)
+                    }
+
+                    Text(compactAge)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                Text(story.title)
+                    .font(.system(.headline, design: .serif, weight: .semibold))
+                    .lineSpacing(2)
+                    .lineLimit(3)
+                    .foregroundStyle(story.isRead ? .secondary : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 12) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrowtriangle.up.fill")
+                            .font(.system(size: 8))
+                            .foregroundStyle(.orange.opacity(0.85))
+                        Text("\(story.score)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    HStack(spacing: 3) {
+                        Image(systemName: "bubble.right")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Text("\(story.commentCount)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    if let readingMinutes {
+                        Text("\(readingMinutes)m read")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    Spacer(minLength: 0)
+                }
+            }
+
+            quickDownloadAccessory
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(story.title), \(story.domain ?? "Hacker News"), \(story.offlineStatus.badgeLabel)")
+        .accessibilityCustomContent("Points", "\(story.score) points")
+        .accessibilityCustomContent("Comments", "\(story.commentCount) comments")
+        .accessibilityCustomContent("Author", story.author)
+        .accessibilityCustomContent("Posted", story.createdAt.formatted(.relative(presentation: .named)))
+    }
+
+    @ViewBuilder
+    private var quickDownloadAccessory: some View {
+        switch syncStage {
+        case let .downloading(progress):
+            CircularDownloadProgressIcon(progress: progress, tint: .orange, size: 22)
+                .frame(width: 30, height: 30)
+                .accessibilityLabel("Downloading \(Int(progress * 100)) percent")
+        case .downloadedPendingProcessing:
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.blue)
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(minWidth: 34, minHeight: 30)
+            .accessibilityLabel("Downloaded, queued for offline processing")
+        case .processing:
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.blue)
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.purple)
+                    .symbolEffect(.rotate, options: .repeating)
+            }
+            .frame(minWidth: 34, minHeight: 30)
+            .accessibilityLabel("Downloaded, processing offline")
+        case nil:
+            if story.offlineStatus == .readerCached
+                || story.offlineStatus == .webArchiveCached
+                || story.offlineStatus == .pdfCached {
+                Image(systemName: story.offlineStatus == .pdfCached ? "doc.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 17))
+                    .foregroundStyle(.green)
+                    .frame(width: 30, height: 30)
+                    .accessibilityLabel("Saved offline")
+            } else if story.offlineStatus == .commentsOnlyPaywalled {
+                Image(systemName: "bubble.left.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.orange.opacity(0.85))
+                    .frame(width: 30, height: 30)
+                    .accessibilityLabel("Comments cached offline")
+            } else {
+                Button(action: onQuickDownload) {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 19))
+                        .foregroundStyle(.orange)
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Download article for offline reading")
+            }
+        }
+    }
+}
+
+struct CircularDownloadProgressIcon: View {
+    let progress: Double
+    var tint: Color = .orange
+    var size: CGFloat = 22
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(tint.opacity(0.24), lineWidth: 2.2)
+            Circle()
+                .trim(from: 0, to: min(1, max(0.06, progress)))
+                .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.easeInOut(duration: 0.28), value: progress)
+            Image(systemName: "arrow.down")
+                .font(.system(size: size * 0.45, weight: .bold))
+                .foregroundStyle(tint)
+        }
+        .frame(width: size, height: size)
+    }
+}
