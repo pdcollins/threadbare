@@ -92,23 +92,31 @@ struct AudioQueueDrawerSection: View {
 
     private func queueRow(for item: AudioQueueItem) -> some View {
         HStack(spacing: 10) {
+            if item.isLoading {
+                let isProcessing = (item.loadingStatus ?? "").localizedCaseInsensitiveContains("process")
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(isProcessing ? .blue : .orange)
+                    .frame(width: 24, height: 24)
+            }
+
             Button {
+                guard !item.isLoading else { return }
                 audioReader.selectQueuedItem(id: item.id)
                 onCollapse()
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.storyTitle)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(item.isLoading ? .secondary : .primary)
                         .lineLimit(1)
-                    Text("~\(item.estimatedMinutes) min listen")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    queueRowSubtitle(for: item)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(item.isLoading)
 
             if editMode != .active {
                 Button {
@@ -126,6 +134,20 @@ struct AudioQueueDrawerSection: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Remove \(item.storyTitle) from queue")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func queueRowSubtitle(for item: AudioQueueItem) -> some View {
+        if item.isLoading {
+            let isProcessing = (item.loadingStatus ?? "").localizedCaseInsensitiveContains("process")
+            Text(item.loadingStatus ?? "Downloading...")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(isProcessing ? .blue : .orange)
+        } else {
+            Text("~\(item.estimatedMinutes) min listen")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
     }
 }

@@ -1,4 +1,5 @@
 import ArticleArchiver
+import AudioReader
 import HNCore
 import SwiftUI
 
@@ -9,6 +10,7 @@ import SwiftUI
 struct RootNavigationView: View {
     @Binding var selectedStory: Story?
     @Environment(AppContainer.self) private var container
+    @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedFeed: FeedType = .top
     @State private var compactPath: [Story] = []
@@ -61,6 +63,10 @@ struct RootNavigationView: View {
                 compactPath = [story]
             }
         }
+        .onChange(of: container.pendingNavigationTarget) { _, target in
+            guard let target else { return }
+            handleNavigationTarget(target)
+        }
         .overlay(alignment: .bottom) {
             AudioMiniPlayerBar()
         }
@@ -69,18 +75,57 @@ struct RootNavigationView: View {
         }
     }
 
+    private func handleNavigationTarget(_ target: StoryNavigationTarget) {
+        if let current = selectedStory, current.id == target.storyID {
+            if horizontalSizeClass == .compact && compactPath.last != current {
+                compactPath = [current]
+            }
+            return
+        }
+        // Check in-memory feed caches synchronously first for instant navigation
+        for feedStories in container.cachedFeedStories.values {
+            if let match = feedStories.first(where: { $0.id == target.storyID }) {
+                selectedStory = match
+                if horizontalSizeClass == .compact {
+                    compactPath = [match]
+                }
+                return
+            }
+        }
+        Task {
+            if let cached = try? await container.repository.fetchStory(id: target.storyID) {
+                selectedStory = cached
+                if horizontalSizeClass == .compact {
+                    compactPath = [cached]
+                }
+            }
+        }
+    }
+
     @ToolbarContentBuilder
     private var primaryFeedToolbar: some ToolbarContent {
         if #available(iOS 27.0, *) {
             ToolbarItemGroup(placement: .primaryAction) {
                 settingsButton
-                bulkDownloadMenuButton
+                audioPlaybackToggleButton
+                BulkDownloadToolbarButton(
+                    bulkBox: container.stageAnimator.bulkBox,
+                    defaultCount: container.downloadSettings.storiesPerSync,
+                    onDownload: { container.triggerFlightPackDownload(count: $0) },
+                    onCancel: { container.cancelFlightPackDownload() }
+                )
             }
             .visibilityPriority(.high)
         } else {
             ToolbarItemGroup(placement: .primaryAction) {
                 settingsButton
-                bulkDownloadMenuButton
+                audioPlaybackToggleButton
+                BulkDownloadToolbarButton(
+                    bulkBox: container.stageAnimator.bulkBox,
+                    defaultCount: container.downloadSettings.storiesPerSync,
+                    onDownload: { container.triggerFlightPackDownload(count: $0) },
+                    onCancel: { container.cancelFlightPackDownload() }
+                )
             }
         }
     }
@@ -91,15 +136,29 @@ struct RootNavigationView: View {
         }
     }
 
-    /// Single tap downloads uncached stories in the user's Top N; long-press lets the user pick Top 10 / 20 / 30 / 50.
-    /// While a bulk download/processing job is active, tapping the ring offers Cancel Download.
-    @ViewBuilder
-    private var bulkDownloadMenuButton: some View {
-        if let stage = container.bulkSyncStage {
+    private var audioPlaybackToggleButton: some View {
+        Button {
+            audioReader.togglePlayerVisibility()
+        } label: {
+            Image(systemName: audioReader.isPlaying ? "waveform" : "headphones")
+                .foregroundStyle(audioReader.isPlaying ? .orange : (audioReader.hasLoadedContent ? .primary : .secondary))
+        }
+        .disabled(!audioReader.hasLoadedContent)
+        .accessibilityLabel(audioReader.isPlayerVisible ? "Hide audio player" : "Show audio player")
+    }
+}
+
+/// Isolated toolbar button observing ONLY `bulkBox` so bulk progress animation never re-renders `RootNavigationView`.
+private struct BulkDownloadToolbarButton: View {
+    let bulkBox: StoryStageBox
+    let defaultCount: Int
+    let onDownload: (Int?) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        if let stage = bulkBox.stage {
             Menu {
-                Button(role: .destructive) {
-                    container.cancelFlightPackDownload()
-                } label: {
+                Button(role: .destructive, action: onCancel) {
                     Label("Cancel Download", systemImage: "xmark.circle")
                 }
             } label: {
@@ -108,19 +167,14 @@ struct RootNavigationView: View {
         } else {
             Menu {
                 ForEach([10, 20, 30, 50], id: \.self) { count in
-                    Button {
-                        container.triggerFlightPackDownload(count: count)
-                    } label: {
+                    Button { onDownload(count) } label: {
                         Label("Download Top \(count)", systemImage: "arrow.down.circle")
                     }
                 }
             } label: {
-                Label(
-                    "Download Top \(container.downloadSettings.storiesPerSync)",
-                    systemImage: "arrow.down.circle"
-                )
+                Label("Download Top \(defaultCount)", systemImage: "arrow.down.circle")
             } primaryAction: {
-                container.triggerFlightPackDownload()
+                onDownload(nil)
             }
         }
     }

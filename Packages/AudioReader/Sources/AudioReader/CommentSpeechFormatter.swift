@@ -237,6 +237,45 @@ public extension AudioReaderController {
         enqueueItem(item)
     }
 
+    @discardableResult
+    func enqueueLoadingPlaceholder(
+        storyID: Int,
+        storyTitle: String,
+        sourceDomain: String? = nil,
+        artworkDirectory: URL? = nil,
+        status: String = "Downloading..."
+    ) -> UUID {
+        let item = AudioQueueItem(
+            storyID: storyID,
+            storyTitle: storyTitle,
+            plainText: "",
+            sourceDomain: sourceDomain,
+            artworkDirectory: artworkDirectory,
+            isLoading: true,
+            loadingStatus: status
+        )
+        queue.append(item)
+        if !isPlayerVisible { isPlayerVisible = true }
+        return item.id
+    }
+
+    func updateQueuedItemStatus(id: UUID, status: String) {
+        guard let idx = queue.firstIndex(where: { $0.id == id }) else { return }
+        queue[idx].loadingStatus = status
+    }
+
+    func completeQueuedItem(id: UUID, plainText: String, artworkDirectory: URL? = nil) {
+        guard let idx = queue.firstIndex(where: { $0.id == id }) else { return }
+        queue[idx].plainText = plainText
+        if let artworkDirectory { queue[idx].artworkDirectory = artworkDirectory }
+        queue[idx].isLoading = false
+        queue[idx].loadingStatus = nil
+        if currentStoryTitle == nil {
+            let ready = queue.remove(at: idx)
+            loadItem(ready, autoplay: false)
+        }
+    }
+
     func enqueue(
         storyID: Int = 0,
         storyTitle: String,

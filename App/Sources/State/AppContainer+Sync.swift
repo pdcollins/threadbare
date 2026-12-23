@@ -29,7 +29,7 @@ public extension AppContainer {
             )
             return
         }
-        let statusText = storySyncStages[story.id] != nil ? "Processing article..." : "Downloading article..."
+        let statusText = stageAnimator.currentStage(for: story.id) != nil ? "Processing article..." : "Downloading article..."
         audioReader.prepareAndPlay(
             storyID: story.id,
             storyTitle: story.title,
@@ -44,7 +44,7 @@ public extension AppContainer {
         }
     }
 
-    /// Enqueues an article for listening, downloading and processing it first if not yet cached.
+    /// Enqueues an article for listening, showing a live loading entry in Up Next while downloading/processing if uncached.
     func enqueueForListening(_ story: Story) {
         let dir = fileStore.storyDirectoryURL(for: story.id)
         if let cached = repository.fetchArchiveSync(storyID: story.id) {
@@ -57,20 +57,53 @@ public extension AppContainer {
             )
             return
         }
-        Task { [weak self] in
-            guard let self else { return }
-            if story.url != nil {
-                await self.archiveStoryImmediately(story)
-            }
-            let fetched = try? await self.repository.fetchArchive(storyID: story.id)
-            let text = fetched?.plainText ?? story.textHTML ?? story.title
-            self.audioReader.enqueue(
+        if let selfText = story.textHTML, !selfText.isEmpty, story.url == nil {
+            audioReader.enqueue(
                 storyID: story.id,
                 storyTitle: story.title,
-                plainText: text,
+                plainText: selfText,
                 sourceDomain: story.domain,
                 artworkDirectory: dir
             )
+            return
+        }
+        let initialStatus = stageAnimator.currentStage(for: story.id) != nil ? "Processing..." : "Downloading..."
+        let placeholderID = audioReader.enqueueLoadingPlaceholder(
+            storyID: story.id,
+            storyTitle: story.title,
+            sourceDomain: story.domain,
+            artworkDirectory: dir,
+            status: initialStatus
+        )
+        Task(priority: .utility) { [weak self] in
+            await self?.downloadAndCompleteQueuedStory(story, placeholderID: placeholderID, dir: dir)
+        }
+    }
+
+    private func downloadAndCompleteQueuedStory(_ story: Story, placeholderID: UUID, dir: URL) async {
+        if story.url != nil {
+            var interactiveSettings = await MainActor.run { self.downloadSettings }
+            interactiveSettings.wifiOnly = false
+            interactiveSettings.respectLowDataMode = false
+            interactiveSettings.includeComments = true
+            _ = try? await syncCoordinator.archiveSingleStory(story, settings: interactiveSettings) { stage in
+                await MainActor.run {
+                    self.stageAnimator.reportStage(stage, for: story.id)
+                    let label = (stage == .downloadedPendingProcessing || { if case .processing = stage { return true }; return false }())
+                        ? "Processing..."
+                        : "Downloading..."
+                    self.audioReader.updateQueuedItemStatus(id: placeholderID, status: label)
+                }
+            }
+            await MainActor.run {
+                self.stageAnimator.reportCompleted(for: story.id)
+                self.scheduleLibraryRefresh()
+            }
+        }
+        let fetched = try? await repository.fetchArchive(storyID: story.id)
+        let text = fetched?.plainText ?? story.textHTML ?? story.title
+        await MainActor.run {
+            self.audioReader.completeQueuedItem(id: placeholderID, plainText: text, artworkDirectory: dir)
         }
     }
 
@@ -79,28 +112,36 @@ public extension AppContainer {
     func schedulePredictivePrefetch(afterReading story: Story) {
         guard downloadSettings.enablePredictivePrefetch,
               activeSyncProgress == nil,
-              storySyncStages.isEmpty else { return }
+              !stageAnimator.hasActiveStages else { return }
 
         predictivePrefetchTask?.cancel()
         let feed = activeFeed
-        predictivePrefetchTask = Task { [weak self] in
+        predictivePrefetchTask = Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(for: .milliseconds(1_200))
             guard !Task.isCancelled, let self else { return }
-            guard self.activeSyncProgress == nil, self.storySyncStages.isEmpty else { return }
+            let canProceed = await MainActor.run {
+                self.activeSyncProgress == nil && !self.stageAnimator.hasActiveStages
+            }
+            guard canProceed else { return }
 
-            let settings = self.downloadSettings
+            let settings = await MainActor.run { self.downloadSettings }
             guard let nextStory = await self.syncCoordinator.nextPredictiveStoryToPrefetch(
                 in: feed,
                 settings: settings
             ) else { return }
-            guard !Task.isCancelled, self.activeSyncProgress == nil, self.storySyncStages[nextStory.id] == nil else {
-                return
+            let stillIdle = await MainActor.run {
+                self.activeSyncProgress == nil && self.stageAnimator.currentStage(for: nextStory.id) == nil
             }
+            guard !Task.isCancelled, stillIdle else { return }
 
-            self.stageAnimator.reportStage(.downloading(progress: 0.25), for: nextStory.id)
+            await MainActor.run {
+                self.stageAnimator.reportStage(.downloading(progress: 0.25), for: nextStory.id)
+            }
             defer {
-                self.stageAnimator.reportCompleted(for: nextStory.id)
-                self.notifyLibraryChanged()
+                Task { @MainActor in
+                    self.stageAnimator.reportCompleted(for: nextStory.id)
+                    self.scheduleLibraryRefresh()
+                }
             }
             _ = try? await self.syncCoordinator.archiveSingleStory(nextStory, settings: settings) { stage in
                 await MainActor.run {

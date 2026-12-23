@@ -92,6 +92,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     var backgroundColor: UIColor = .systemBackground
     var onLinkTapped: ((URL) -> Void)?
     var onImageTapped: ((ExpandedImageItem) -> Void)?
+    var onFirstPaint: (() -> Void)?
 
     private static let imageTapHandlerName = "threadbareImageTap"
 
@@ -135,9 +136,16 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         let coordinator = entry.coordinator
         coordinator.onLinkTapped = onLinkTapped
         coordinator.onImageTapped = onImageTapped
+        coordinator.onFirstPaint = onFirstPaint
 
-        guard coordinator.lastContent != content else { return }
+        if coordinator.lastContent == content {
+            if coordinator.hasCompletedInitialPaint {
+                onFirstPaint?()
+            }
+            return
+        }
         coordinator.lastContent = content
+        coordinator.hasCompletedInitialPaint = false
 
         switch content {
         case let .readerHTML(html, baseDirectory):
@@ -203,10 +211,12 @@ struct OfflineHTMLWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var lastContent: Content?
+        var hasCompletedInitialPaint = false
         var currentBaseDirectory: URL?
         var unpooledEntry: ReaderWebViewPool.Entry?
         var onLinkTapped: ((URL) -> Void)?
         var onImageTapped: ((ExpandedImageItem) -> Void)?
+        var onFirstPaint: (() -> Void)?
 
         init(onLinkTapped: ((URL) -> Void)?, onImageTapped: ((ExpandedImageItem) -> Void)?) {
             self.onLinkTapped = onLinkTapped
@@ -228,6 +238,11 @@ struct OfflineHTMLWebView: UIViewRepresentable {
                 caption: dict["caption"]
             )
             onImageTapped?(item)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            hasCompletedInitialPaint = true
+            onFirstPaint?()
         }
 
         func webView(

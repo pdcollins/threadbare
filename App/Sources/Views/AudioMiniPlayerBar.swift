@@ -2,6 +2,7 @@ import AudioReader
 import SwiftUI
 
 struct AudioMiniPlayerBar: View {
+    @Environment(AppContainer.self) private var container
     @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showVoicePicker = false
@@ -105,12 +106,37 @@ struct AudioMiniPlayerBar: View {
     }
 
     private func headerRow(title: String) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Button { toggleQueue() } label: {
                 titleHeaderLabel(title: title)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isQueueExpanded ? "Collapse audio queue" : "Expand audio queue")
+
+            if let sourceStoryID = audioReader.currentSourceStoryID {
+                Menu {
+                    Button {
+                        collapseQueue()
+                        container.navigateToStory(id: sourceStoryID, openComments: false)
+                    } label: {
+                        Label("Return to Article", systemImage: "doc.text")
+                    }
+                    Button {
+                        collapseQueue()
+                        container.navigateToStory(id: sourceStoryID, openComments: true)
+                    } label: {
+                        Label("Return to Comments", systemImage: "bubble.left.and.bubble.right")
+                    }
+                } label: {
+                    Image(systemName: "arrow.uturn.backward.circle.fill")
+                        .font(.system(size: 24))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Return to article or comments")
+            }
 
             Button {
                 isQueueExpanded = false
@@ -120,7 +146,7 @@ struct AudioMiniPlayerBar: View {
                     .font(.system(size: 24))
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(.secondary)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 36, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -130,13 +156,7 @@ struct AudioMiniPlayerBar: View {
 
     private func titleHeaderLabel(title: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "waveform")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.orange)
-                .frame(width: 36, height: 36)
-                .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .accessibilityHidden(true)
-
+            artworkThumbnail
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(title)
@@ -166,13 +186,37 @@ struct AudioMiniPlayerBar: View {
                     }
                 }
             }
-
             Spacer(minLength: 4)
         }
         .contentShape(Rectangle())
     }
 
-    private var controlsRow: some View {
+    @ViewBuilder
+    private var artworkThumbnail: some View {
+        if let artworkImage = audioReader.currentArtworkImage {
+            Image(uiImage: artworkImage)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                )
+                .accessibilityHidden(true)
+        } else {
+            Image(systemName: "waveform")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.orange)
+                .frame(width: 40, height: 40)
+                .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+private extension AudioMiniPlayerBar {
+    var controlsRow: some View {
         HStack(spacing: 0) {
             Button { audioReader.cyclePlaybackSpeed() } label: {
                 Text(speedLabel)
@@ -203,7 +247,7 @@ struct AudioMiniPlayerBar: View {
         }
     }
 
-    private var transportButtons: some View {
+    var transportButtons: some View {
         HStack(spacing: 14) {
             Button { audioReader.skipBackwardParagraph() } label: {
                 Image(systemName: "backward.fill")
@@ -249,7 +293,7 @@ struct AudioMiniPlayerBar: View {
         }
     }
 
-    private func toggleQueue() {
+    func toggleQueue() {
         withAnimation(reduceMotion ? nil : glideAnimation) {
             isQueueExpanded.toggle()
             if !isQueueExpanded {
@@ -258,7 +302,7 @@ struct AudioMiniPlayerBar: View {
         }
     }
 
-    private func collapseQueue() {
+    func collapseQueue() {
         withAnimation(reduceMotion ? nil : glideAnimation) {
             isQueueExpanded = false
             queueEditMode = .inactive

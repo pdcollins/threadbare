@@ -2,20 +2,26 @@ import ArticleArchiver
 import Foundation
 import Observation
 
-/// Decouples visual per-row progress animation from real network/processing speed:
-/// - Real downloads and offline processing run at 100% full speed without artificial blocking.
-/// - Visually, each filling ring (orange Downloading, then blue Processing) smoothly advances
-///   at a steady rate (`<= 1 / 3.0` per second, minimum 3.0 seconds for 0% → 100%), never snapping
-///   between discrete percentage jumps and always allowing the ring to finish smoothly before
-///   advancing to the next visual state (breathing sparkles → active sparkles → green checkmark).
+/// Isolated per-story observable wrapper so animating one row's progress ring ONLY invalidates
+/// that single 30x30pt badge view — never re-rendering `StoryFeedView`, other rows, or menus.
 @MainActor
 @Observable
+public final class StoryStageBox {
+    public var stage: StorySyncStage?
+
+    public init(stage: StorySyncStage? = nil) {
+        self.stage = stage
+    }
+}
+
+/// Decouples visual per-row progress animation from real network/processing speed:
+/// - Real downloads and offline processing run at 100% full speed without artificial blocking.
+/// - Each active story animates independently inside its own `StoryStageBox` at a light 30Hz step
+///   (smoothly interpolated on the GPU to 120Hz ProMotion) so scrolling stays completely hitch-free.
+@MainActor
 public final class StoryStageAnimator {
     public static let minimumFillSeconds: Double = 3.0
     public static let bulkTrackID: Int = -1
-
-    public private(set) var displayedStages: [Int: StorySyncStage] = [:]
-    public var bulkStage: StorySyncStage? { displayedStages[Self.bulkTrackID] }
 
     private struct StoryAnimationTrack {
         var displayedStage: StorySyncStage
@@ -25,6 +31,7 @@ public final class StoryStageAnimator {
         var isCompleted: Bool
     }
 
+    private var boxes: [Int: StoryStageBox] = [:]
     private var tracks: [Int: StoryAnimationTrack] = [:]
     private var frameTask: Task<Void, Never>?
     private var lastFrameDate: Date = .now
@@ -36,6 +43,35 @@ public final class StoryStageAnimator {
 
     public func setCompletionHandler(_ handler: @escaping () -> Void) {
         self.onStoryVisuallyCompleted = handler
+    }
+
+    public func box(for storyID: Int) -> StoryStageBox {
+        if let existing = boxes[storyID] {
+            return existing
+        }
+        let created = StoryStageBox(stage: tracks[storyID]?.displayedStage)
+        boxes[storyID] = created
+        return created
+    }
+
+    public var bulkBox: StoryStageBox {
+        box(for: Self.bulkTrackID)
+    }
+
+    public var bulkStage: StorySyncStage? {
+        tracks[Self.bulkTrackID]?.displayedStage
+    }
+
+    public var hasActiveStages: Bool {
+        !tracks.isEmpty
+    }
+
+    public var activeStoryIDs: [Int] {
+        Array(tracks.keys)
+    }
+
+    public func currentStage(for storyID: Int) -> StorySyncStage? {
+        tracks[storyID]?.displayedStage
     }
 
     public func reportStage(_ stage: StorySyncStage, for storyID: Int) {
@@ -64,7 +100,7 @@ public final class StoryStageAnimator {
                 track.targetStage = nil
             }
             tracks[storyID] = track
-            displayedStages[storyID] = track.displayedStage
+            boxes[storyID]?.stage = track.displayedStage
         } else {
             let initial = Self.initialProgress(for: stage)
             let target = Self.targetProgress(for: stage)
@@ -76,14 +112,14 @@ public final class StoryStageAnimator {
                 targetProgress: target,
                 isCompleted: false
             )
-            displayedStages[storyID] = startStage
+            boxes[storyID]?.stage = startStage
         }
         ensureDisplayLoopRunning()
     }
 
     public func reportCompleted(for storyID: Int) {
         guard var track = tracks[storyID] else {
-            displayedStages.removeValue(forKey: storyID)
+            boxes[storyID]?.stage = nil
             onStoryVisuallyCompleted?()
             return
         }
@@ -94,15 +130,19 @@ public final class StoryStageAnimator {
             track.displayedProgress = 0.02
         }
         tracks[storyID] = track
-        displayedStages[storyID] = track.displayedStage
+        boxes[storyID]?.stage = track.displayedStage
         ensureDisplayLoopRunning()
     }
 
     public func resetAll() {
         frameTask?.cancel()
         frameTask = nil
+        let ids = Array(tracks.keys)
         tracks.removeAll()
-        displayedStages.removeAll()
+        for id in ids {
+            boxes[id]?.stage = nil
+        }
+        boxes[Self.bulkTrackID]?.stage = nil
     }
 
     private func ensureDisplayLoopRunning() {
@@ -110,7 +150,9 @@ public final class StoryStageAnimator {
         lastFrameDate = .now
         frameTask = Task { @MainActor [weak self] in
             while let self, !Task.isCancelled, !self.tracks.isEmpty {
-                try? await Task.sleep(for: .milliseconds(16))
+                // 33ms step (30Hz) with GPU linear interpolation delivers silky 120Hz motion
+                // while keeping MainActor overhead negligible during fast scrolling.
+                try? await Task.sleep(for: .milliseconds(33))
                 guard !Task.isCancelled else { break }
                 self.advanceFrames()
             }
@@ -120,7 +162,7 @@ public final class StoryStageAnimator {
 
     private func advanceFrames() {
         let now = Date.now
-        let delta = min(0.08, max(0.004, now.timeIntervalSince(lastFrameDate)))
+        let delta = min(0.10, max(0.008, now.timeIntervalSince(lastFrameDate)))
         lastFrameDate = now
         let step = delta / Self.minimumFillSeconds
 
@@ -129,19 +171,22 @@ public final class StoryStageAnimator {
 
         for storyID in Array(tracks.keys) {
             guard var track = tracks[storyID] else { continue }
+            let previous = track.displayedStage
             let didFinish = advanceTrack(&track, step: step)
             if didFinish {
                 finishedIDs.append(storyID)
                 anyVisuallyFinished = true
             } else {
                 tracks[storyID] = track
-                displayedStages[storyID] = track.displayedStage
+                if track.displayedStage != previous {
+                    boxes[storyID]?.stage = track.displayedStage
+                }
             }
         }
 
         for id in finishedIDs {
             tracks.removeValue(forKey: id)
-            displayedStages.removeValue(forKey: id)
+            boxes[id]?.stage = nil
         }
         if anyVisuallyFinished {
             onStoryVisuallyCompleted?()

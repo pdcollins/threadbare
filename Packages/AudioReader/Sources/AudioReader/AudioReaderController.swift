@@ -3,16 +3,19 @@ import Foundation
 import HNCore
 import MediaPlayer
 import Observation
+import UIKit
 
 public struct AudioQueueItem: Identifiable, Sendable, Equatable {
     public let id: UUID
     public let storyID: Int
     public let storyTitle: String
-    public let plainText: String
-    public let segments: [SpokenSegment]?
+    public var plainText: String
+    public var segments: [SpokenSegment]?
     public let unitLabel: String
     public let sourceDomain: String?
-    public let artworkDirectory: URL?
+    public var artworkDirectory: URL?
+    public var isLoading: Bool
+    public var loadingStatus: String?
 
     public init(
         id: UUID = UUID(),
@@ -22,7 +25,9 @@ public struct AudioQueueItem: Identifiable, Sendable, Equatable {
         segments: [SpokenSegment]? = nil,
         unitLabel: String = "Paragraph",
         sourceDomain: String? = nil,
-        artworkDirectory: URL? = nil
+        artworkDirectory: URL? = nil,
+        isLoading: Bool = false,
+        loadingStatus: String? = nil
     ) {
         self.id = id
         self.storyID = storyID
@@ -32,9 +37,12 @@ public struct AudioQueueItem: Identifiable, Sendable, Equatable {
         self.unitLabel = unitLabel
         self.sourceDomain = sourceDomain
         self.artworkDirectory = artworkDirectory
+        self.isLoading = isLoading
+        self.loadingStatus = loadingStatus
     }
 
     public var estimatedMinutes: Int {
+        guard !isLoading else { return 0 }
         let lines = segments?.map(\.text) ?? ArticleTextPreprocessor.paragraphsForSpeech(from: plainText)
         let words = lines.reduce(0) { $0 + $1.split(whereSeparator: \.isWhitespace).count }
         return max(1, Int(round(Double(words) / 175.0)))
@@ -43,7 +51,7 @@ public struct AudioQueueItem: Identifiable, Sendable, Equatable {
 
 /// 100% on-device offline audio reader using Apple's Enhanced/Premium/Personal voices
 /// with non-blocking off-main-thread AVFoundation execution, reorderable queue,
-/// saved reading position, comment-chain playback, speed presets, and Lock Screen artwork + timing.
+/// saved reading position, comment-chain playback, speed presets, and Lock Screen + in-app artwork.
 @MainActor
 @Observable
 public final class AudioReaderController {
@@ -56,6 +64,7 @@ public final class AudioReaderController {
     public internal(set) var currentStoryID: Int?
     public internal(set) var currentStoryTitle: String?
     public internal(set) var currentSourceDomain: String?
+    public internal(set) var currentArtworkImage: UIImage?
     public internal(set) var currentUnitLabel: String = "Paragraph"
     public internal(set) var currentParagraphIndex = 0
     public internal(set) var totalParagraphs = 0
@@ -64,6 +73,16 @@ public final class AudioReaderController {
     public internal(set) var currentParagraphText: String = ""
     public internal(set) var spokenRange: NSRange?
     public internal(set) var queue: [AudioQueueItem] = []
+
+    public var hasLoadedContent: Bool {
+        currentStoryTitle != nil || !queue.isEmpty
+    }
+
+    /// Original HN story ID for navigation (maps negative comment audio IDs back to positive story IDs).
+    public var currentSourceStoryID: Int? {
+        guard let id = currentStoryID, id != 0 else { return nil }
+        return abs(id)
+    }
 
     public var playbackSpeedMultiplier: Float = 1.0 {
         didSet {
@@ -115,6 +134,17 @@ public final class AudioReaderController {
         }.value
     }
 
+    /// Minimizes or restores the playback bar in its exact current state (keeps audio playing if active,
+    /// preserves queue and reading position if paused/closed).
+    public func togglePlayerVisibility() {
+        guard hasLoadedContent else { return }
+        if !isPlayerVisible, currentStoryTitle == nil, let first = queue.first {
+            queue.removeFirst()
+            loadItem(first, autoplay: false)
+        }
+        isPlayerVisible.toggle()
+    }
+
     public func dismissPlayer() {
         activeLoadTask?.cancel()
         saveCurrentPosition()
@@ -128,6 +158,7 @@ public final class AudioReaderController {
         artworkTask?.cancel()
         artworkTask = nil
         currentArtwork = nil
+        currentArtworkImage = nil
         currentStoryID = nil
         currentStoryTitle = nil
         currentSourceDomain = nil
@@ -144,7 +175,7 @@ public final class AudioReaderController {
     }
 
     internal func enqueueItem(_ item: AudioQueueItem) {
-        if currentStoryTitle == nil {
+        if currentStoryTitle == nil && !item.isLoading {
             loadItem(item, autoplay: false)
             isPlayerVisible = true
         } else {
@@ -157,6 +188,39 @@ public final class AudioReaderController {
         saveCurrentPosition()
         stopCurrentUtteranceOnly(deactivateSession: false)
 
+        currentStoryID = item.storyID
+        currentStoryTitle = item.storyTitle
+        currentSourceDomain = item.sourceDomain
+        currentUnitLabel = item.unitLabel
+        refreshLockScreenArtwork(storyID: item.storyID, directory: item.artworkDirectory, domain: item.sourceDomain)
+
+        // Parse long articles off the main thread so opening the playback bar never hitches menus or transitions.
+        if item.segments == nil && item.plainText.count > 2_500 {
+            segments = []
+            paragraphDurations = []
+            totalParagraphs = 0
+            currentParagraphIndex = 0
+            currentUnitNumber = 1
+            totalUnits = 1
+            preparingStatusText = "Preparing audio..."
+            isPreparingPlayback = autoplay
+            isPlaying = autoplay
+            let title = item.storyTitle
+            let text = item.plainText
+            let targetStoryID = item.storyID
+            activeLoadTask?.cancel()
+            activeLoadTask = Task { [weak self] in
+                let (built, durations) = await Task.detached(priority: .userInitiated) {
+                    let parsed = [title] + ArticleTextPreprocessor.paragraphsForSpeech(from: text)
+                    let segs = parsed.enumerated().map { SpokenSegment(text: $0.element, chainIndex: $0.offset) }
+                    return (segs, AudioReaderController.estimateParagraphDurations(for: parsed))
+                }.value
+                guard let self, !Task.isCancelled, self.currentStoryID == targetStoryID else { return }
+                self.applyBuiltSegments(built, durations: durations, storyID: targetStoryID, autoplay: autoplay)
+            }
+            return
+        }
+
         let builtSegments: [SpokenSegment]
         if let customSegments = item.segments, !customSegments.isEmpty {
             builtSegments = customSegments
@@ -164,25 +228,32 @@ public final class AudioReaderController {
             let parsed = [item.storyTitle] + ArticleTextPreprocessor.paragraphsForSpeech(from: item.plainText)
             builtSegments = parsed.enumerated().map { SpokenSegment(text: $0.element, chainIndex: $0.offset) }
         }
+        let durations = Self.estimateParagraphDurations(for: builtSegments.map(\.text))
+        applyBuiltSegments(builtSegments, durations: durations, storyID: item.storyID, autoplay: autoplay)
+    }
 
-        currentStoryID = item.storyID
-        currentStoryTitle = item.storyTitle
-        currentSourceDomain = item.sourceDomain
-        currentUnitLabel = item.unitLabel
+    internal func applyBuiltSegments(
+        _ builtSegments: [SpokenSegment],
+        durations: [TimeInterval],
+        storyID: Int,
+        autoplay: Bool
+    ) {
         segments = builtSegments
-        paragraphDurations = Self.estimateParagraphDurations(for: builtSegments.map(\.text))
+        paragraphDurations = durations
         totalParagraphs = builtSegments.count
 
-        let restored = (item.storyID != 0 ? savedPositions[item.storyID] : nil) ?? 0
+        let restored = (storyID != 0 ? savedPositions[storyID] : nil) ?? 0
         currentParagraphIndex = min(max(0, restored), max(0, builtSegments.count - 1))
         currentParagraphText = builtSegments.indices.contains(currentParagraphIndex) ? builtSegments[currentParagraphIndex].text : ""
         syncUnitCounters()
         spokenRange = nil
         resumeCharacterOffset = 0
-        refreshLockScreenArtwork(storyID: item.storyID, directory: item.artworkDirectory, domain: item.sourceDomain)
 
         if autoplay {
             speakCurrentParagraph(fromUTF16Offset: 0, showPreparingIndicator: true)
+        } else {
+            isPreparingPlayback = false
+            isPlaying = false
         }
     }
 

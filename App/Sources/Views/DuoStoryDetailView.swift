@@ -134,14 +134,12 @@ struct DuoStoryDetailView: View {
         }
         .task(id: story.id) {
             sharePayload = nil
+            applyPendingNavigationIfMatching()
             await loadAndCacheCommentsOfflineFirst()
         }
-        .onChange(of: container.libraryRevision) { _, _ in
-            reloadCachedCommentsIfNewer()
-        }
-        .onChange(of: archive?.storyID) { _, _ in
-            reloadCachedCommentsIfNewer()
-        }
+        .onChange(of: container.libraryRevision) { _, _ in reloadCachedCommentsIfNewer() }
+        .onChange(of: archive?.storyID) { _, _ in reloadCachedCommentsIfNewer() }
+        .onChange(of: container.pendingNavigationTarget) { _, _ in applyPendingNavigationIfMatching() }
         .onChange(of: story.id) { _, _ in
             commentsRefreshTask?.cancel()
             isRefreshingComments = false
@@ -355,6 +353,12 @@ private extension DuoStoryDetailView {
     func enqueueCommentsForListening() {
         let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
         audioReader.enqueueComments(storyID: story.id, storyTitle: story.title, storyAuthor: story.author, comments: comments, sourceDomain: story.domain, artworkDirectory: dir)
+    }
+
+    func applyPendingNavigationIfMatching() {
+        guard let target = container.pendingNavigationTarget, target.storyID == story.id else { return }
+        container.pendingNavigationTarget = nil
+        performAnimated { isShowingComments = target.openComments }
     }
 
     func loadAndCacheCommentsOfflineFirst() async {

@@ -30,6 +30,7 @@ public extension AudioReaderController {
 
     func selectQueuedItem(id: UUID) {
         guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
+        guard !queue[index].isLoading else { return }
         let item = queue.remove(at: index)
         loadItem(item, autoplay: isPlaying)
     }
@@ -109,7 +110,7 @@ public extension AudioReaderController {
     }
 
     func playNextQueued() {
-        guard !queue.isEmpty else {
+        guard let readyIndex = queue.firstIndex(where: { !$0.isLoading }) else {
             if let storyID = currentStoryID {
                 savedPositions.removeValue(forKey: storyID)
                 persistSavedPositions()
@@ -119,7 +120,7 @@ public extension AudioReaderController {
             updateNowPlayingInfo()
             return
         }
-        let next = queue.removeFirst()
+        let next = queue.remove(at: readyIndex)
         loadItem(next, autoplay: true)
     }
 
@@ -240,12 +241,14 @@ extension AudioReaderController {
     internal func refreshLockScreenArtwork(storyID: Int, directory: URL?, domain: String?) {
         artworkTask?.cancel()
         currentArtwork = nil
+        currentArtworkImage = nil
         artworkTask = Task.detached(priority: .utility) { [weak self] in
-            let artwork = LockScreenArtworkBuilder.buildArtwork(artworkDirectory: directory, sourceDomain: domain)
+            let bundle = LockScreenArtworkBuilder.buildArtworkBundle(artworkDirectory: directory, sourceDomain: domain)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, self.currentStoryID == storyID else { return }
-                self.currentArtwork = artwork
+                self.currentArtworkImage = bundle.image
+                self.currentArtwork = bundle.artwork
                 if self.isPlaying || MPNowPlayingInfoCenter.default().nowPlayingInfo != nil {
                     self.updateNowPlayingInfo()
                 }

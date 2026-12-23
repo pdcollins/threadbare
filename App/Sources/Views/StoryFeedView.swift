@@ -18,6 +18,7 @@ struct StoryFeedView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var filterMode: FeedFilter = .all
     @State private var isRefreshing = false
+    @State private var sharePayload: ShareSheetPayload?
 
     enum FeedFilter: String, CaseIterable, Identifiable {
         case all = "All"
@@ -84,6 +85,10 @@ struct StoryFeedView: View {
         .onChange(of: searchText) { _, newValue in
             performSearch(query: newValue)
         }
+        .sheet(item: $sharePayload) { payload in
+            ActivityShareSheet(items: payload.items)
+                .presentationDetents([.medium, .large])
+        }
     }
 
     private func storyRow(for story: Story) -> some View {
@@ -130,7 +135,7 @@ struct StoryFeedView: View {
             StoryRowView(
                 story: story,
                 readingMinutes: readingMinutesByStoryID[story.id],
-                syncStage: container.storySyncStages[story.id],
+                stageBox: container.stageAnimator.box(for: story.id),
                 onQuickDownload: { Task { await container.archiveStoryImmediately(story) } },
                 onSelectStory: { selectedStory = story }
             )
@@ -139,7 +144,7 @@ struct StoryFeedView: View {
                 StoryRowView(
                     story: story,
                     readingMinutes: readingMinutesByStoryID[story.id],
-                    syncStage: container.storySyncStages[story.id],
+                    stageBox: container.stageAnimator.box(for: story.id),
                     onQuickDownload: { Task { await container.archiveStoryImmediately(story) } }
                 )
             }
@@ -162,7 +167,7 @@ struct StoryFeedView: View {
             Label("Listen", systemImage: "headphones")
         }
         Divider()
-        ShareLink(item: shareURL) { Label("Share Link", systemImage: "square.and.arrow.up") }
+        Button { sharePayload = ShareSheetPayload(items: [shareURL]) } label: { Label("Share Link", systemImage: "square.and.arrow.up") }
         Button { UIPasteboard.general.url = shareURL } label: { Label("Copy Link", systemImage: "doc.on.doc") }
         if let articleURL = story.url {
             Button { openURL(articleURL) } label: { Label("Open Article in Browser", systemImage: "safari") }

@@ -5,7 +5,7 @@ import SwiftUI
 struct StoryRowView: View {
     let story: Story
     let readingMinutes: Int?
-    let syncStage: StorySyncStage?
+    let stageBox: StoryStageBox
     let onQuickDownload: () -> Void
     var onSelectStory: (() -> Void)?
 
@@ -28,7 +28,11 @@ struct StoryRowView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            quickDownloadAccessory
+            StorySyncBadgeView(
+                stageBox: stageBox,
+                offlineStatus: story.offlineStatus,
+                onQuickDownload: onQuickDownload
+            )
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -108,9 +112,17 @@ struct StoryRowView: View {
         }
     }
 
-    @ViewBuilder
-    private var quickDownloadAccessory: some View {
-        switch syncStage {
+}
+
+/// Isolated subview that observes ONLY a single story's `StoryStageBox` so animating progress rings
+/// never re-renders the surrounding `StoryRowView`, `StoryFeedView`, or context menus.
+private struct StorySyncBadgeView: View {
+    let stageBox: StoryStageBox
+    let offlineStatus: OfflineStatus
+    let onQuickDownload: () -> Void
+
+    var body: some View {
+        switch stageBox.stage {
         case let .downloading(progress):
             CircularDownloadProgressIcon(progress: progress, symbolName: "arrow.down", tint: .orange, size: 22)
                 .frame(width: 30, height: 30)
@@ -124,8 +136,8 @@ struct StoryRowView: View {
                 .frame(width: 30, height: 30)
                 .accessibilityLabel("Processing offline \(Int(progress * 100)) percent")
         case nil:
-            if story.offlineStatus.isAvailableOffline {
-                Image(systemName: story.offlineStatus == .pdfCached ? "doc.fill" : "checkmark.circle.fill")
+            if offlineStatus.isAvailableOffline {
+                Image(systemName: offlineStatus == .pdfCached ? "doc.fill" : "checkmark.circle.fill")
                     .font(.system(size: 17))
                     .foregroundStyle(.green)
                     .frame(width: 30, height: 30)
@@ -173,6 +185,7 @@ struct CircularDownloadProgressIcon: View {
                 .trim(from: 0, to: min(1, max(0.02, progress)))
                 .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.05), value: progress)
             Image(systemName: symbolName)
                 .font(.system(size: size * 0.45, weight: .bold))
                 .foregroundStyle(tint)

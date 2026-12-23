@@ -9,6 +9,18 @@ import Observation
 import OfflineStorage
 import UIKit
 
+public struct StoryNavigationTarget: Equatable, Sendable {
+    public let storyID: Int
+    public let openComments: Bool
+    public let nonce: UUID
+
+    public init(storyID: Int, openComments: Bool, nonce: UUID = UUID()) {
+        self.storyID = storyID
+        self.openComments = openComments
+        self.nonce = nonce
+    }
+}
+
 /// Central dependency container shared across the app via SwiftUI `.environment()`.
 @MainActor
 @Observable
@@ -39,15 +51,15 @@ public final class AppContainer {
 
     public var activeSyncProgress: SyncProgress?
     public let stageAnimator = StoryStageAnimator()
-    public var storySyncStages: [Int: StorySyncStage] { stageAnimator.displayedStages }
-    public var bulkSyncStage: StorySyncStage? { stageAnimator.bulkStage }
     public var activeFeed: FeedType = .top
     public var isOnline: Bool = true
     public var cachedFeedStories: [FeedType: [Story]] = [:]
+    public var pendingNavigationTarget: StoryNavigationTarget?
     public var lastCloudSyncDate: Date?
     public var libraryRevision: Int = 0
     private var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
     private var activeFlightPackTask: Task<Void, Never>?
+    private var libraryNotifyDebounceTask: Task<Void, Never>?
     var predictivePrefetchTask: Task<Void, Never>?
     private let pathMonitor = NWPathMonitor()
 
@@ -86,9 +98,17 @@ public final class AppContainer {
         self.downloadSettings = Self.loadDecoded(DownloadSettings.self, key: "downloadSettings") ?? DownloadSettings()
         self.typography = Self.loadDecoded(ReaderTypographySettings.self, key: "readerTypography") ?? ReaderTypographySettings()
         self.stageAnimator.setCompletionHandler { [weak self] in
-            self?.notifyLibraryChanged()
+            self?.scheduleLibraryRefresh()
         }
         startNetworkMonitor()
+        warmUpBackgroundAssets()
+    }
+
+    private func warmUpBackgroundAssets() {
+        Task.detached(priority: .background) {
+            try? await Task.sleep(for: .seconds(1.5))
+            _ = await AudioReaderController.loadAvailableVoices()
+        }
     }
 
     private func startNetworkMonitor() {
@@ -138,13 +158,29 @@ public final class AppContainer {
     }
 
     public func notifyLibraryChanged() {
+        libraryNotifyDebounceTask?.cancel()
         libraryRevision += 1
+    }
+
+    /// Coalesces rapid per-story completion ticks during bulk sync so the feed list never reloads
+    /// repeatedly while scrolling.
+    public func scheduleLibraryRefresh() {
+        libraryNotifyDebounceTask?.cancel()
+        libraryNotifyDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return }
+            self?.libraryRevision += 1
+        }
+    }
+
+    public func navigateToStory(id storyID: Int, openComments: Bool) {
+        pendingNavigationTarget = StoryNavigationTarget(storyID: storyID, openComments: openComments)
     }
 
     /// Immediately starts downloading, sanitizing, and processing Top N stories while the app is open
     /// (works on cellular regardless of background Wi-Fi Only preference).
     public func triggerFlightPackDownload(count: Int? = nil) {
-        guard activeSyncProgress == nil && bulkSyncStage == nil else { return }
+        guard activeSyncProgress == nil && stageAnimator.bulkStage == nil else { return }
         predictivePrefetchTask?.cancel()
         predictivePrefetchTask = nil
         let targetCount = count ?? downloadSettings.storiesPerSync
@@ -156,13 +192,15 @@ public final class AppContainer {
         )
         stageAnimator.reportStage(.downloading(progress: 0.12), for: StoryStageAnimator.bulkTrackID)
 
-        activeFlightPackTask = Task { [weak self] in
-            let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "ThreadbareBulkDownload") { [weak self] in
-                Task { @MainActor in self?.cancelFlightPackDownload() }
+        activeFlightPackTask = Task.detached(priority: .utility) { [weak self] in
+            let bgTaskID = await MainActor.run {
+                UIApplication.shared.beginBackgroundTask(withName: "ThreadbareBulkDownload") { [weak self] in
+                    Task { @MainActor in self?.cancelFlightPackDownload() }
+                }
             }
             defer {
                 if bgTaskID != .invalid {
-                    UIApplication.shared.endBackgroundTask(bgTaskID)
+                    Task { @MainActor in UIApplication.shared.endBackgroundTask(bgTaskID) }
                 }
             }
             await self?.runFlightPackDownload(interactive: true, storyCountOverride: targetCount, onSystemProgress: nil)
@@ -186,11 +224,11 @@ public final class AppContainer {
     /// Does not re-download already-cached stories unless `force` is true (e.g. explicit context menu action).
     public func archiveStoryImmediately(_ story: Story, force: Bool = false) async {
         if !force && story.offlineStatus.isAvailableOffline { return }
-        guard storySyncStages[story.id] == nil else { return }
+        guard stageAnimator.currentStage(for: story.id) == nil else { return }
         stageAnimator.reportStage(.downloading(progress: 0.20), for: story.id)
         defer {
             stageAnimator.reportCompleted(for: story.id)
-            notifyLibraryChanged()
+            scheduleLibraryRefresh()
         }
 
         var interactiveSettings = downloadSettings
@@ -243,7 +281,7 @@ public final class AppContainer {
         activeFlightPackActivity = nil
         activeFlightPackTask = nil
         activeSyncProgress = nil
-        for storyID in Array(stageAnimator.displayedStages.keys) {
+        for storyID in stageAnimator.activeStoryIDs {
             stageAnimator.reportCompleted(for: storyID)
         }
         notifyLibraryChanged()
@@ -280,19 +318,19 @@ private extension AppContainer {
             if progress.total == 0 {
                 stageAnimator.resetAll()
             } else {
-                for storyID in Array(stageAnimator.displayedStages.keys) {
+                for storyID in stageAnimator.activeStoryIDs {
                     stageAnimator.reportCompleted(for: storyID)
                 }
             }
-            notifyLibraryChanged()
+            scheduleLibraryRefresh()
             return
         }
 
         if let queuedIDs = progress.queuedStoryIDs {
-            for storyID in queuedIDs where storySyncStages[storyID] == nil {
+            for storyID in queuedIDs where stageAnimator.currentStage(for: storyID) == nil {
                 stageAnimator.reportStage(.downloading(progress: 0.18), for: storyID)
             }
-            notifyLibraryChanged()
+            return
         }
 
         if let sid = progress.storyID {
@@ -300,7 +338,7 @@ private extension AppContainer {
                 stageAnimator.reportStage(stage, for: sid)
             } else {
                 stageAnimator.reportCompleted(for: sid)
-                notifyLibraryChanged()
+                scheduleLibraryRefresh()
             }
         }
 

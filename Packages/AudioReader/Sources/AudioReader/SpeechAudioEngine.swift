@@ -191,12 +191,13 @@ internal final class SpeechAudioEngine: NSObject, AVSpeechSynthesizerDelegate, @
 /// 2. Bundle App Icon (once added to Assets)
 /// 3. Branded editorial Threadbare tile with subtle domain monogram & waveform
 internal enum LockScreenArtworkBuilder {
-    static func buildArtwork(artworkDirectory: URL?, sourceDomain: String?) -> MPMediaItemArtwork {
+    static func buildArtworkBundle(artworkDirectory: URL?, sourceDomain: String?) -> (image: UIImage, artwork: MPMediaItemArtwork) {
         let image = loadArticleHeroImage(from: artworkDirectory)
             ?? loadBundleAppIcon()
             ?? renderEditorialFallbackImage(domain: sourceDomain)
         let size = image.size
-        return MPMediaItemArtwork(boundsSize: size) { _ in image }
+        let artwork = MPMediaItemArtwork(boundsSize: size) { _ in image }
+        return (image, artwork)
     }
 
     private static func loadArticleHeroImage(from directory: URL?) -> UIImage? {

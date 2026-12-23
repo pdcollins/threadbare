@@ -313,21 +313,7 @@ extension ArticleArchiver {
 
     @MainActor
     func captureWebArchive(url: URL, stripTrackers: Bool) async throws -> Data {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        if stripTrackers, let ruleList = await ContentBlockerRules.compileRuleList() {
-            config.userContentController.add(ruleList)
-        }
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 1200), configuration: config)
-        let delegate = NavigationCompletionDelegate()
-        webView.navigationDelegate = delegate
-        webView.load(URLRequest(url: url))
-        try await delegate.waitForLoad(timeoutSeconds: 15)
-        return try await withCheckedThrowingContinuation { continuation in
-            webView.createWebArchiveData { result in
-                continuation.resume(with: result)
-            }
-        }
+        try await WebArchiveCaptureHost.shared.capture(url: url, stripTrackers: stripTrackers)
     }
 }
 
@@ -336,46 +322,4 @@ private struct ImageLocalizationState {
     var seenAssetKeys: Set<String> = []
     var seenContentHashes: Set<String> = []
     var classifiedCount: Int = 0
-}
-
-@MainActor
-private final class NavigationCompletionDelegate: NSObject, WKNavigationDelegate {
-    private var continuation: CheckedContinuation<Void, Error>?
-    private var timeoutTask: Task<Void, Never>?
-
-    func waitForLoad(timeoutSeconds: UInt64) async throws {
-        try await withCheckedThrowingContinuation { cont in
-            self.continuation = cont
-            self.timeoutTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
-                guard let self, let pending = self.continuation else { return }
-                self.continuation = nil
-                pending.resume(throwing: URLError(.timedOut))
-            }
-        }
-    }
-
-    private func finish(with error: Error? = nil) {
-        timeoutTask?.cancel()
-        timeoutTask = nil
-        guard let pending = continuation else { return }
-        continuation = nil
-        if let error {
-            pending.resume(throwing: error)
-        } else {
-            pending.resume()
-        }
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        finish()
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        finish(with: error)
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        finish(with: error)
-    }
 }
