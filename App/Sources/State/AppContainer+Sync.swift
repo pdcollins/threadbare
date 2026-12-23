@@ -258,8 +258,9 @@ extension AppContainer {
         let phasePrefix = "\(progress.phase.rawValue):"
         let isPhaseChange = !lastActivityKey.hasPrefix(phasePrefix)
         let isFinal = progress.phase == .complete || progress.completed >= progress.total
-        // Throttle intermediate updates to >= 1.5s to prevent SpringBoard Dynamic Island morph spam.
-        if !isPhaseChange && !isFinal && Date.now.timeIntervalSince(lastActivityUpdateDate) < 1.5 {
+        // Update Dynamic Island at meaningful milestones (>= 3s apart) plus every phase change to avoid
+        // frequent SpringBoard pill re-layout pulses during long batches.
+        if !isPhaseChange && !isFinal && Date.now.timeIntervalSince(lastActivityUpdateDate) < 3.0 {
             return
         }
         lastActivityKey = key

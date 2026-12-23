@@ -29,8 +29,8 @@ struct ThreadbareApp: App {
                         container.scheduleBackgroundTasksAsync()
                     } else if phase == .active {
                         Task.detached(priority: .background) {
-                            // Let startup UI rendering and scrolling settle first before background queue recovery.
-                            try? await Task.sleep(for: .seconds(2.5))
+                            // Let initial feed render and user scrolling settle completely before background recovery.
+                            try? await Task.sleep(for: .seconds(6.0))
                             await processShareExtensionQueue()
                             await container.resumePendingOfflineProcessing()
                         }

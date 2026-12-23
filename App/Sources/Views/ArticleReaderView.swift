@@ -156,12 +156,9 @@ struct ArticleReaderView: View {
 
     private var loadingStatusText: String {
         switch stageBox.stage {
-        case .downloadedPendingProcessing, .processing:
-            return "Processing clean article & images..."
-        case .downloading:
-            return "Downloading article & images..."
-        case nil:
-            return "Fetching clean article & images..."
+        case .downloadedPendingProcessing, .processing: "Processing clean article & images..."
+        case .downloading: "Downloading article & images..."
+        case nil: "Fetching clean article & images..."
         }
     }
 
@@ -357,23 +354,30 @@ private extension ArticleReaderView {
 
     func downloadOnDemand() async {
         guard !isDownloading else { return }
+        if let articleURL = story.url,
+           SocialPostArchiver.parseTarget(from: articleURL) == nil,
+           SocialPostArchiver.unsupportedPlatformName(for: articleURL) != nil {
+            currentStatus = .commentsOnlyPaywalled
+            checkedStoryID = story.id
+            return
+        }
         isDownloading = true
         downloadFailedOffline = false
         defer { isDownloading = false }
 
-        var interactiveSettings = container.downloadSettings
-        interactiveSettings.wifiOnly = false
-        interactiveSettings.respectLowDataMode = false
-        interactiveSettings.includeComments = true
-
-        do {
-            let status = try await container.syncCoordinator.archiveSingleStory(story, settings: interactiveSettings)
-            currentStatus = status
-            archive = try? await container.repository.fetchArchive(storyID: story.id)
-            storyDirectory = try? await container.fileStore.storyDirectory(for: story.id)
-            selectDefaultViewMode(for: archive)
-            container.scheduleLibraryRefresh()
-        } catch {
+        // Start in an app-scoped task so navigating back to the feed keeps downloading
+        // and continues showing live progress on the story's row.
+        container.ensureStoryDownloadStarted(story, force: true)
+        if let inFlight = container.inFlightStoryTasks[story.id] {
+            await inFlight.value
+        }
+        guard !Task.isCancelled else { return }
+        let refreshedStory = try? await container.repository.fetchStory(id: story.id)
+        currentStatus = refreshedStory?.offlineStatus ?? story.offlineStatus
+        archive = try? await container.repository.fetchArchive(storyID: story.id)
+        storyDirectory = try? await container.fileStore.storyDirectory(for: story.id)
+        selectDefaultViewMode(for: archive)
+        if archive == nil && !container.isOnline {
             downloadFailedOffline = true
         }
     }
@@ -383,15 +387,11 @@ private extension ArticleReaderView {
         let openExternally = url == story.url
             || ["youtube.com", "youtu.be", "vimeo.com", "x.com", "twitter.com", "codepen.io", "observablehq.com", "figma.com"]
                 .contains { host.contains($0) }
-        if openExternally {
-            openURL(url)
-        } else {
-            tappedLinkURL = url
-        }
+        if openExternally { openURL(url) } else { tappedLinkURL = url }
     }
 
     func selectDefaultViewMode(for resolved: ArchivedArticle?) {
         hasWebArchive = resolved?.webArchivePath != nil
-        if resolved?.pdfPath != nil { viewMode = .pdf } else if resolved?.readerHTMLPath != nil { viewMode = .reader } else if resolved?.webArchivePath != nil { viewMode = .webArchive } else { viewMode = .reader }
+        if resolved?.pdfPath != nil { viewMode = .pdf } else if resolved?.readerHTMLPath != nil { viewMode = .reader } else { viewMode = resolved?.webArchivePath != nil ? .webArchive : .reader }
     }
 }

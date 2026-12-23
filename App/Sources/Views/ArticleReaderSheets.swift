@@ -210,33 +210,65 @@ struct ArticleUnsupportedSourceView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Divider()
-                VStack(spacing: 12) {
-                    Image(systemName: "hand.raised.slash")
-                        .font(.largeTitle)
-                        .foregroundStyle(.orange)
-                    Text("\(platformName) Isn't Supported Offline")
-                        .font(.headline)
-                    Text("\(platformName) restricts automated offline reading for this link. You can open it in your browser or read the saved Hacker News discussion.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 12) {
-                        if let articleURL = story.url {
-                            Button("Open in Browser") { onOpenInBrowser(articleURL) }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.orange)
-                        }
-                        if let onOpenComments {
-                            Button("Read Comments", action: onOpenComments)
-                                .buttonStyle(.bordered)
-                        }
+
+                if let articleURL = story.url {
+                    Button {
+                        onOpenInBrowser(articleURL)
+                    } label: {
+                        unsupportedCardBody(hasLink: true)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens \(platformName) in your default browser")
+                } else {
+                    unsupportedCardBody(hasLink: false)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 20)
+
+                if let onOpenComments {
+                    Button(action: onOpenComments) {
+                        Label(
+                            story.commentCount > 0 ? "Read \(story.commentCount) Comments" : "Read Comments",
+                            systemImage: "bubble.left.and.bubble.right"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
             }
             .padding(22)
         }
+    }
+
+    private func unsupportedCardBody(hasLink: Bool) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "hand.raised.slash")
+                .font(.largeTitle)
+                .foregroundStyle(.orange)
+            Text("\(platformName) Isn't Supported Offline")
+                .font(.headline)
+                .foregroundStyle(.primary)
+            Text("\(platformName) requires sign-in or restricts automated offline extraction. Tap to view the original post in your browser.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            if hasLink {
+                Label("View in Browser", systemImage: "arrow.up.right.square")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Color.orange, in: Capsule())
+                    .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(22)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 
@@ -342,40 +374,17 @@ struct ReaderThemeSheet: View {
         NavigationStack {
             Form {
                 Picker("Theme", selection: $bindable.typography.theme) {
-                    ForEach(ReaderColorTheme.allCases) { themeChoice in
-                        Text(themeChoice.label).tag(themeChoice)
-                    }
+                    ForEach(ReaderColorTheme.allCases) { Text($0.label).tag($0) }
                 }
                 Picker("Font", selection: $bindable.typography.font) {
-                    ForEach(ReaderFontChoice.allCases) { fontChoice in
-                        Text(fontChoice.label).tag(fontChoice)
-                    }
+                    ForEach(ReaderFontChoice.allCases) { Text($0.label).tag($0) }
                 }
-                Stepper(
-                    "Size: \(Int(bindable.typography.baseFontSizePt)) pt",
-                    value: $bindable.typography.baseFontSizePt,
-                    in: 13...30,
-                    step: 1
-                )
-                Stepper(
-                    "Line Height: \(String(format: "%.2f", bindable.typography.lineHeightMultiplier))×",
-                    value: $bindable.typography.lineHeightMultiplier,
-                    in: 1.2...2.2,
-                    step: 0.1
-                )
-                Stepper(
-                    "Letter Spacing: \(String(format: "%.1f", bindable.typography.letterSpacingPt)) pt",
-                    value: $bindable.typography.letterSpacingPt,
-                    in: 0.0...2.0,
-                    step: 0.2
-                )
+                Stepper("Size: \(Int(bindable.typography.baseFontSizePt)) pt", value: $bindable.typography.baseFontSizePt, in: 13...30, step: 1)
+                Stepper("Line Height: \(String(format: "%.2f", bindable.typography.lineHeightMultiplier))×", value: $bindable.typography.lineHeightMultiplier, in: 1.2...2.2, step: 0.1)
+                Stepper("Letter Spacing: \(String(format: "%.1f", bindable.typography.letterSpacingPt)) pt", value: $bindable.typography.letterSpacingPt, in: 0.0...2.0, step: 0.2)
             }
             .navigationTitle("Reader Typography")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium])
     }

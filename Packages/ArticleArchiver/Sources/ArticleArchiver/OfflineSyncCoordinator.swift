@@ -65,6 +65,7 @@ public actor OfflineSyncCoordinator {
     let fileStore: ArchiveFileStore
     let database: DatabaseManager
     let onStoryArchived: (@Sendable (Story, ArchivedArticle) async -> Void)?
+    private var cachedFeedIDs: [FeedType: [Int]] = [:]
 
     public init(
         firebase: FirebaseHNClient,
@@ -86,18 +87,20 @@ public actor OfflineSyncCoordinator {
 
     public func refreshFeed(
         _ feed: FeedType,
-        limit: Int = 50,
+        limit: Int = 30,
         allowsExpensiveNetworkAccess: Bool = true,
         allowsConstrainedNetworkAccess: Bool = true
     ) async throws -> [Story] {
-        let ids = try await firebase.fetchStoryIDs(
+        let allIDs = try await firebase.fetchStoryIDs(
             for: feed,
-            limit: limit,
+            limit: 500,
             allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
             allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
         )
+        cachedFeedIDs[feed] = allIDs
+        let pageIDs = Array(allIDs.prefix(limit))
         let stories = try await firebase.fetchStories(
-            ids: ids,
+            ids: pageIDs,
             feed: feed,
             allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
             allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
@@ -310,6 +313,35 @@ public actor OfflineSyncCoordinator {
 }
 
 extension OfflineSyncCoordinator {
+    public func hasMoreFeedPages(for feed: FeedType, loadedCount: Int) -> Bool {
+        guard let allIDs = cachedFeedIDs[feed] else { return loadedCount < 200 }
+        return loadedCount < allIDs.count
+    }
+
+    /// Fetches the next page of Hacker News stories from the cached ranked ID list and appends to SQLite.
+    public func fetchNextFeedPage(
+        _ feed: FeedType,
+        loadedCount: Int,
+        pageSize: Int = 30
+    ) async throws -> [Story] {
+        let allIDs: [Int]
+        if let existing = cachedFeedIDs[feed], !existing.isEmpty {
+            allIDs = existing
+        } else {
+            let fetched = try await firebase.fetchStoryIDs(for: feed, limit: 500)
+            cachedFeedIDs[feed] = fetched
+            allIDs = fetched
+        }
+        guard loadedCount < allIDs.count else { return [] }
+        let upperBound = min(allIDs.count, loadedCount + pageSize)
+        let sliceIDs = Array(allIDs[loadedCount..<upperBound])
+        guard !sliceIDs.isEmpty else { return [] }
+
+        let fetched = try await firebase.fetchStories(ids: sliceIDs, feed: feed)
+        try await repository.appendFeedStories(fetched, for: feed, startingRank: loadedCount)
+        return try await repository.fetchStories(feed: feed, limit: upperBound)
+    }
+
     func isNetworkPermitted(settings: DownloadSettings) async -> Bool {
         let snapshot = await currentNetworkSnapshot()
         guard snapshot.isSatisfied else { return false }

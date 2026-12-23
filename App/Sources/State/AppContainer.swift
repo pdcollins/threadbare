@@ -63,6 +63,7 @@ public final class AppContainer {
     var lastActivityKey: String = ""
     var lastActivityUpdateDate: Date = .distantPast
     var activeFlightPackTask: Task<Void, Never>?
+    var inFlightStoryTasks: [Int: Task<Void, Never>] = [:]
     var libraryNotifyDebounceTask: Task<Void, Never>?
     var settingsPersistWorkItem: DispatchWorkItem?
     var predictivePrefetchTask: Task<Void, Never>?
@@ -111,21 +112,32 @@ public final class AppContainer {
     }
 
     private func warmUpBackgroundAssets() {
-        // Run blocking legacy XPC queries on a dedicated GCD queue (NOT MainActor and NOT Swift's
-        // Cooperative Thread Pool) to prevent startup freezes and `unsafeForcedSync` diagnostics.
+        // Defer ALL heavy XPC daemon cold-starts (Apple Intelligence, AVSpeechSynthesizer,
+        // MobileAsset voice catalog, MediaPlayer) until well after initial launch & scrolling
+        // so the first few seconds of interaction stay completely responsive.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            UIImpactFeedbackGenerator(style: .medium).prepare()
+            UISelectionFeedbackGenerator().prepare()
+
+            try? await Task.sleep(for: .seconds(5.0))
+            guard let self else { return }
+            Self.systemWorkQueue.async { [weak self] in
+                let availability = ArticleIntelligenceCleaner.availability
+                Task { @MainActor [weak self] in
+                    self?.intelligenceAvailability = availability
+                }
+            }
+            self.audioReader.warmUpInBackground()
+        }
+    }
+
+    public func refreshIntelligenceAvailabilityIfNeeded() {
         Self.systemWorkQueue.async { [weak self] in
             let availability = ArticleIntelligenceCleaner.availability
             Task { @MainActor [weak self] in
                 self?.intelligenceAvailability = availability
             }
-        }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            // Pre-warm haptic engine early so the first context menu long-press never stalls.
-            UIImpactFeedbackGenerator(style: .medium).prepare()
-            UISelectionFeedbackGenerator().prepare()
-            try? await Task.sleep(for: .milliseconds(900))
-            self?.audioReader.warmUpInBackground()
         }
     }
 
@@ -264,25 +276,40 @@ public extension AppContainer {
         }
     }
 
+    /// Starts downloading & processing a single story in an app-scoped background task that
+    /// survives navigating away from the article reader and shows live progress on the feed row.
+    func ensureStoryDownloadStarted(_ story: Story, force: Bool = false) {
+        if !force && story.offlineStatus.isAvailableOffline { return }
+        guard inFlightStoryTasks[story.id] == nil,
+              stageAnimator.currentStage(for: story.id) == nil else { return }
+
+        stageAnimator.reportStage(.downloading(progress: 0.18), for: story.id)
+        let storyID = story.id
+        inFlightStoryTasks[storyID] = Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            var interactiveSettings = await MainActor.run { self.downloadSettings }
+            interactiveSettings.wifiOnly = false
+            interactiveSettings.respectLowDataMode = false
+            interactiveSettings.includeComments = true
+            _ = try? await self.syncCoordinator.archiveSingleStory(story, settings: interactiveSettings) { stage in
+                await MainActor.run {
+                    self.stageAnimator.reportStage(stage, for: storyID)
+                }
+            }
+            await MainActor.run {
+                self.inFlightStoryTasks.removeValue(forKey: storyID)
+                self.stageAnimator.reportCompleted(for: storyID)
+                self.scheduleLibraryRefresh()
+            }
+        }
+    }
+
     /// Immediately downloads, extracts, sanitizes, and processes a single story + comments + companion links.
     /// Does not re-download already-saved stories unless `force` is true (e.g. explicit context menu action).
     func archiveStoryImmediately(_ story: Story, force: Bool = false) async {
-        if !force && story.offlineStatus.isAvailableOffline { return }
-        guard stageAnimator.currentStage(for: story.id) == nil else { return }
-        stageAnimator.reportStage(.downloading(progress: 0.20), for: story.id)
-        defer {
-            stageAnimator.reportCompleted(for: story.id)
-            scheduleLibraryRefresh()
-        }
-
-        var interactiveSettings = downloadSettings
-        interactiveSettings.wifiOnly = false
-        interactiveSettings.respectLowDataMode = false
-        interactiveSettings.includeComments = true
-        _ = try? await syncCoordinator.archiveSingleStory(story, settings: interactiveSettings) { stage in
-            await MainActor.run {
-                self.stageAnimator.reportStage(stage, for: story.id)
-            }
+        ensureStoryDownloadStarted(story, force: force)
+        if let task = inFlightStoryTasks[story.id] {
+            await task.value
         }
     }
 

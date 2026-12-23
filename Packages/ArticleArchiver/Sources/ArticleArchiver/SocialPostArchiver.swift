@@ -29,6 +29,7 @@ public enum SocialPostArchiver {
     private static let blockedSocialDomains: [(suffix: String, displayName: String)] = [
         ("x.com", "X.com"),
         ("twitter.com", "X (Twitter)"),
+        ("reddit.com", "Reddit"),
         ("instagram.com", "Instagram"),
         ("tiktok.com", "TikTok"),
         ("facebook.com", "Facebook"),

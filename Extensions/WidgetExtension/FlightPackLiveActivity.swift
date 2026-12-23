@@ -50,41 +50,21 @@ struct FlightPackLiveActivityWidget: Widget {
                 }
             } compactLeading: {
                 Image(systemName: iconName)
-                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(accentColor)
-                    .frame(width: 20, height: 20)
-                    .geometryGroup()
-                    .contentTransition(.identity)
-                    .animation(nil, value: state.phase)
-                    .animation(nil, value: state.completedStories)
             } compactTrailing: {
-                ZStack {
+                if state.phase == .complete {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.green)
-                        .opacity(state.phase == .complete ? 1 : 0)
-                    DynamicIslandProgressRing(progress: fraction, tint: accentColor)
-                        .opacity(state.phase == .complete ? 0 : 1)
+                } else {
+                    Text("\(Int((fraction * 100).rounded()))%")
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .foregroundStyle(accentColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
                 }
-                .frame(width: 20, height: 20)
-                .geometryGroup()
-                .contentTransition(.identity)
-                .animation(nil, value: state.phase)
-                .animation(nil, value: state.completedStories)
             } minimal: {
-                ZStack {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.green)
-                        .opacity(state.phase == .complete ? 1 : 0)
-                    DynamicIslandProgressRing(progress: fraction, symbolName: iconName, tint: accentColor)
-                        .opacity(state.phase == .complete ? 0 : 1)
-                }
-                .frame(width: 20, height: 20)
-                .geometryGroup()
-                .contentTransition(.identity)
-                .animation(nil, value: state.phase)
-                .animation(nil, value: state.completedStories)
+                Image(systemName: state.phase == .complete ? "checkmark.circle.fill" : iconName)
+                    .foregroundStyle(accentColor)
             }
         }
     }
@@ -236,46 +216,6 @@ private struct TwoPhaseProgressTrack: View {
                 .font(.system(size: 10, weight: isActive ? .bold : .medium))
                 .foregroundStyle(isActive ? activeColor : .secondary)
         }
-    }
-}
-
-private struct DynamicIslandProgressRing: View {
-    let progress: Double
-    var symbolName: String?
-    let tint: Color
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .inset(by: 1.25)
-                .stroke(tint.opacity(0.28), lineWidth: 2.2)
-            ArcProgressShape(progress: min(1, max(0.06, progress)), lineWidth: 2.2)
-                .stroke(tint, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-            if let symbolName {
-                Image(systemName: symbolName)
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(tint)
-            }
-        }
-        .frame(width: 18, height: 18)
-        .geometryGroup()
-    }
-}
-
-/// Draws a progress arc directly from -90° with no `.trim()` or `.rotationEffect()` affine transform,
-/// preventing SpringBoard's Dynamic Island compositor from spring-bouncing the icon on activity updates.
-private struct ArcProgressShape: Shape {
-    let progress: Double
-    let lineWidth: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let radius = max(1, min(rect.width, rect.height) / 2 - lineWidth / 2)
-        let startAngle = Angle.degrees(-90)
-        let endAngle = Angle.degrees(-90 + 360 * progress)
-        path.addArc(center: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: false)
-        return path
     }
 }
 

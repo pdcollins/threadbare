@@ -164,6 +164,9 @@ struct RootNavigationView: View {
 }
 
 /// Isolated toolbar button observing ONLY `bulkBox` so bulk progress animation never re-renders `RootNavigationView`.
+/// Uses a pure native `Image(systemName:)` label inside ONE permanent `Menu` so iOS 27's Liquid Glass
+/// side toolbar keeps it anchored inside the side rail pill across every state (idle, checking, downloading,
+/// processing, and up-to-date) without ever detaching to the top bar.
 private struct BulkDownloadToolbarButton: View {
     let bulkBox: StoryStageBox
     let defaultCount: Int
@@ -171,26 +174,43 @@ private struct BulkDownloadToolbarButton: View {
     let onDownload: (Int?) -> Void
     let onCancel: () -> Void
 
-    private var iconMode: Int {
+    private var symbolName: String {
         if let stage = bulkBox.stage {
             switch stage {
-            case .downloading: return 2
-            case .downloadedPendingProcessing: return 3
-            case .processing: return 4
+            case .downloading: return "arrow.down.circle.fill"
+            case .downloadedPendingProcessing, .processing: return processingSymbolName
             }
         }
         switch bulkBox.bulkFeedback {
-        case .idle: return 0
-        case .checking: return 1
-        case .upToDate: return 5
+        case .idle: return "arrow.down.circle"
+        case .checking: return "arrow.down.circle.fill"
+        case .upToDate: return "checkmark.circle.fill"
         }
+    }
+
+    private var symbolTint: Color {
+        if let stage = bulkBox.stage {
+            switch stage {
+            case .downloading: return .orange
+            case .downloadedPendingProcessing, .processing: return .blue
+            }
+        }
+        switch bulkBox.bulkFeedback {
+        case .idle: return .primary
+        case .checking: return .orange
+        case .upToDate: return .green
+        }
+    }
+
+    private var isActiveMotion: Bool {
+        if bulkBox.stage != nil { return true }
+        if case .checking = bulkBox.bulkFeedback { return true }
+        return false
     }
 
     private var isIdle: Bool { bulkBox.stage == nil && bulkBox.bulkFeedback == .idle }
 
     var body: some View {
-        // Keep ONE permanent outer Menu in the Liquid Glass toolbar so swapping states NEVER
-        // tears down the bar button item or detaches the icon to the center of the app frame.
         Menu {
             if bulkBox.stage != nil {
                 Button(role: .destructive, action: onCancel) {
@@ -208,7 +228,11 @@ private struct BulkDownloadToolbarButton: View {
                 }
             }
         } label: {
-            iconLabel
+            Image(systemName: symbolName)
+                .foregroundStyle(symbolTint)
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.pulse, isActive: isActiveMotion)
+                .accessibilityLabel(accessibilityLabelText)
         } primaryAction: {
             if isIdle {
                 onDownload(nil)
@@ -216,55 +240,18 @@ private struct BulkDownloadToolbarButton: View {
         }
     }
 
-    private var iconLabel: some View {
-        let activeProgress: Double = {
-            if case let .downloading(prog) = bulkBox.stage { return prog }
-            if case let .checking(prog) = bulkBox.bulkFeedback { return prog }
-            return 0.04
-        }()
-        let procProgress: Double = {
-            if case let .processing(prog) = bulkBox.stage { return prog }
-            return 0.04
-        }()
-
-        return ZStack {
-            Image(systemName: "arrow.down.circle")
-                .opacity(iconMode == 0 ? 1 : 0)
-                .scaleEffect(iconMode == 0 ? 1 : 0.45)
-
-            CircularDownloadProgressIcon(progress: activeProgress, symbolName: "arrow.down", tint: .orange, size: 22)
-                .opacity(iconMode == 1 || iconMode == 2 ? 1 : 0)
-                .scaleEffect(iconMode == 1 || iconMode == 2 ? 1 : 0.45)
-
-            Image(systemName: processingSymbolName)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.blue)
-                .opacity(iconMode == 3 ? 1 : 0)
-                .scaleEffect(iconMode == 3 ? 1 : 0.45)
-
-            CircularDownloadProgressIcon(progress: procProgress, symbolName: processingSymbolName, tint: .blue, size: 22)
-                .opacity(iconMode == 4 ? 1 : 0)
-                .scaleEffect(iconMode == 4 ? 1 : 0.45)
-
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(.green)
-                .opacity(iconMode == 5 ? 1 : 0)
-                .scaleEffect(iconMode == 5 ? 1 : 0.45)
-        }
-        .frame(width: 24, height: 24)
-        .animation(.spring(response: 0.30, dampingFraction: 0.78), value: iconMode)
-        .accessibilityLabel(accessibilityLabelText)
-    }
-
     private var accessibilityLabelText: String {
-        switch iconMode {
-        case 1: "Checking offline articles"
-        case 2: "Downloading articles"
-        case 3: "Downloaded, preparing to process"
-        case 4: "Processing articles offline"
-        case 5: "Articles already saved offline"
-        default: "Download \(defaultCount) Articles"
+        if let stage = bulkBox.stage {
+            switch stage {
+            case .downloading: return "Downloading articles"
+            case .downloadedPendingProcessing: return "Downloaded, preparing to process"
+            case .processing: return "Processing articles offline"
+            }
+        }
+        switch bulkBox.bulkFeedback {
+        case .checking: return "Checking offline articles"
+        case .upToDate: return "Articles already saved offline"
+        case .idle: return "Download \(defaultCount) Articles"
         }
     }
 }

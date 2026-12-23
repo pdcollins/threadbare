@@ -317,6 +317,8 @@ import Testing
     let instaURL = URL(string: "https://www.instagram.com/p/abc123/")!
     #expect(SocialPostArchiver.unsupportedPlatformName(for: instaURL) == "Instagram")
     #expect(SocialPostArchiver.unsupportedPlatformName(for: URL(string: "https://x.com/SpaceX")!) == "X.com")
+    #expect(SocialPostArchiver.unsupportedPlatformName(for: URL(string: "https://old.reddit.com/r/programming/")!) == "Reddit")
+    #expect(SocialPostArchiver.unsupportedPlatformName(for: URL(string: "https://www.reddit.com/r/swift/")!) == "Reddit")
 }
 
 @Test func youTubeArchiverParsesWatchShortAndCaptionXML() throws {

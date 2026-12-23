@@ -42,7 +42,7 @@ struct StoryRowView: View {
         .accessibilityCustomContent("Points", "\(story.score) points")
         .accessibilityCustomContent("Comments", "\(story.commentCount) comments")
         .accessibilityCustomContent("Author", story.author)
-        .accessibilityCustomContent("Posted", story.createdAt.formatted(.relative(presentation: .named)))
+        .accessibilityCustomContent("Posted", "\(compactAge) ago")
     }
 
     private var storyContent: some View {

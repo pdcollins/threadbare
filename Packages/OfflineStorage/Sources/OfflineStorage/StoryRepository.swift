@@ -22,60 +22,87 @@ public actor StoryRepository {
     /// Upserts live HN stories while preserving local read state, bookmarks, offline archive status,
     /// and exact per-feed ranking order.
     public func upsertStories(_ stories: [Story], for feed: FeedType) async throws {
+        try await writeFeedStories(stories, for: feed, startingRank: 0, replaceExistingRanks: true)
+    }
+
+    /// Appends a subsequent page of HN stories to `feed_entries` without replacing or reordering earlier ranks.
+    public func appendFeedStories(_ stories: [Story], for feed: FeedType, startingRank: Int) async throws {
+        try await writeFeedStories(stories, for: feed, startingRank: startingRank, replaceExistingRanks: false)
+    }
+
+    private func writeFeedStories(
+        _ stories: [Story],
+        for feed: FeedType,
+        startingRank: Int,
+        replaceExistingRanks: Bool
+    ) async throws {
         try await database.dbPool.write { dbConn in
-            try dbConn.execute(sql: "DELETE FROM feed_entries WHERE feed = ?", arguments: [feed.rawValue])
+            if replaceExistingRanks {
+                try dbConn.execute(sql: "DELETE FROM feed_entries WHERE feed = ?", arguments: [feed.rawValue])
+            }
 
-            for (rank, story) in stories.enumerated() {
-                let existing = try Row.fetchOne(
-                    dbConn,
-                    sql: "SELECT feedTypesJSON, isRead, isBookmarked, offlineStatus FROM stories WHERE id = ?",
-                    arguments: [story.id]
-                )
-
-                var feedSet: Set<FeedType> = [feed]
-                var isRead = story.isRead
-                var isBookmarked = story.isBookmarked
-                var offlineStatus = story.offlineStatus.rawValue
-
-                if let existing {
-                    if let json: String = existing["feedTypesJSON"],
-                       let decoded = try? JSONDecoder().decode(Set<FeedType>.self, from: Data(json.utf8)) {
-                        feedSet.formUnion(decoded)
-                    }
-                    isRead = existing["isRead"]
-                    isBookmarked = existing["isBookmarked"]
-                    offlineStatus = existing["offlineStatus"]
-                }
-
-                let feedData = try JSONEncoder().encode(feedSet)
-                let feedJSON = String(bytes: feedData, encoding: .utf8) ?? "[]"
+            for (offset, story) in stories.enumerated() {
+                let rank = startingRank + offset
+                let merged = try Self.mergedLocalState(for: story, feed: feed, in: dbConn)
                 try dbConn.execute(
                     sql: """
                     INSERT INTO stories (id, title, url, textHTML, author, score, commentCount, createdAt, feedTypesJSON, isRead, isBookmarked, offlineStatus)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
-                        title = excluded.title,
-                        url = excluded.url,
-                        textHTML = excluded.textHTML,
-                        author = excluded.author,
-                        score = excluded.score,
-                        commentCount = excluded.commentCount,
-                        createdAt = excluded.createdAt,
-                        feedTypesJSON = excluded.feedTypesJSON
+                        title = excluded.title, url = excluded.url, textHTML = excluded.textHTML,
+                        author = excluded.author, score = excluded.score, commentCount = excluded.commentCount,
+                        createdAt = excluded.createdAt, feedTypesJSON = excluded.feedTypesJSON
                     """,
                     arguments: [
                         story.id, story.title, story.url?.absoluteString, story.textHTML,
                         story.author, story.score, story.commentCount, story.createdAt,
-                        feedJSON, isRead, isBookmarked, offlineStatus
+                        merged.feedJSON, merged.isRead, merged.isBookmarked, merged.offlineStatus
                     ]
                 )
-
                 try dbConn.execute(
                     sql: "INSERT OR REPLACE INTO feed_entries (feed, rank, storyID) VALUES (?, ?, ?)",
                     arguments: [feed.rawValue, rank, story.id]
                 )
             }
         }
+    }
+
+    private struct MergedLocalStoryState {
+        let feedJSON: String
+        let isRead: Bool
+        let isBookmarked: Bool
+        let offlineStatus: String
+    }
+
+    private static func mergedLocalState(
+        for story: Story,
+        feed: FeedType,
+        in dbConn: Database
+    ) throws -> MergedLocalStoryState {
+        var feedSet: Set<FeedType> = [feed]
+        var isRead = story.isRead
+        var isBookmarked = story.isBookmarked
+        var offlineStatus = story.offlineStatus.rawValue
+        if let existing = try Row.fetchOne(
+            dbConn,
+            sql: "SELECT feedTypesJSON, isRead, isBookmarked, offlineStatus FROM stories WHERE id = ?",
+            arguments: [story.id]
+        ) {
+            if let json: String = existing["feedTypesJSON"],
+               let decoded = try? JSONDecoder().decode(Set<FeedType>.self, from: Data(json.utf8)) {
+                feedSet.formUnion(decoded)
+            }
+            isRead = existing["isRead"]
+            isBookmarked = existing["isBookmarked"]
+            offlineStatus = existing["offlineStatus"]
+        }
+        let feedData = try JSONEncoder().encode(feedSet)
+        return MergedLocalStoryState(
+            feedJSON: String(bytes: feedData, encoding: .utf8) ?? "[]",
+            isRead: isRead,
+            isBookmarked: isBookmarked,
+            offlineStatus: offlineStatus
+        )
     }
 
     public func fetchStory(id: Int) async throws -> Story? {

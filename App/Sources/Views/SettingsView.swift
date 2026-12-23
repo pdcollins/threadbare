@@ -94,6 +94,7 @@ struct SettingsView: View {
                 VoicePickerSheet()
             }
             .task {
+                container.refreshIntelligenceAvailabilityIfNeeded()
                 diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
             }
         }

@@ -18,12 +18,14 @@ struct StoryFeedView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var filterMode: FeedFilter = .all
     @State private var isRefreshing = false
+    @State private var isLoadingMore = false
+    @State private var hasMorePages = true
     @State private var sharePayload: ShareSheetPayload?
 
     enum FeedFilter: String, CaseIterable, Identifiable {
         case all = "All"
         case offlineOnly = "Offline"
-        case bookmarked = "Saved"
+        case bookmarked = "Bookmarked"
         var id: String { rawValue }
     }
 
@@ -46,14 +48,31 @@ struct StoryFeedView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
 
-            List(displayedStories) { story in
-                storyRow(for: story)
+            List {
+                ForEach(displayedStories) { story in
+                    storyRow(for: story)
+                        .onAppear {
+                            loadNextPageIfNeeded(currentStory: story)
+                        }
+                }
+                if filterMode == .all && searchText.trimmingCharacters(in: .whitespaces).isEmpty && container.isOnline && hasMorePages && !displayedStories.isEmpty {
+                    HStack {
+                        Spacer()
+                        if isLoadingMore {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Color.clear.frame(height: 1)
+                        }
+                        Spacer()
+                    }
+                    .listRowSeparator(.hidden)
+                    .onAppear {
+                        Task { await loadNextPage() }
+                    }
+                }
             }
             .listStyle(.plain)
-            .animation(
-                reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86),
-                value: displayedStories.map(\.id)
-            )
             .refreshable { await refreshFromNetwork(animated: true) }
         }
         .navigationTitle(selectedFeed.displayName)
@@ -75,6 +94,7 @@ struct StoryFeedView: View {
         }
         .task(id: selectedFeed) {
             container.activeFeed = selectedFeed
+            hasMorePages = true
             await reloadLocal(preserveOrder: false, animated: false)
             // Only auto-refresh a feed on its first load in this session (or if empty) so posts
             // never silently reorder while the user is reading unless they manually pull to refresh.
@@ -112,11 +132,18 @@ struct StoryFeedView: View {
                     .padding(.vertical, 2)
             )
             .contextMenu { storyContextMenu(for: story) }
-            .swipeActions(edge: .trailing) {
-                Button { Task { await container.archiveStoryImmediately(story) } } label: {
-                    Label("Save Offline", systemImage: "arrow.down.circle")
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button { Task { await toggleReadState(story) } } label: {
+                    Label(
+                        story.isRead ? "Unread" : "Read",
+                        systemImage: story.isRead ? "envelope.badge" : "checkmark.circle"
+                    )
                 }
                 .tint(.blue)
+                Button { container.enqueueForListening(story) } label: {
+                    Label("Queue Audio", systemImage: "headphones")
+                }
+                .tint(.indigo)
             }
             .swipeActions(edge: .leading) {
                 Button { Task { await toggleBookmark(story) } } label: {
@@ -189,8 +216,10 @@ struct StoryFeedView: View {
             Button(role: .destructive) { muteDomain(domain) } label: { Label("Mute \(domain)", systemImage: "eye.slash") }
         }
     }
+}
 
-    private func muteDomain(_ domain: String) {
+private extension StoryFeedView {
+    func muteDomain(_ domain: String) {
         let clean = domain.lowercased()
         if !container.downloadSettings.mutedDomains.contains(clean) {
             container.downloadSettings.mutedDomains.append(clean)
@@ -198,7 +227,7 @@ struct StoryFeedView: View {
         }
     }
 
-    private func performSearch(query: String) {
+    func performSearch(query: String) {
         searchTask?.cancel()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -225,22 +254,69 @@ struct StoryFeedView: View {
         }
     }
 
-    private func toggleBookmark(_ story: Story) async {
+    func toggleBookmark(_ story: Story) async {
         _ = try? await container.repository.toggleBookmark(storyID: story.id)
         await reloadLocal(preserveOrder: filterMode == .all, animated: filterMode != .all)
     }
 
-    private func reloadLocal(preserveOrder: Bool = false, animated: Bool = false) async {
+    func toggleReadState(_ story: Story) async {
+        try? await container.repository.markRead(storyID: story.id, isRead: !story.isRead)
+        await reloadLocal(preserveOrder: filterMode == .all, animated: false)
+    }
+
+    func loadNextPageIfNeeded(currentStory: Story) {
+        guard filterMode == .all,
+              searchText.trimmingCharacters(in: .whitespaces).isEmpty,
+              container.isOnline,
+              hasMorePages,
+              !isLoadingMore,
+              !isRefreshing else { return }
+        let list = displayedStories
+        guard let idx = list.firstIndex(where: { $0.id == currentStory.id }),
+              idx >= max(0, list.count - 5) else { return }
+        Task { await loadNextPage() }
+    }
+
+    func loadNextPage() async {
+        guard filterMode == .all,
+              searchText.trimmingCharacters(in: .whitespaces).isEmpty,
+              container.isOnline,
+              hasMorePages,
+              !isLoadingMore,
+              !isRefreshing else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+        let currentCount = displayedStories.count
+        let targetFeed = selectedFeed
+        if let updated = try? await container.syncCoordinator.fetchNextFeedPage(
+            targetFeed,
+            loadedCount: currentCount,
+            pageSize: 30
+        ), !updated.isEmpty, selectedFeed == targetFeed {
+            let mutedSet = Set(container.downloadSettings.mutedDomains.map { $0.lowercased() })
+            let filtered = mutedSet.isEmpty ? updated : updated.filter { story in
+                guard let domain = story.domain?.lowercased() else { return true }
+                return !mutedSet.contains(domain)
+            }
+            stories = filtered
+            container.cachedFeedStories[targetFeed] = filtered
+            await loadReadingMinutes(for: filtered)
+        }
+        hasMorePages = await container.syncCoordinator.hasMoreFeedPages(for: targetFeed, loadedCount: stories.count)
+    }
+
+    func reloadLocal(preserveOrder: Bool = false, animated: Bool = false) async {
+        let limit = max(60, stories.count)
         let fetched = (try? await container.repository.fetchStories(
             feed: filterMode == .bookmarked ? nil : selectedFeed,
             onlyOfflineReady: filterMode == .offlineOnly,
             onlyBookmarked: filterMode == .bookmarked,
-            mutedDomains: container.downloadSettings.mutedDomains
+            mutedDomains: container.downloadSettings.mutedDomains,
+            limit: limit
         )) ?? []
 
         let resolved: [Story]
         if preserveOrder, !stories.isEmpty {
-            // Update statuses, scores, bookmarks, and read flags in-place without reordering visible rows.
             let byID = Dictionary(uniqueKeysWithValues: fetched.map { ($0.id, $0) })
             let updatedExisting = stories.compactMap { byID[$0.id] }
             let existingIDs = Set(updatedExisting.map(\.id))
@@ -263,16 +339,18 @@ struct StoryFeedView: View {
         await loadReadingMinutes(for: resolved)
     }
 
-    private func loadReadingMinutes(for list: [Story]) async {
+    func loadReadingMinutes(for list: [Story]) async {
         let ids = list.map(\.id)
         readingMinutesByStoryID = (try? await container.repository.fetchEstimatedReadingMinutes(storyIDs: ids)) ?? [:]
     }
 
-    private func refreshFromNetwork(animated: Bool = true) async {
+    func refreshFromNetwork(animated: Bool = true) async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        _ = try? await container.syncCoordinator.refreshFeed(selectedFeed, limit: 50)
+        let targetFeed = selectedFeed
+        _ = try? await container.syncCoordinator.refreshFeed(targetFeed, limit: 30)
+        hasMorePages = await container.syncCoordinator.hasMoreFeedPages(for: targetFeed, loadedCount: 30)
         await reloadLocal(preserveOrder: false, animated: animated)
     }
 }
