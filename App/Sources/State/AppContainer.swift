@@ -258,28 +258,17 @@ public final class AppContainer {
             effectiveSettings.respectLowPowerMode = false
         }
 
-        let initialState = FlightPackActivityAttributes.ContentState(
-            completedStories: 0,
-            totalStories: effectiveSettings.storiesPerSync,
-            currentTitle: "Downloading top \(effectiveSettings.storiesPerSync) stories..."
-        )
-        lastActivityKey = ""
-        activeFlightPackActivity = try? Activity.request(
-            attributes: FlightPackActivityAttributes(),
-            content: .init(state: initialState, staleDate: nil)
-        )
+        let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && ArticleIntelligenceCleaner.availability.isAvailable
+        startFlightPackActivity(totalStories: effectiveSettings.storiesPerSync, usesAI: usesAI)
 
-        _ = try? await syncCoordinator.syncTopStories(settings: effectiveSettings) { progress in
+        let syncedCount = (try? await syncCoordinator.syncTopStories(settings: effectiveSettings) { progress in
             onSystemProgress?(progress)
-            await MainActor.run {
-                self.applySyncProgress(progress)
-            }
+            await MainActor.run { self.applySyncProgress(progress) }
             await self.updateFlightPackActivity(progress: progress)
-        }
+        }) ?? 0
 
         try? await repository.resetStaleDownloadingStatuses()
-        await activeFlightPackActivity?.end(nil, dismissalPolicy: .default)
-        activeFlightPackActivity = nil
+        await finishFlightPackActivity(syncedCount: syncedCount, usesAI: usesAI)
         activeFlightPackTask = nil
         activeSyncProgress = nil
         for storyID in stageAnimator.activeStoryIDs {
@@ -303,15 +292,61 @@ public final class AppContainer {
 }
 
 private extension AppContainer {
+    func startFlightPackActivity(totalStories: Int, usesAI: Bool) {
+        let initialState = FlightPackActivityAttributes.ContentState(
+            phase: .downloading, completedStories: 0, totalStories: totalStories,
+            currentTitle: "Fetching top \(totalStories) stories...", usesIntelligence: usesAI
+        )
+        lastActivityKey = ""
+        activeFlightPackActivity = try? Activity.request(
+            attributes: FlightPackActivityAttributes(),
+            content: .init(state: initialState, staleDate: nil)
+        )
+    }
+
+    func finishFlightPackActivity(syncedCount: Int, usesAI: Bool) async {
+        let finalSummary = syncedCount > 0
+            ? "\(syncedCount) \(syncedCount == 1 ? "article" : "articles") & comments ready offline"
+            : "All top articles are already cached offline"
+        let finalState = FlightPackActivityAttributes.ContentState(
+            phase: .complete, completedStories: max(1, syncedCount), totalStories: max(1, syncedCount),
+            currentTitle: finalSummary, usesIntelligence: usesAI
+        )
+        await activeFlightPackActivity?.end(
+            .init(state: finalState, staleDate: nil),
+            dismissalPolicy: .after(.now.addingTimeInterval(15))
+        )
+        activeFlightPackActivity = nil
+    }
+
     func updateFlightPackActivity(progress: SyncProgress) async {
         let key = "\(progress.phase.rawValue):\(progress.completed):\(progress.total)"
         guard key != lastActivityKey else { return }
         lastActivityKey = key
-        let label = "\(progress.phase.label): \(progress.currentTitle)"
+
+        let activityPhase: FlightPackActivityPhase
+        let subtitle: String
+        switch progress.phase {
+        case .downloading:
+            activityPhase = .downloading
+            subtitle = progress.currentTitle
+        case .processing:
+            activityPhase = .processing
+            subtitle = progress.currentTitle
+        case .complete:
+            activityPhase = .complete
+            subtitle = progress.total > 0
+                ? "\(progress.total) \(progress.total == 1 ? "article" : "articles") & comments ready offline"
+                : "All top articles are already cached offline"
+        }
+
+        let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && ArticleIntelligenceCleaner.availability.isAvailable
         let updated = FlightPackActivityAttributes.ContentState(
+            phase: activityPhase,
             completedStories: progress.completed,
             totalStories: max(1, progress.total),
-            currentTitle: label
+            currentTitle: subtitle,
+            usesIntelligence: usesAI
         )
         await activeFlightPackActivity?.update(.init(state: updated, staleDate: nil))
     }
