@@ -212,7 +212,7 @@ private extension ArticleReaderView {
         downloadFailedOffline = false
         embeddedLinks = EmbeddedLinkExtractor.extractArticleLinks(from: story.textHTML, excluding: story.url)
 
-        let syncArchive = container.repository.fetchArchiveSync(storyID: story.id)
+        let syncArchive = try? await container.repository.fetchArchive(storyID: story.id)
         let dir = container.fileStore.storyDirectoryURL(for: story.id)
         archive = syncArchive
         storyDirectory = dir
@@ -221,7 +221,6 @@ private extension ArticleReaderView {
         if syncArchive != nil {
             checkedStoryID = story.id
             paintedStoryID = story.id
-            Task { _ = try? await container.repository.fetchArchive(storyID: story.id) }
         } else if story.url != nil {
             // Remember that we displayed the loading overlay so we smoothly crossfade when ready.
             didShowLoadingForStoryID = story.id
@@ -243,7 +242,7 @@ private extension ArticleReaderView {
             container.scheduleLibraryRefresh()
         }
 
-        if archive == nil, let freshlyCached = container.repository.fetchArchiveSync(storyID: story.id) {
+        if archive == nil, let freshlyCached = try? await container.repository.fetchArchive(storyID: story.id) {
             archive = freshlyCached
             selectDefaultViewMode(for: freshlyCached)
         }

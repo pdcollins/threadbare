@@ -23,6 +23,20 @@ internal final class SpeechAudioEngine: NSObject, AVSpeechSynthesizerDelegate, @
     private var activeUtteranceID: ObjectIdentifier?
     private var activeToken: UUID?
     private var cachedDefaultVoiceID: String?
+    private var cachedSilentWAVData: Data?
+
+    /// Pre-warms `AVSpeechSynthesizer`, voice assets, and the silent keep-alive buffer
+    /// completely off the main thread so the first audio menu open & Play tap are instant.
+    func warmUp() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            _ = self.ensureSynthesizer()
+            _ = self.resolveVoiceOnQueue(identifier: nil)
+            if self.cachedSilentWAVData == nil {
+                self.cachedSilentWAVData = Self.makeSilentWAVData(durationSeconds: 1.0, sampleRate: 8_000)
+            }
+        }
+    }
 
     func speak(text: String, rate: Float, voiceIdentifier: String?, token: UUID) {
         latestTokenLock.withLock { $0 = token }
@@ -66,7 +80,8 @@ internal final class SpeechAudioEngine: NSObject, AVSpeechSynthesizerDelegate, @
             if !existing.isPlaying { existing.play() }
             return
         }
-        let wavData = Self.makeSilentWAVData(durationSeconds: 1.0, sampleRate: 8_000)
+        let wavData = cachedSilentWAVData ?? Self.makeSilentWAVData(durationSeconds: 1.0, sampleRate: 8_000)
+        cachedSilentWAVData = wavData
         guard let player = try? AVAudioPlayer(data: wavData, fileTypeHint: AVFileType.wav.rawValue) else { return }
         player.numberOfLoops = -1
         player.volume = 0.0

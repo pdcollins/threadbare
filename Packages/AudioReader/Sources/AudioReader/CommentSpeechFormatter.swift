@@ -270,6 +270,7 @@ public extension AudioReaderController {
         if let artworkDirectory { queue[idx].artworkDirectory = artworkDirectory }
         queue[idx].isLoading = false
         queue[idx].loadingStatus = nil
+        queue[idx].estimatedMinutes = AudioQueueItem.fastEstimatedMinutes(plainText: plainText, segments: nil, isLoading: false)
         if currentStoryTitle == nil {
             let ready = queue.remove(at: idx)
             loadItem(ready, autoplay: false)

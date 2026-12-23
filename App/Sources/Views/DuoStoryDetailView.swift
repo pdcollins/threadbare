@@ -362,7 +362,7 @@ private extension DuoStoryDetailView {
     }
 
     func loadAndCacheCommentsOfflineFirst() async {
-        comments = container.repository.fetchCommentsSync(for: story.id)
+        comments = (try? await container.repository.fetchComments(for: story.id)) ?? []
         if container.isOnline { triggerManualCommentsRefresh() }
     }
 
@@ -388,7 +388,7 @@ private extension DuoStoryDetailView {
                 if story.id == targetStoryID { comments = fresh }
                 try? await container.repository.saveComments(fresh, for: targetStoryID)
             } else {
-                let cached = container.repository.fetchCommentsSync(for: targetStoryID)
+                let cached = (try? await container.repository.fetchComments(for: targetStoryID)) ?? []
                 if story.id == targetStoryID && !cached.isEmpty { comments = cached }
             }
         }

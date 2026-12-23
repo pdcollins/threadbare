@@ -312,13 +312,10 @@ extension AudioReaderController {
         if let currentArtwork { info[MPMediaItemPropertyArtwork] = currentArtwork }
         let infoCenter = MPNowPlayingInfoCenter.default()
         infoCenter.nowPlayingInfo = info
-        infoCenter.playbackState = (isPlaying && !isPreparingPlayback) ? .playing : .paused
     }
 
     internal func clearNowPlayingInfo() {
-        let infoCenter = MPNowPlayingInfoCenter.default()
-        infoCenter.playbackState = .stopped
-        infoCenter.nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
     internal func saveCurrentPosition() {

@@ -58,6 +58,7 @@ public final class AppContainer {
     public var lastCloudSyncDate: Date?
     public var libraryRevision: Int = 0
     private var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
+    private var lastActivityKey: String = ""
     private var activeFlightPackTask: Task<Void, Never>?
     private var libraryNotifyDebounceTask: Task<Void, Never>?
     var predictivePrefetchTask: Task<Void, Never>?
@@ -105,9 +106,9 @@ public final class AppContainer {
     }
 
     private func warmUpBackgroundAssets() {
-        Task.detached(priority: .background) {
-            try? await Task.sleep(for: .seconds(1.5))
-            _ = await AudioReaderController.loadAvailableVoices()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.2))
+            self?.audioReader.warmUpInBackground()
         }
     }
 
@@ -193,16 +194,6 @@ public final class AppContainer {
         stageAnimator.reportStage(.downloading(progress: 0.12), for: StoryStageAnimator.bulkTrackID)
 
         activeFlightPackTask = Task.detached(priority: .utility) { [weak self] in
-            let bgTaskID = await MainActor.run {
-                UIApplication.shared.beginBackgroundTask(withName: "ThreadbareBulkDownload") { [weak self] in
-                    Task { @MainActor in self?.cancelFlightPackDownload() }
-                }
-            }
-            defer {
-                if bgTaskID != .invalid {
-                    Task { @MainActor in UIApplication.shared.endBackgroundTask(bgTaskID) }
-                }
-            }
             await self?.runFlightPackDownload(interactive: true, storyCountOverride: targetCount, onSystemProgress: nil)
         }
     }
@@ -263,6 +254,7 @@ public final class AppContainer {
             totalStories: effectiveSettings.storiesPerSync,
             currentTitle: "Downloading top \(effectiveSettings.storiesPerSync) stories..."
         )
+        lastActivityKey = ""
         activeFlightPackActivity = try? Activity.request(
             attributes: FlightPackActivityAttributes(),
             content: .init(state: initialState, staleDate: nil)
@@ -303,6 +295,9 @@ public final class AppContainer {
 
 private extension AppContainer {
     func updateFlightPackActivity(progress: SyncProgress) async {
+        let key = "\(progress.phase.rawValue):\(progress.completed):\(progress.total)"
+        guard key != lastActivityKey else { return }
+        lastActivityKey = key
         let label = "\(progress.phase.label): \(progress.currentTitle)"
         let updated = FlightPackActivityAttributes.ContentState(
             completedStories: progress.completed,

@@ -16,6 +16,7 @@ public struct AudioQueueItem: Identifiable, Sendable, Equatable {
     public var artworkDirectory: URL?
     public var isLoading: Bool
     public var loadingStatus: String?
+    public var estimatedMinutes: Int
 
     public init(
         id: UUID = UUID(),
@@ -39,13 +40,19 @@ public struct AudioQueueItem: Identifiable, Sendable, Equatable {
         self.artworkDirectory = artworkDirectory
         self.isLoading = isLoading
         self.loadingStatus = loadingStatus
+        self.estimatedMinutes = Self.fastEstimatedMinutes(plainText: plainText, segments: segments, isLoading: isLoading)
     }
 
-    public var estimatedMinutes: Int {
+    public static func fastEstimatedMinutes(plainText: String, segments: [SpokenSegment]?, isLoading: Bool) -> Int {
         guard !isLoading else { return 0 }
-        let lines = segments?.map(\.text) ?? ArticleTextPreprocessor.paragraphsForSpeech(from: plainText)
-        let words = lines.reduce(0) { $0 + $1.split(whereSeparator: \.isWhitespace).count }
-        return max(1, Int(round(Double(words) / 175.0)))
+        let charCount: Int
+        if let segments {
+            charCount = segments.reduce(0) { $0 + $1.text.count }
+        } else {
+            charCount = plainText.count
+        }
+        // ~5.5 characters per word, ~175 words per minute -> ~960 chars/min (O(1) with zero regex work in UI).
+        return max(1, Int(round(Double(charCount) / 960.0)))
     }
 }
 
@@ -125,9 +132,20 @@ public final class AudioReaderController {
         return min(max(scaled, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
     }
 
+    public internal(set) var availableVoicesCache: [AVSpeechSynthesisVoice] = []
+
+    /// Pre-warms AVSpeechSynthesizer, default voice assets, silent keep-alive WAV, and voice picker list off main thread.
+    public func warmUpInBackground() {
+        engine.warmUp()
+        Task { [weak self] in
+            let voices = await Self.loadAvailableVoices()
+            self?.availableVoicesCache = voices
+        }
+    }
+
     /// Loads available English voices off the main thread so VoicePickerSheet never stalls the UI.
     public static func loadAvailableVoices(languagePrefix: String = "en") async -> [AVSpeechSynthesisVoice] {
-        await Task.detached(priority: .userInitiated) {
+        await Task.detached(priority: .utility) {
             AVSpeechSynthesisVoice.speechVoices()
                 .filter { $0.language.hasPrefix(languagePrefix) }
                 .sorted { $0.quality.rawValue > $1.quality.rawValue }

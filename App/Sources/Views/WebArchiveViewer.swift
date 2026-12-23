@@ -139,8 +139,8 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         coordinator.onFirstPaint = onFirstPaint
 
         if coordinator.lastContent == content {
-            if coordinator.hasCompletedInitialPaint {
-                onFirstPaint?()
+            if coordinator.hasCompletedInitialPaint, let onFirstPaint {
+                Task { @MainActor in onFirstPaint() }
             }
             return
         }

@@ -158,8 +158,12 @@ struct VoicePickerSheet: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var voices: [AVSpeechSynthesisVoice] = []
 
+    private var displayedVoices: [AVSpeechSynthesisVoice] {
+        voices.isEmpty ? audioReader.availableVoicesCache : voices
+    }
+
     private var activeVoiceID: String? {
-        audioReader.selectedVoiceIdentifier ?? voices.first?.identifier
+        audioReader.selectedVoiceIdentifier ?? displayedVoices.first?.identifier
     }
 
     var body: some View {
@@ -185,7 +189,7 @@ struct VoicePickerSheet: View {
                 }
 
                 Section("Available On-Device Voices") {
-                    ForEach(voices, id: \.identifier) { voice in
+                    ForEach(displayedVoices, id: \.identifier) { voice in
                         voiceRow(voice)
                     }
                 }
@@ -197,7 +201,11 @@ struct VoicePickerSheet: View {
                 }
             }
             .task {
-                voices = await AudioReaderController.loadAvailableVoices()
+                if !audioReader.availableVoicesCache.isEmpty {
+                    voices = audioReader.availableVoicesCache
+                } else {
+                    voices = await AudioReaderController.loadAvailableVoices()
+                }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
