@@ -56,8 +56,10 @@ struct ArticleReaderView: View {
     }
 
     private var activeArchive: ArchivedArticle? {
-        if let archive, archive.storyID == story.id { return archive }
-        return container.repository.fetchArchiveSync(storyID: story.id)
+        let dir = activeDirectory
+        if let archive, archive.storyID == story.id, Self.archiveHasLocalFile(archive, in: dir) { return archive }
+        let fetched = container.repository.fetchArchiveSync(storyID: story.id)
+        return Self.archiveHasLocalFile(fetched, in: dir) ? fetched : nil
     }
 
     private var activeDirectory: URL {
@@ -65,10 +67,7 @@ struct ArticleReaderView: View {
         return container.fileStore.storyDirectoryURL(for: story.id)
     }
 
-    private var themeBackgroundUIColor: UIColor {
-        container.typography.theme.swiftUIBackgroundColor.map { UIColor($0) } ?? .systemBackground
-    }
-
+    private var themeBackgroundUIColor: UIColor { container.typography.theme.swiftUIBackgroundColor.map { UIColor($0) } ?? .systemBackground }
     private var stageBox: StoryStageBox { container.stageAnimator.box(for: story.id) }
     private var isAwaitingFadeIn: Bool { visibleArticleStoryID != story.id && viewMode != .pdf }
     private var fadeInWatchdogKey: String { "\(story.id)-\(viewMode.rawValue)-\(activeArchive?.archivedAt.timeIntervalSince1970 ?? 0)" }
@@ -315,19 +314,18 @@ private extension ArticleReaderView {
 
     func reloadCachedArchiveIfAvailable() {
         guard archive?.storyID != story.id else { return }
-        if let freshlyCached = container.repository.fetchArchiveSync(storyID: story.id) {
-            archive = freshlyCached
-            storyDirectory = container.fileStore.storyDirectoryURL(for: story.id)
-            selectDefaultViewMode(for: freshlyCached)
-            checkedStoryID = story.id
+        let dir = container.fileStore.storyDirectoryURL(for: story.id)
+        if let freshlyCached = container.repository.fetchArchiveSync(storyID: story.id),
+           Self.archiveHasLocalFile(freshlyCached, in: dir) {
+            archive = freshlyCached; storyDirectory = dir
+            selectDefaultViewMode(for: freshlyCached); checkedStoryID = story.id
         }
     }
 
     func refreshEmbeddedArchives() async {
         var found: [URL: ArchivedArticle] = [:]
         for link in embeddedLinks {
-            let syntheticID = URLSanitizer.stableSyntheticID(for: link)
-            if let cached = try? await container.repository.fetchArchive(storyID: syntheticID) {
+            if let cached = try? await container.repository.fetchArchive(storyID: URLSanitizer.stableSyntheticID(for: link)) {
                 found[link] = cached
             }
         }
@@ -336,11 +334,9 @@ private extension ArticleReaderView {
 
     func prefetchMissingEmbeddedLinks() async {
         guard embeddedArchives.count < embeddedLinks.count else { return }
-        var interactiveSettings = container.downloadSettings
-        interactiveSettings.wifiOnly = false
-        interactiveSettings.respectLowDataMode = false
-        interactiveSettings.includeComments = true
-        await container.syncCoordinator.archiveEmbeddedLinks(in: story, settings: interactiveSettings)
+        var settings = container.downloadSettings
+        settings.wifiOnly = false; settings.respectLowDataMode = false; settings.includeComments = true
+        await container.syncCoordinator.archiveEmbeddedLinks(in: story, settings: settings)
         await refreshEmbeddedArchives()
     }
 
@@ -359,6 +355,7 @@ private extension ArticleReaderView {
 
         // Start in an app-scoped task so navigating back to the feed keeps downloading
         // and continues showing live progress on the story's row.
+        ReaderWebViewPool.shared.invalidate(for: story.id)
         container.ensureStoryDownloadStarted(story, force: true)
         if let inFlight = container.inFlightStoryTasks[story.id] {
             await inFlight.value

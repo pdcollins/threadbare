@@ -70,7 +70,7 @@ struct CommentTreeView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.86), value: collapsedIDs)
+                .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92), value: collapsedIDs)
                 .contentMargins(.bottom, 24, for: .scrollContent)
                 .overlay {
                     if comments.isEmpty {
@@ -278,7 +278,7 @@ private extension CommentTreeView {
         let performToggle = {
             if collapsedIDs.contains(id) { collapsedIDs.remove(id) } else { collapsedIDs.insert(id) }
         }
-        if reduceMotion { performToggle() } else { withAnimation(.spring(response: 0.30, dampingFraction: 0.86), performToggle) }
+        if reduceMotion { performToggle() } else { withAnimation(.spring(response: 0.28, dampingFraction: 0.92), performToggle) }
         let snapshot = collapsedIDs
         Task { try? await container.repository.saveCollapsedCommentIDs(snapshot, for: story.id) }
     }
@@ -290,7 +290,7 @@ private extension CommentTreeView {
             if reduceMotion {
                 collapsedIDs.insert(rootID)
             } else {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) { _ = collapsedIDs.insert(rootID) }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.92)) { _ = collapsedIDs.insert(rootID) }
             }
             let snapshot = collapsedIDs
             Task { try? await container.repository.saveCollapsedCommentIDs(snapshot, for: story.id) }

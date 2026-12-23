@@ -41,6 +41,14 @@ final class ReaderWebViewPool {
         return created
     }
 
+    func invalidate(for key: Int) {
+        if let removed = entries.removeValue(forKey: key) {
+            removed.webView.stopLoading()
+            removed.webView.removeFromSuperview()
+        }
+        accessOrder.removeAll { $0 == key }
+    }
+
     private func touch(_ key: Int) {
         accessOrder.removeAll { $0 == key }
         accessOrder.append(key)
@@ -59,6 +67,21 @@ final class ReaderWebViewPool {
 /// Lightweight container that hosts and reparents a pooled `WKWebView` without tearing down WebContent.
 final class WebViewHostContainerView: UIView {
     weak var hostedWebView: WKWebView?
+    var onReadyInWindow: (() -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && bounds.width > 0 {
+            onReadyInWindow?()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if window != nil && bounds.width > 0 {
+            onReadyInWindow?()
+        }
+    }
 
     func attach(_ webView: WKWebView) {
         guard hostedWebView !== webView || webView.superview !== self else { return }
@@ -141,19 +164,42 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         coordinator.onImageTapped = onImageTapped
         coordinator.onFirstPaint = onFirstPaint
 
-        if coordinator.lastContent == content {
+        let performLoadIfNeeded: () -> Void = { [weak webView = entry.webView] in
+            guard let webView else { return }
+            Self.loadContentIfNeeded(content, into: webView, coordinator: coordinator)
+        }
+        host.onReadyInWindow = { [weak webView = entry.webView] in
+            guard let webView else { return }
+            if coordinator.needsReloadOnAttach || coordinator.lastContent != content {
+                Self.loadContentIfNeeded(content, into: webView, coordinator: coordinator)
+            } else if coordinator.hasCompletedInitialPaint {
+                Self.verifyLiveDOMOrReload(content, in: webView, coordinator: coordinator)
+            }
+        }
+
+        if host.window != nil && host.bounds.width > 0 {
+            performLoadIfNeeded()
+        } else {
+            // Defer initial load until the host view has a live window & non-zero frame so WebKit
+            // never commits an empty 0x0 black backing tile.
+            coordinator.needsReloadOnAttach = true
+        }
+    }
+
+    private static func loadContentIfNeeded(_ content: Content, into webView: WKWebView, coordinator: Coordinator) {
+        if !coordinator.needsReloadOnAttach && coordinator.lastContent == content {
             if coordinator.hasCompletedInitialPaint {
-                if let onFirstPaint {
+                verifyLiveDOMOrReload(content, in: webView, coordinator: coordinator)
+                if let onFirstPaint = coordinator.onFirstPaint {
                     Task { @MainActor in onFirstPaint() }
                 }
                 return
             }
-            // If a prior load was cancelled or never finished (e.g. user switched away mid-load),
-            // allow reload instead of stalling on a blank web view.
-            if entry.webView.isLoading {
+            if webView.isLoading {
                 return
             }
         }
+        coordinator.needsReloadOnAttach = false
         coordinator.lastContent = content
         coordinator.hasCompletedInitialPaint = false
         coordinator.fallbackHTML = nil
@@ -166,22 +212,38 @@ struct OfflineHTMLWebView: UIViewRepresentable {
             let data = Data(html.utf8)
             let existing = try? Data(contentsOf: renderedURL)
             if existing == data || (try? data.write(to: renderedURL, options: .atomic)) != nil {
-                entry.webView.loadFileURL(renderedURL, allowingReadAccessTo: baseDirectory)
+                webView.loadFileURL(renderedURL, allowingReadAccessTo: baseDirectory)
             } else {
-                entry.webView.loadHTMLString(html, baseURL: baseDirectory)
+                webView.loadHTMLString(html, baseURL: baseDirectory)
             }
         case let .webArchive(fileURL, originalURL):
             coordinator.currentBaseDirectory = nil
             if let data = try? Data(contentsOf: fileURL) {
-                entry.webView.load(
+                webView.load(
                     data,
                     mimeType: "application/x-webarchive",
                     characterEncodingName: "utf-8",
                     baseURL: originalURL
                 )
-            } else if let onFirstPaint {
+            } else if let onFirstPaint = coordinator.onFirstPaint {
                 coordinator.hasCompletedInitialPaint = true
                 Task { @MainActor in onFirstPaint() }
+            }
+        }
+    }
+
+    /// Detects jetsamed / blank WebContent processes on pooled `WKWebView`s and reloads transparently.
+    private static func verifyLiveDOMOrReload(_ content: Content, in webView: WKWebView, coordinator: Coordinator) {
+        guard !coordinator.isVerifyingDOM else { return }
+        coordinator.isVerifyingDOM = true
+        webView.evaluateJavaScript("document.body ? document.body.childElementCount : 0") { result, error in
+            Task { @MainActor in
+                coordinator.isVerifyingDOM = false
+                let childCount = (result as? Int) ?? 0
+                if error != nil || childCount == 0 {
+                    coordinator.needsReloadOnAttach = true
+                    loadContentIfNeeded(content, into: webView, coordinator: coordinator)
+                }
             }
         }
     }
@@ -215,7 +277,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         config.userContentController.addUserScript(
             WKUserScript(source: imageTapScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         )
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
@@ -227,6 +289,8 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var lastContent: Content?
         var hasCompletedInitialPaint = false
+        var needsReloadOnAttach = false
+        var isVerifyingDOM = false
         var currentBaseDirectory: URL?
         var fallbackHTML: String?
         var didAttemptInlineFallback = false
@@ -273,11 +337,10 @@ struct OfflineHTMLWebView: UIViewRepresentable {
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             hasCompletedInitialPaint = false
+            needsReloadOnAttach = true
             lastContent = nil
-            if let html = fallbackHTML {
+            if webView.window != nil, let html = fallbackHTML {
                 webView.loadHTMLString(html, baseURL: currentBaseDirectory)
-            } else {
-                onFirstPaint?()
             }
         }
 

@@ -72,7 +72,7 @@ struct StoryFeedView: View {
                 .refreshable { await refreshFromNetwork(animated: true) }
             }
         }
-        .navigationTitle(isSplitSidebar ? selectedFeed.displayName : "")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.visible, for: .navigationBar)
         .searchable(text: $searchText, prompt: "Search Offline & HN")
@@ -218,43 +218,53 @@ struct StoryFeedView: View {
 private extension StoryFeedView {
     @ViewBuilder
     func feedHeaderBar(scrollProxy: ScrollViewProxy) -> some View {
-        let onRetapActive = {
-            guard let topID = displayedStories.first?.id else { return }
-            if reduceMotion {
-                scrollProxy.scrollTo(topID, anchor: .top)
-            } else {
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    scrollProxy.scrollTo(topID, anchor: .top)
-                }
-            }
-        }
-
+        let onRetapActive = { scrollToTop(using: scrollProxy) }
         if isSplitSidebar {
-            FeedFilterSegmentedControl(selection: $filterMode, namespace: filterPillNamespace, reduceMotion: reduceMotion, onRetapActive: onRetapActive)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+            VStack(alignment: .leading, spacing: 8) {
+                feedTitleMenu(showChevron: true)
+                FeedFilterSegmentedControl(selection: $filterMode, namespace: filterPillNamespace, reduceMotion: reduceMotion, onRetapActive: onRetapActive)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
         } else {
             HStack(spacing: 10) {
-                Menu {
-                    Picker("Feed", selection: $selectedFeed) {
-                        ForEach(FeedType.allCases) { Text($0.displayName).tag($0) }
-                    }
-                } label: {
-                    Text(selectedFeed.displayName)
-                        .font(.system(.title3, weight: .bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(width: 56, alignment: .leading)
-                }
-                .accessibilityLabel("Current feed: \(selectedFeed.displayName)")
-
+                feedTitleMenu(showChevron: false)
                 Rectangle().fill(Color.primary.opacity(0.18)).frame(width: 1, height: 20)
-
                 FeedFilterSegmentedControl(selection: $filterMode, namespace: filterPillNamespace, reduceMotion: reduceMotion, onRetapActive: onRetapActive)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
+        }
+    }
+
+    func feedTitleMenu(showChevron: Bool) -> some View {
+        Menu {
+            Picker("Feed", selection: $selectedFeed) {
+                ForEach(FeedType.allCases) { Text($0.displayName).tag($0) }
+            }
+        } label: {
+            if showChevron {
+                HStack(spacing: 5) {
+                    Text(selectedFeed.displayName).font(.system(.title2, weight: .bold)).foregroundStyle(.primary)
+                    Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                }
+            } else {
+                Text(selectedFeed.displayName)
+                    .font(.system(.title3, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(width: 56, alignment: .leading)
+            }
+        }
+        .accessibilityLabel("Current feed: \(selectedFeed.displayName)")
+    }
+
+    func scrollToTop(using scrollProxy: ScrollViewProxy) {
+        guard let topID = displayedStories.first?.id else { return }
+        if reduceMotion { scrollProxy.scrollTo(topID, anchor: .top) } else {
+            withAnimation(.easeInOut(duration: 0.35)) { scrollProxy.scrollTo(topID, anchor: .top) }
         }
     }
 
@@ -269,17 +279,13 @@ private extension StoryFeedView {
     func performSearch(query: String) {
         searchTask?.cancel()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            Task { await reloadLocal(preserveOrder: false, animated: true) }
-            return
-        }
+        guard !trimmed.isEmpty else { Task { await reloadLocal(preserveOrder: false, animated: true) }; return }
 
         searchTask = Task {
             let offlineMatches = (try? await container.repository.searchOfflineStories(query: trimmed)) ?? []
             guard !Task.isCancelled else { return }
             stories = offlineMatches
             await loadReadingMinutes(for: offlineMatches)
-
             guard filterMode != .offlineOnly else { return }
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
@@ -304,34 +310,21 @@ private extension StoryFeedView {
     }
 
     func loadNextPageIfNeeded(currentStory: Story) {
-        guard filterMode == .all,
-              searchText.trimmingCharacters(in: .whitespaces).isEmpty,
-              container.isOnline,
-              hasMorePages,
-              !isLoadingMore,
-              !isRefreshing else { return }
+        guard filterMode == .all, searchText.trimmingCharacters(in: .whitespaces).isEmpty,
+              container.isOnline, hasMorePages, !isLoadingMore, !isRefreshing else { return }
         let list = displayedStories
-        guard let idx = list.firstIndex(where: { $0.id == currentStory.id }),
-              idx >= max(0, list.count - 5) else { return }
+        guard let idx = list.firstIndex(where: { $0.id == currentStory.id }), idx >= max(0, list.count - 5) else { return }
         Task { await loadNextPage() }
     }
 
     func loadNextPage() async {
-        guard filterMode == .all,
-              searchText.trimmingCharacters(in: .whitespaces).isEmpty,
-              container.isOnline,
-              hasMorePages,
-              !isLoadingMore,
-              !isRefreshing else { return }
+        guard filterMode == .all, searchText.trimmingCharacters(in: .whitespaces).isEmpty,
+              container.isOnline, hasMorePages, !isLoadingMore, !isRefreshing else { return }
         isLoadingMore = true
         defer { isLoadingMore = false }
-        let currentCount = displayedStories.count
         let targetFeed = selectedFeed
-        if let updated = try? await container.syncCoordinator.fetchNextFeedPage(
-            targetFeed,
-            loadedCount: currentCount,
-            pageSize: 30
-        ), !updated.isEmpty, selectedFeed == targetFeed {
+        if let updated = try? await container.syncCoordinator.fetchNextFeedPage(targetFeed, loadedCount: displayedStories.count, pageSize: 30),
+           !updated.isEmpty, selectedFeed == targetFeed {
             let mutedSet = Set(container.downloadSettings.mutedDomains.map { $0.lowercased() })
             let filtered = mutedSet.isEmpty ? updated : updated.filter { story in
                 guard let domain = story.domain?.lowercased() else { return true }

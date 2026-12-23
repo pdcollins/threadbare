@@ -68,9 +68,11 @@ struct CommentRowView: View {
                         onOpenLink: { openURL($0) }
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .clipped()
+                    .transition(.opacity)
                 }
             }
+            .clipped()
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilitySummary)
