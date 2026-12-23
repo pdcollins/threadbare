@@ -18,6 +18,8 @@ public final class ReadabilityBridge {
 
     private let readabilityJS: String?
     private var reusableWebView: WKWebView?
+    private var webViewReady = false
+    private var loadDelegate: BlankPageLoadDelegate?
 
     public init(bundle: Bundle? = nil) {
         let resolvedBundle = bundle ?? Bundle.module
@@ -35,7 +37,7 @@ public final class ReadabilityBridge {
 
     public func extract(html: String, baseURL: URL) async throws -> ReadabilityExtraction? {
         guard let readabilityJS else { return nil }
-        let webView = ensureWebView(with: readabilityJS)
+        let webView = try await ensureReadyWebView(with: readabilityJS)
 
         let script = """
         const parser = new DOMParser();
@@ -45,14 +47,20 @@ public final class ReadabilityBridge {
             baseEl.href = baseHref;
             parsedDoc.head.prepend(baseEl);
         }
-        const article = new Readability(parsedDoc).parse();
-        return article ? {
+        if (typeof Readability === "undefined") {
+            return null;
+        }
+        const article = new Readability(parsedDoc, { charThreshold: 200 }).parse();
+        if (!article || !article.content) {
+            return null;
+        }
+        return {
             title: article.title || "",
             byline: article.byline || "",
             excerpt: article.excerpt || "",
             content: article.content || "",
             textContent: article.textContent || ""
-        } : null;
+        };
         """
 
         let raw = try await webView.callAsyncJavaScript(
@@ -66,7 +74,7 @@ public final class ReadabilityBridge {
         }
 
         return ReadabilityExtraction(
-            title: dict["title"],
+            title: dict["title"]?.isEmpty == true ? nil : dict["title"],
             byline: dict["byline"]?.isEmpty == true ? nil : dict["byline"],
             excerpt: dict["excerpt"]?.isEmpty == true ? nil : dict["excerpt"],
             contentHTML: content,
@@ -74,21 +82,52 @@ public final class ReadabilityBridge {
         )
     }
 
-    private func ensureWebView(with readabilityJS: String) -> WKWebView {
-        if let existing = reusableWebView {
+    private func ensureReadyWebView(with readabilityJS: String) async throws -> WKWebView {
+        if let existing = reusableWebView, webViewReady {
             return existing
         }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        let script = WKUserScript(
+        // Inject into `.defaultClient` so `callAsyncJavaScript(..., contentWorld: .defaultClient)` sees `Readability`.
+        let userScript = WKUserScript(
             source: readabilityJS,
             injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
+            forMainFrameOnly: true,
+            in: .defaultClient
         )
-        config.userContentController.addUserScript(script)
+        config.userContentController.addUserScript(userScript)
+
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.loadHTMLString("<!doctype html><html><body></body></html>", baseURL: nil)
-        reusableWebView = webView
+        let delegate = BlankPageLoadDelegate()
+        webView.navigationDelegate = delegate
+        self.reusableWebView = webView
+        self.loadDelegate = delegate
+
+        webView.loadHTMLString("<!doctype html><html><head></head><body></body></html>", baseURL: nil)
+        try await delegate.waitUntilFinished()
+        self.webViewReady = true
+        self.loadDelegate = nil
         return webView
+    }
+}
+
+@MainActor
+private final class BlankPageLoadDelegate: NSObject, WKNavigationDelegate {
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    func waitUntilFinished() async throws {
+        try await withCheckedThrowingContinuation { cont in
+            self.continuation = cont
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        continuation?.resume()
+        continuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        continuation?.resume(throwing: error)
+        continuation = nil
     }
 }

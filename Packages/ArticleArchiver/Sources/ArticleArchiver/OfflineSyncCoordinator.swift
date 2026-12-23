@@ -82,11 +82,42 @@ public actor OfflineSyncCoordinator {
             } else {
                 try await repository.updateOfflineStatus(storyID: story.id, status: status)
             }
+            // Also pre-archive external article links embedded in the HN post text (e.g., BBC/CNN links)
+            await archiveEmbeddedLinks(in: story, settings: settings)
             try await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
             return status
         } catch {
             try await repository.updateOfflineStatus(storyID: story.id, status: .failed)
             throw error
+        }
+    }
+
+    /// Archives external article URLs embedded inside an HN post's text body so they open
+    /// instantaneously offline alongside the main post.
+    public func archiveEmbeddedLinks(in story: Story, settings: DownloadSettings) async {
+        let links = EmbeddedLinkExtractor.extractArticleLinks(
+            from: story.textHTML,
+            excluding: story.url,
+            maxCount: 3
+        )
+        for url in links {
+            let syntheticID = URLSanitizer.stableSyntheticID(for: url)
+            if (try? await repository.fetchArchive(storyID: syntheticID)) != nil {
+                continue
+            }
+            if let (archived, status) = try? await archiver.archiveURL(
+                url,
+                storyID: syntheticID,
+                fallbackTitle: url.host ?? "Linked Article",
+                settings: settings
+            ), let archived, status.isAvailableOffline {
+                try? await repository.saveEmbeddedLinkArchive(
+                    syntheticID: syntheticID,
+                    url: url,
+                    archive: archived,
+                    status: status
+                )
+            }
         }
     }
 

@@ -5,6 +5,14 @@ import PDFKit
 import SwiftSoup
 import WebKit
 
+struct LocalizationContext: Sendable {
+    let baseURL: URL
+    let storyID: Int
+    let articleTitle: String
+    let heroImageURL: URL?
+    let settings: DownloadSettings
+}
+
 struct LocalizedHTMLResult: Sendable {
     let cleanHTML: String
     let plainText: String
@@ -137,14 +145,15 @@ public actor ArticleArchiver {
 
         let heroMetaURL = Self.extractHeroImageURL(from: html, baseURL: url)
         let readabilityResult = try? await extractWithReadability(html: html, baseURL: url)
-        let candidateHTML = readabilityResult?.contentHTML ?? html
-        let localized = try await localizeHTML(
-            html: candidateHTML,
+        let resolvedTitle = readabilityResult?.title?.isEmpty == false ? readabilityResult!.title! : fallbackTitle
+        let context = LocalizationContext(
             baseURL: url,
             storyID: storyID,
+            articleTitle: resolvedTitle,
             heroImageURL: heroMetaURL,
             settings: settings
         )
+        let localized = try await localizeHTML(html: readabilityResult?.contentHTML ?? html, context: context)
 
         let readerData = Data(localized.cleanHTML.utf8)
         let readerURL = try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")
@@ -176,7 +185,7 @@ public actor ArticleArchiver {
         let archived = ArchivedArticle(
             storyID: storyID,
             sourceURL: url,
-            extractedTitle: readabilityResult?.title?.isEmpty == false ? readabilityResult!.title! : fallbackTitle,
+            extractedTitle: resolvedTitle,
             byline: readabilityResult?.byline,
             excerpt: readabilityResult?.excerpt,
             readerHTMLPath: readerURL.lastPathComponent,

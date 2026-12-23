@@ -100,6 +100,30 @@ public extension StoryRepository {
         }
     }
 
+    /// Persists an archived embedded link (from an HN post's text body) with a non-feed stub
+    /// row in `stories` so it satisfies foreign keys, participates in FTS5 search & LRU eviction,
+    /// and never pollutes the main HN feeds.
+    func saveEmbeddedLinkArchive(
+        syntheticID: Int,
+        url: URL,
+        archive: ArchivedArticle,
+        status: OfflineStatus
+    ) async throws {
+        try await database.dbPool.write { dbConn in
+            try dbConn.execute(
+                sql: """
+                INSERT OR IGNORE INTO stories (id, title, url, author, createdAt, feedTypesJSON, offlineStatus)
+                VALUES (?, ?, ?, ?, ?, '[]', ?)
+                """,
+                arguments: [
+                    syntheticID, archive.extractedTitle, url.absoluteString,
+                    url.host ?? "Linked Article", Date.now, status.rawValue
+                ]
+            )
+        }
+        try await saveArchive(archive, status: status)
+    }
+
     func fetchArchive(storyID: Int) async throws -> ArchivedArticle? {
         try await database.dbPool.write { dbConn in
             guard let row = try Row.fetchOne(dbConn, sql: "SELECT * FROM archives WHERE storyID = ?", arguments: [storyID]) else {

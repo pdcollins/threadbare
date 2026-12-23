@@ -1,0 +1,132 @@
+import Foundation
+import ImageIO
+import SwiftSoup
+
+/// Post-Readability semantic HTML sanitizer designed to produce Apple News-caliber Reader views:
+/// - Strips interactive chrome (`<button>`, `<nav>`, `<svg>` UI icons, forms, modals, TOC chips, hidden nodes)
+/// - Strips inline `style`, `class`, `width`, `height`, and event handlers so site CSS can never cause overlapping text
+/// - Deduplicates leading title/byline blocks that repeat the Reader masthead
+/// - Validates downloaded images via `ImageIO` to reject corrupt files, 1×1 pixels, and tiny UI icons
+public enum ArticleHTMLSanitizer {
+    private static let chromeSelectors: [String] = [
+        "script", "style", "noscript", "template", "iframe", "object", "embed",
+        "nav", "footer", "aside", "form", "button", "input", "select", "textarea", "label", "dialog", "menu",
+        "svg", "canvas",
+        "[hidden]", "[aria-hidden=true]",
+        "[role=navigation]", "[role=banner]", "[role=complementary]", "[role=button]", "[role=menu]", "[role=dialog]",
+        "[class*=toc]", "[class*=table-of-contents]", "[class*=share]", "[class*=social]",
+        "[class*=newsletter]", "[class*=subscribe]", "[class*=related]", "[class*=breadcrumb]",
+        "[class*=cookie]", "[class*=modal]", "[class*=popup]", "[class*=sidebar]", "[class*=toolbar]",
+        "[class*=sr-only]", "[class*=visually-hidden]",
+        "[id*=toc]", "[id*=table-of-contents]", "[id*=comments]", "[id*=sidebar]"
+    ]
+
+    private static let allowedAttributesByTag: [String: Set<String>] = [
+        "a": ["href", "title"],
+        "img": ["src", "alt", "title"],
+        "th": ["colspan", "rowspan"],
+        "td": ["colspan", "rowspan"],
+        "ol": ["start"],
+        "code": ["class"]
+    ]
+
+    private static let ignoredImageKeywords = [
+        "logo", "icon", "avatar", "badge", "emoji", "spinner", "loader", "pixel", "spacer", "1x1", "favicon"
+    ]
+
+    /// Pre-cleans raw HTML before Readability or cleans Readability output into pure semantic article HTML.
+    public static func cleanDocument(_ doc: Document, articleTitle: String) throws {
+        for selector in chromeSelectors {
+            _ = try? doc.select(selector).remove()
+        }
+        try doc.select("picture source").remove()
+        try stripAllNoiseAttributes(in: doc)
+        try removeDuplicateTitleHeading(in: doc, articleTitle: articleTitle)
+        try removeEmptyContainers(in: doc)
+    }
+
+    /// Validates that downloaded bytes decode as a real raster image large enough to be article media
+    /// (not a corrupt WebP, HTML error response, tracking pixel, or tiny UI icon).
+    public static func isValidArticleImage(data: Data, url: URL) -> Bool {
+        guard data.count >= 1_024, data.count <= 8_000_000 else { return false }
+
+        let filename = url.lastPathComponent.lowercased()
+        if ignoredImageKeywords.contains(where: { filename.contains($0) }) {
+            return false
+        }
+
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else {
+            return false
+        }
+
+        // Reject tiny icons/avatars/spacers while allowing wide banners/diagrams
+        guard width >= 160, height >= 90 else { return false }
+        return true
+    }
+
+    private static func stripAllNoiseAttributes(in doc: Document) throws {
+        guard let body = doc.body() else { return }
+        let allElements = try body.getAllElements()
+        for element in allElements.array() {
+            let tag = element.tagName().lowercased()
+            let allowed = allowedAttributesByTag[tag] ?? []
+            guard let attrs = element.getAttributes() else { continue }
+            for attr in attrs.asList() {
+                let key = attr.getKey().lowercased()
+                if key == "class", tag == "figure", attr.getValue() == "tb-hero" {
+                    continue
+                }
+                if !allowed.contains(key) {
+                    try element.removeAttr(attr.getKey())
+                }
+            }
+        }
+    }
+
+    private static func removeDuplicateTitleHeading(in doc: Document, articleTitle: String) throws {
+        guard let body = doc.body() else { return }
+        let normalizedTitle = normalizeForComparison(articleTitle)
+        let titleTokens = significantWords(from: normalizedTitle)
+        guard !normalizedTitle.isEmpty else { return }
+
+        let headings = try body.select("h1, h2").array().prefix(2)
+        for heading in headings {
+            let text = normalizeForComparison((try? heading.text()) ?? "")
+            guard !text.isEmpty else { continue }
+            let headingTokens = significantWords(from: text)
+            let overlapCount = headingTokens.intersection(titleTokens).count
+            let highWordOverlap = !headingTokens.isEmpty && Double(overlapCount) / Double(headingTokens.count) >= 0.6
+
+            if text == normalizedTitle || normalizedTitle.contains(text) || text.contains(normalizedTitle) || highWordOverlap {
+                try heading.remove()
+                break
+            }
+        }
+    }
+
+    private static func significantWords(from normalized: String) -> Set<String> {
+        Set(normalized.split(separator: " ").map(String.init).filter { $0.count >= 3 })
+    }
+
+    private static func removeEmptyContainers(in doc: Document) throws {
+        guard let body = doc.body() else { return }
+        let candidates = try body.select("div, section, p, span, figure, ul, ol").array().reversed()
+        for element in candidates {
+            let hasMedia = ((try? element.select("img, pre, code, table, hr").isEmpty()) == false)
+            let text = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !hasMedia && text.isEmpty {
+                try? element.remove()
+            }
+        }
+    }
+
+    private static func normalizeForComparison(_ value: String) -> String {
+        value.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9 ]", with: "", options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+    }
+}

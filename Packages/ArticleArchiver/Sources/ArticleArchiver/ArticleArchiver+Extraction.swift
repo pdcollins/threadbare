@@ -62,43 +62,46 @@ extension ArticleArchiver {
 
     func localizeHTML(
         html: String,
-        baseURL: URL,
-        storyID: Int,
-        heroImageURL: URL?,
-        settings: DownloadSettings
+        context: LocalizationContext
     ) async throws -> LocalizedHTMLResult {
-        let doc = try SwiftSoup.parse(html, baseURL.absoluteString)
-        try doc.select("script, style, nav, footer, aside, iframe, noscript, form").remove()
-        try doc.select("picture source").remove()
+        let doc = try SwiftSoup.parse(html, context.baseURL.absoluteString)
+        // Remove all non-article UI chrome, buttons, inline SVGs, inline styles, and duplicate titles
+        try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: context.articleTitle)
 
         var totalImageBytes: Int64 = 0
         var downloadedSources = Set<String>()
         let images = try doc.select("img")
 
         for (index, img) in images.array().prefix(30).enumerated() {
-            guard let resolvedURL = Self.resolveBestImageURL(for: img, baseURL: baseURL) else { continue }
+            guard let resolvedURL = Self.resolveBestImageURL(for: img, baseURL: context.baseURL) else {
+                try? img.remove()
+                continue
+            }
             downloadedSources.insert(resolvedURL.absoluteString)
             if let (filename, bytes) = await downloadLocalImage(
                 from: resolvedURL,
-                storyID: storyID,
+                storyID: context.storyID,
                 stem: "img_\(index)",
-                settings: settings
+                settings: context.settings
             ) {
                 try img.attr("src", filename)
                 try img.removeAttr("srcset")
                 try img.removeAttr("sizes")
                 try img.removeAttr("loading")
                 totalImageBytes += bytes
+            } else {
+                // Remove failed/tiny/icon images so Reader Mode never shows broken placeholders
+                try? img.remove()
             }
         }
 
-        if let heroImageURL,
+        if let heroImageURL = context.heroImageURL,
            !downloadedSources.contains(heroImageURL.absoluteString),
            let (heroFile, heroBytes) = await downloadLocalImage(
                from: heroImageURL,
-               storyID: storyID,
+               storyID: context.storyID,
                stem: "hero",
-               settings: settings
+               settings: context.settings
            ) {
             try doc.body()?.prepend("<figure class=\"tb-hero\"><img src=\"\(heroFile)\" alt=\"\" /></figure>")
             totalImageBytes += heroBytes
@@ -117,8 +120,9 @@ extension ArticleArchiver {
     ) async -> (filename: String, bytes: Int64)? {
         let req = makeRequest(url: imgURL, settings: settings, timeout: 10)
         guard let (imgData, imgResponse) = try? await session.data(for: req),
-              imgData.count >= 512,
-              imgData.count <= 6_000_000 else {
+              let http = imgResponse as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              ArticleHTMLSanitizer.isValidArticleImage(data: imgData, url: imgURL) else {
             return nil
         }
         let ext = Self.imageFileExtension(mimeType: imgResponse.mimeType, url: imgURL)

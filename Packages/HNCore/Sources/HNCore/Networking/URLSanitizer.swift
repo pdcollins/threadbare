@@ -23,4 +23,66 @@ public enum URLSanitizer {
         components.queryItems = filtered.isEmpty ? nil : filtered
         return components.url ?? url
     }
+
+    /// Deterministic positive integer ID for non-HN URLs (embedded links & Share Extension items)
+    /// using 64-bit FNV-1a so cached archives remain addressable across app launches.
+    public static func stableSyntheticID(for url: URL) -> Int {
+        let canonical = sanitize(url).absoluteString
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in canonical.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        // Keep synthetic IDs cleanly separated from HN's real item ID range (~1..99_999_999)
+        return Int(hash % 800_000_000) + 100_000_000
+    }
+}
+
+/// Extracts external article URLs embedded in Hacker News post bodies (`story.textHTML`),
+/// such as multi-source news threads or Show/Ask HN posts referencing outside writeups.
+public enum EmbeddedLinkExtractor {
+    public static func extractArticleLinks(
+        from textHTML: String?,
+        excluding primaryURL: URL? = nil,
+        maxCount: Int = 4
+    ) -> [URL] {
+        guard let textHTML, !textHTML.isEmpty else { return [] }
+
+        let decoded = textHTML
+            .replacingOccurrences(of: "&#x2F;", with: "/")
+            .replacingOccurrences(of: "&amp;", with: "&")
+
+        var candidates: [URL] = []
+        let hrefPattern = #"href=["'](https?://[^"']+)["']"#
+        let barePattern = #"https?://[^\s<>"')\]}>]+"#
+
+        for pattern in [hrefPattern, barePattern] {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { continue }
+            let range = NSRange(decoded.startIndex..<decoded.endIndex, in: decoded)
+            for match in regex.matches(in: decoded, range: range) {
+                let captureIndex = match.numberOfRanges > 1 ? 1 : 0
+                guard let swiftRange = Range(match.range(at: captureIndex), in: decoded) else { continue }
+                let raw = String(decoded[swiftRange])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)"))
+                if let url = URL(string: raw) {
+                    candidates.append(URLSanitizer.sanitize(url))
+                }
+            }
+        }
+
+        let excludedCanonical = primaryURL.map { URLSanitizer.sanitize($0).absoluteString.lowercased() }
+        var seen = Set<String>()
+        var results: [URL] = []
+
+        for url in candidates {
+            guard let host = url.host?.lowercased(),
+                  host != "news.ycombinator.com",
+                  !host.hasSuffix(".ycombinator.com") else { continue }
+            let key = url.absoluteString.lowercased()
+            guard key != excludedCanonical, seen.insert(key).inserted else { continue }
+            results.append(url)
+            if results.count >= maxCount { break }
+        }
+        return results
+    }
 }

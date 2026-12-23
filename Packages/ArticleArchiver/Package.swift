@@ -28,7 +28,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ArticleArchiverTests",
-            dependencies: ["ArticleArchiver", "HNCore", "OfflineStorage"]
+            dependencies: ["ArticleArchiver", "HNCore", "OfflineStorage", "SwiftSoup"]
         )
     ]
 )
