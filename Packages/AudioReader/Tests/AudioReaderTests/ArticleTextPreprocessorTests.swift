@@ -24,3 +24,9 @@ import Testing
     #expect(normal < fast)
     #expect(fast <= AVSpeechUtteranceMaximumSpeechRate)
 }
+
+@Test func stripsHTMLTagsAndEntitiesForSelfPosts() {
+    let html = "<p>What&#x27;s your favorite &amp; cleanest setup?</p><p>Visit <a href=\"https://example.com\">example</a>.</p>"
+    let paragraphs = ArticleTextPreprocessor.paragraphsForSpeech(from: html)
+    #expect(paragraphs == ["What's your favorite & cleanest setup?", "Visit example."])
+}

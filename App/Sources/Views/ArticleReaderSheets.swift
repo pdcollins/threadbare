@@ -1,9 +1,25 @@
 import HNCore
 import SwiftUI
+import UIKit
+
+struct ShareSheetPayload: Identifiable {
+    let id = UUID()
+    let items: [Any]
+}
+
+struct ActivityShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
 
 struct ArticlePaywallBanner: View {
     let articleURL: URL?
-    let onOpenSafari: (URL) -> Void
+    let onOpenInBrowser: (URL) -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -12,7 +28,7 @@ struct ArticlePaywallBanner: View {
                 .font(.caption).lineLimit(2)
             Spacer()
             if let articleURL {
-                Button("Safari") { onOpenSafari(articleURL) }
+                Button("Browser") { onOpenInBrowser(articleURL) }
                     .font(.caption.bold()).buttonStyle(.bordered).controlSize(.mini)
             }
         }
@@ -112,7 +128,7 @@ struct ArticleOfflineFallbackView: View {
     let story: Story
     let isOfflineError: Bool
     let onRetry: () -> Void
-    let onOpenSafari: (URL) -> Void
+    let onOpenInBrowser: (URL) -> Void
 
     var body: some View {
         ScrollView {
@@ -136,7 +152,7 @@ struct ArticleOfflineFallbackView: View {
                         .foregroundStyle(.secondary)
                     Text(isOfflineError ? "Article Unavailable Offline" : "Couldn't Extract Clean Reader View")
                         .font(.headline)
-                    Text("You can retry fetching the article or open the original page directly in Safari.")
+                    Text("You can retry fetching the article or open the original page in your browser.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -144,7 +160,7 @@ struct ArticleOfflineFallbackView: View {
                         Button("Retry Download", action: onRetry)
                             .buttonStyle(.borderedProminent)
                         if let articleURL = story.url {
-                            Button("Open in Safari") { onOpenSafari(articleURL) }
+                            Button("Open in Browser") { onOpenInBrowser(articleURL) }
                                 .buttonStyle(.bordered)
                         }
                     }

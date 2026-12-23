@@ -82,16 +82,28 @@ public final class AudioReaderController: NSObject, AVSpeechSynthesizerDelegate 
         }
     }
 
-    public func cyclePlaybackSpeed() {
-        if let idx = Self.speedPresets.firstIndex(where: { abs($0 - playbackSpeedMultiplier) < 0.05 }) {
-            let nextIndex = (idx + 1) % Self.speedPresets.count
-            playbackSpeedMultiplier = Self.speedPresets[nextIndex]
-        } else {
-            playbackSpeedMultiplier = 1.0
-        }
+    public func setPlaybackSpeed(_ multiplier: Float) {
+        playbackSpeedMultiplier = multiplier
         if isPlaying {
             synthesizer.stopSpeaking(at: .immediate)
             speakCurrentParagraph()
+        }
+    }
+
+    public func selectVoice(_ identifier: String?) {
+        selectedVoiceIdentifier = identifier
+        if isPlaying {
+            synthesizer.stopSpeaking(at: .immediate)
+            speakCurrentParagraph()
+        }
+    }
+
+    public func cyclePlaybackSpeed() {
+        if let idx = Self.speedPresets.firstIndex(where: { abs($0 - playbackSpeedMultiplier) < 0.05 }) {
+            let nextIndex = (idx + 1) % Self.speedPresets.count
+            setPlaybackSpeed(Self.speedPresets[nextIndex])
+        } else {
+            setPlaybackSpeed(1.0)
         }
     }
 

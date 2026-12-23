@@ -25,15 +25,12 @@ struct ArticleReaderView: View {
     @State private var archive: ArchivedArticle?
     @State private var storyDirectory: URL?
     @State private var currentStatus: OfflineStatus = .notDownloaded
-    @State private var epubURL: URL?
-    @State private var markdownExportText: String = ""
+    @State private var sharePayload: ShareSheetPayload?
     @State private var isDownloading = false
-    @State private var isPolishingOffline = false
     @State private var downloadFailedOffline = false
     @State private var showThemeSheet = false
     @State private var showHighlightSheet = false
     @State private var tappedLinkURL: URL?
-    @State private var safariSheetURL: URL?
     @State private var expandedImage: ExpandedImageItem?
     @State private var embeddedLinks: [URL] = []
     @State private var embeddedArchives: [URL: ArchivedArticle] = [:]
@@ -66,10 +63,13 @@ struct ArticleReaderView: View {
         }
         .sheet(isPresented: $showThemeSheet) { ReaderThemeSheet() }
         .sheet(isPresented: $showHighlightSheet) {
-            HighlightComposerSheet(storyID: story.id) { await refreshMarkdownExport() }
+            HighlightComposerSheet(storyID: story.id) {}
         }
         .sheet(item: $tappedLinkURL) { linkURL in LinkedArticleReaderSheet(url: linkURL) }
-        .sheet(item: $safariSheetURL) { url in SafariSheetView(url: url).ignoresSafeArea() }
+        .sheet(item: $sharePayload) { payload in
+            ActivityShareSheet(items: payload.items)
+                .presentationDetents([.medium, .large])
+        }
         .fullScreenCover(item: $expandedImage) { imageItem in ImageLightboxView(item: imageItem) }
         .task(id: story.id) { await loadOrDownloadOnTheFly() }
     }
@@ -79,49 +79,65 @@ struct ArticleReaderView: View {
         Button {
             let text = archive?.plainText ?? story.textHTML ?? story.title
             audioReader.play(storyTitle: story.title, plainText: text)
-        } label: { Label("Listen Offline", systemImage: "headphones") }
+        } label: { Label("Listen", systemImage: "headphones") }
 
         Button {
             let text = archive?.plainText ?? story.textHTML ?? story.title
             audioReader.enqueue(storyTitle: story.title, plainText: text)
         } label: { Label("Add to Audio Queue", systemImage: "text.badge.plus") }
 
+        Divider()
+
         Button { showThemeSheet = true } label: { Label("Typography & Theme", systemImage: "textformat.size") }
         Button { showHighlightSheet = true } label: { Label("Save Highlight / Note", systemImage: "highlighter") }
 
-        if let pdfURL = cachedPDFURL {
-            ShareLink(item: pdfURL) { Label("Send PDF to Apple Books", systemImage: "book") }
-        } else if let epubURL {
-            ShareLink(item: epubURL) { Label("Send EPUB to Apple Books", systemImage: "book") }
-        } else {
-            Button { Task { await prepareEPUB() } } label: { Label("Export to Apple Books (EPUB)", systemImage: "book") }
-        }
+        Divider()
 
-        ShareLink(item: markdownExportText) { Label("Export as Markdown", systemImage: "doc.plaintext") }
-
-        if archive != nil && ArticleIntelligenceCleaner.availability.isAvailable {
-            Button {
-                Task { await polishOfflineWithIntelligence() }
-            } label: {
-                Label(
-                    isPolishingOffline ? "Processing Offline..." : "Process Offline with Apple Intelligence",
-                    systemImage: "sparkles"
-                )
+        Menu {
+            if let articleURL = story.url {
+                Button {
+                    sharePayload = ShareSheetPayload(items: [articleURL])
+                } label: {
+                    Label("Share Article Link", systemImage: "link")
+                }
             }
-            .disabled(isPolishingOffline)
+            Button {
+                sharePayload = ShareSheetPayload(items: [story.hackerNewsWebURL])
+            } label: {
+                Label("Share Hacker News Link", systemImage: "bubble.left.and.bubble.right")
+            }
+
+            Divider()
+
+            Button {
+                Task { await exportToBooks() }
+            } label: {
+                Label("Export to Books", systemImage: "book")
+            }
+
+            Button {
+                Task { await exportMarkdown() }
+            } label: {
+                Label("Export as Markdown", systemImage: "doc.plaintext")
+            }
+        } label: {
+            Label("Share & Export", systemImage: "square.and.arrow.up")
         }
+
+        Divider()
 
         if let articleURL = story.url {
-            Button { Task { await downloadOnDemand() } } label: {
-                Label(archive == nil ? "Download for Offline" : "Re-extract Clean Reader", systemImage: "arrow.down.circle")
+            Button { openURL(articleURL) } label: {
+                Label("Open Article in Browser", systemImage: "safari")
             }
-            Button { safariSheetURL = articleURL } label: { Label("Open Original in In-App Safari", systemImage: "safari") }
         }
-        Button { openURL(story.hackerNewsWebURL) } label: { Label("Open on HN to Vote / Reply", systemImage: "arrow.up.right.square") }
+        Button { openURL(story.hackerNewsWebURL) } label: {
+            Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square")
+        }
     }
 
     private var paywallBanner: some View {
-        ArticlePaywallBanner(articleURL: story.url) { safariSheetURL = $0 }
+        ArticlePaywallBanner(articleURL: story.url) { openURL($0) }
     }
 
     @ViewBuilder
@@ -182,7 +198,7 @@ struct ArticleReaderView: View {
                 story: story,
                 isOfflineError: downloadFailedOffline,
                 onRetry: { Task { await downloadOnDemand() } },
-                onOpenSafari: { safariSheetURL = $0 }
+                onOpenInBrowser: { openURL($0) }
             )
         }
     }
@@ -191,14 +207,13 @@ struct ArticleReaderView: View {
 private extension ArticleReaderView {
     func loadOrDownloadOnTheFly() async {
         currentStatus = story.offlineStatus
-        epubURL = nil
+        sharePayload = nil
         downloadFailedOffline = false
         embeddedLinks = EmbeddedLinkExtractor.extractArticleLinks(from: story.textHTML, excluding: story.url)
         archive = try? await container.repository.fetchArchive(storyID: story.id)
         storyDirectory = try? await container.fileStore.storyDirectory(for: story.id)
         selectDefaultViewMode()
         await refreshEmbeddedArchives()
-        await refreshMarkdownExport()
         try? await container.repository.markRead(storyID: story.id)
         container.schedulePredictivePrefetch(afterReading: story)
 
@@ -264,22 +279,13 @@ private extension ArticleReaderView {
         }
     }
 
-    func polishOfflineWithIntelligence() async {
-        guard !isPolishingOffline else { return }
-        isPolishingOffline = true
-        defer { isPolishingOffline = false }
-        if let polished = await container.polishCachedArticleOffline(storyID: story.id) {
-            archive = polished
-        }
-    }
-
     func handleReaderLinkTap(_ url: URL) {
         let host = url.host?.lowercased() ?? ""
-        let openDirectlyInSafari = url == story.url
+        let openExternally = url == story.url
             || ["youtube.com", "youtu.be", "vimeo.com", "x.com", "twitter.com", "codepen.io", "observablehq.com", "figma.com"]
                 .contains { host.contains($0) }
-        if openDirectlyInSafari {
-            safariSheetURL = url
+        if openExternally {
+            openURL(url)
         } else {
             tappedLinkURL = url
         }
@@ -298,7 +304,12 @@ private extension ArticleReaderView {
         }
     }
 
-    func prepareEPUB() async {
+    func exportToBooks() async {
+        if let pdfURL = cachedPDFURL {
+            sharePayload = ShareSheetPayload(items: [pdfURL])
+            return
+        }
+
         let html: String
         if let archive, let dir = storyDirectory, let path = archive.readerHTMLPath,
            let cached = try? String(contentsOf: dir.appendingPathComponent(path), encoding: .utf8) {
@@ -306,17 +317,21 @@ private extension ArticleReaderView {
         } else {
             html = story.textHTML ?? "<p>Offline article</p>"
         }
-        epubURL = try? EPUBBuilder().buildEPUB(
+
+        if let epubURL = try? EPUBBuilder().buildEPUB(
             story: story,
             articleHTML: html,
             comments: comments,
             mediaDirectory: storyDirectory,
             outputDirectory: FileManager.default.temporaryDirectory
-        )
+        ) {
+            sharePayload = ShareSheetPayload(items: [epubURL])
+        }
     }
 
-    func refreshMarkdownExport() async {
+    func exportMarkdown() async {
         let storyHighlights = (try? await container.repository.fetchHighlights(storyID: story.id)) ?? []
-        markdownExportText = MarkdownExporter().exportNotes(story: story, highlights: storyHighlights)
+        let markdown = MarkdownExporter().exportNotes(story: story, highlights: storyHighlights)
+        sharePayload = ShareSheetPayload(items: [markdown])
     }
 }

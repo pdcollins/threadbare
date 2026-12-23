@@ -21,6 +21,7 @@ struct LinkedArticleReaderSheet: View {
 
     @Environment(AppContainer.self) private var container
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     @State private var archive: ArchivedArticle?
     @State private var directory: URL?
@@ -83,8 +84,8 @@ struct LinkedArticleReaderSheet: View {
                     } description: {
                         Text("This page may require login or JavaScript rendering.")
                     } actions: {
-                        Button("Open in In-App Safari") {
-                            fallbackToSafari = true
+                        Button("Open in Browser") {
+                            openURL(url)
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -98,9 +99,9 @@ struct LinkedArticleReaderSheet: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        fallbackToSafari = true
+                        openURL(url)
                     } label: {
-                        Label("Open in Safari", systemImage: "safari")
+                        Label("Open in Browser", systemImage: "safari")
                     }
                 }
             }

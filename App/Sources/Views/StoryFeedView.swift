@@ -111,7 +111,7 @@ struct StoryFeedView: View {
             .accessibilityAction(named: story.isBookmarked ? "Remove Bookmark" : "Bookmark Story") {
                 Task { await toggleBookmark(story) }
             }
-            .accessibilityAction(named: "Listen Offline") {
+            .accessibilityAction(named: "Listen") {
                 Task { await listenToStory(story) }
             }
     }
@@ -148,15 +148,15 @@ struct StoryFeedView: View {
             Label(story.isBookmarked ? "Remove Bookmark" : "Bookmark", systemImage: story.isBookmarked ? "bookmark.slash" : "bookmark")
         }
         Button { Task { await listenToStory(story) } } label: {
-            Label("Listen Offline", systemImage: "headphones")
+            Label("Listen", systemImage: "headphones")
         }
         Divider()
         ShareLink(item: shareURL) { Label("Share Link", systemImage: "square.and.arrow.up") }
         Button { UIPasteboard.general.url = shareURL } label: { Label("Copy Link", systemImage: "doc.on.doc") }
         if let articleURL = story.url {
-            Button { openURL(articleURL) } label: { Label("Open in Safari", systemImage: "safari") }
+            Button { openURL(articleURL) } label: { Label("Open Article in Browser", systemImage: "safari") }
         }
-        Button { openURL(story.hackerNewsWebURL) } label: { Label("Open on Hacker News", systemImage: "arrow.up.right.square") }
+        Button { openURL(story.hackerNewsWebURL) } label: { Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square") }
         if let domain = story.domain, !domain.isEmpty {
             Divider()
             Button(role: .destructive) { muteDomain(domain) } label: { Label("Mute \(domain)", systemImage: "eye.slash") }
