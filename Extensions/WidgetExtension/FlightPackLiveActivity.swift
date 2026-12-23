@@ -19,6 +19,7 @@ struct FlightPackLiveActivityWidget: Widget {
                     Spacer()
                     Text("\(context.state.completedStories)/\(context.state.totalStories)")
                         .font(.caption.monospacedDigit())
+                        .lineLimit(1)
                 }
                 ProgressView(
                     value: Double(context.state.completedStories),
@@ -33,8 +34,9 @@ struct FlightPackLiveActivityWidget: Widget {
             .padding()
         } dynamicIsland: { context in
             let isProcessing = context.state.currentTitle.hasPrefix("Processing")
-            let iconName = isProcessing ? "sparkles" : "arrow.down.circle.fill"
+            let iconName = isProcessing ? "sparkles" : "arrow.down"
             let accentColor: Color = isProcessing ? .blue : .orange
+            let fraction = Double(context.state.completedStories) / Double(max(1, context.state.totalStories))
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -45,6 +47,7 @@ struct FlightPackLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     Text("\(context.state.completedStories)/\(context.state.totalStories)")
                         .font(.caption.monospacedDigit())
+                        .lineLimit(1)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -59,13 +62,37 @@ struct FlightPackLiveActivityWidget: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: iconName).foregroundStyle(accentColor)
+                Image(systemName: iconName)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(accentColor)
             } compactTrailing: {
-                Text("\(context.state.completedStories)/\(context.state.totalStories)")
-                    .font(.caption2.monospacedDigit())
+                DynamicIslandProgressRing(progress: fraction, tint: accentColor)
             } minimal: {
-                Image(systemName: iconName).foregroundStyle(accentColor)
+                DynamicIslandProgressRing(progress: fraction, symbolName: iconName, tint: accentColor)
             }
         }
+    }
+}
+
+private struct DynamicIslandProgressRing: View {
+    let progress: Double
+    var symbolName: String?
+    let tint: Color
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(tint.opacity(0.28), lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: min(1, max(0.05, progress)))
+                .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            if let symbolName {
+                Image(systemName: symbolName)
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(tint)
+            }
+        }
+        .frame(width: 20, height: 20)
     }
 }
