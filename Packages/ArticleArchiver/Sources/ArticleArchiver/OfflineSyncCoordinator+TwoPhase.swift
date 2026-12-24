@@ -40,8 +40,10 @@ extension OfflineSyncCoordinator {
                     allowsExpensiveNetworkAccess: !settings.wifiOnly,
                     allowsConstrainedNetworkAccess: !settings.respectLowDataMode
                 )
+                let mutedSet = Set(settings.mutedDomains.map { $0.lowercased() })
                 let filtered = fetched.filter { story in
-                    (!settings.hideReadStories || !story.isRead) && !story.offlineStatus.isAvailableOffline
+                    let isMuted = story.domain.map { mutedSet.contains($0.lowercased()) } ?? false
+                    return !isMuted && (!settings.hideReadStories || !story.isRead) && !story.offlineStatus.isAvailableOffline
                 }
                 targets.append(contentsOf: filtered)
             }
@@ -145,73 +147,60 @@ extension OfflineSyncCoordinator {
         var processedCount = 0
 
         for (index, item) in stagedItems.enumerated() {
-            let canContinue: Bool
-            if Task.isCancelled {
-                canContinue = false
-            } else if let check = canContinueProcessing {
-                canContinue = await check()
-            } else {
-                canContinue = true
-            }
-            if !canContinue {
-                let remaining = stagedItems.count - index
-                await onProgress?(SyncProgress(
-                    phase: .downloadedAwaitingForeground,
-                    completed: index,
-                    total: stagedItems.count,
-                    currentTitle: "\(remaining) \(remaining == 1 ? "post" : "posts") ready to format when reopened"
-                ))
+            guard await canContinueOfflineWork(check: canContinueProcessing) else {
+                await reportAwaitingForeground(completed: index, total: stagedItems.count, onProgress: onProgress)
                 return (processedCount, true)
             }
-            await onProgress?(SyncProgress(
-                phase: .processing,
-                completed: index,
-                total: stagedItems.count,
-                currentTitle: item.story.title,
-                storyID: item.story.id,
-                storyStage: .processing(progress: 0.25)
-            ))
-            let ticker = Task {
-                for step in [0.55, 0.82] {
-                    try? await Task.sleep(for: .milliseconds(550))
-                    guard !Task.isCancelled else { return }
-                    await onProgress?(SyncProgress(
-                        phase: .processing,
-                        completed: index,
-                        total: stagedItems.count,
-                        currentTitle: item.story.title,
-                        storyID: item.story.id,
-                        storyStage: .processing(progress: step),
-                        isStoryStageTickOnly: true
-                    ))
-                }
-            }
-            let outcome = await processSingleStagedItem(item, settings: settings, allowWebArchive: allowWebArchive)
-            ticker.cancel()
-            await ticker.value
+            let outcome = await processStagedQueueEntry(
+                StagedQueueEntryContext(item: item, index: index, total: stagedItems.count, settings: settings, allowWebArchive: allowWebArchive),
+                onProgress: onProgress
+            )
             if outcome == .paused {
-                let remaining = stagedItems.count - index
-                await onProgress?(SyncProgress(
-                    phase: .downloadedAwaitingForeground,
-                    completed: index,
-                    total: stagedItems.count,
-                    currentTitle: "\(remaining) \(remaining == 1 ? "post" : "posts") ready to format when reopened"
-                ))
+                await reportAwaitingForeground(completed: index, total: stagedItems.count, onProgress: onProgress)
                 return (processedCount, true)
             }
-            if outcome == .succeeded {
-                processedCount += 1
-            }
-            await onProgress?(SyncProgress(
-                phase: .processing,
-                completed: index + 1,
-                total: stagedItems.count,
-                currentTitle: item.story.title,
-                storyID: item.story.id,
-                storyStage: nil
-            ))
+            if outcome == .succeeded { processedCount += 1 }
         }
         return (processedCount, false)
+    }
+
+    private struct StagedQueueEntryContext: Sendable {
+        let item: StagedStoryItem
+        let index: Int
+        let total: Int
+        let settings: DownloadSettings
+        let allowWebArchive: Bool
+    }
+
+    private func processStagedQueueEntry(
+        _ ctx: StagedQueueEntryContext,
+        onProgress: (@Sendable (SyncProgress) async -> Void)?
+    ) async -> StagedProcessOutcome {
+        await onProgress?(SyncProgress(
+            phase: .processing, completed: ctx.index, total: ctx.total,
+            currentTitle: ctx.item.story.title, storyID: ctx.item.story.id, storyStage: .processing(progress: 0.25)
+        ))
+        let ticker = Task {
+            for step in [0.55, 0.82] {
+                try? await Task.sleep(for: .milliseconds(550))
+                guard !Task.isCancelled else { return }
+                await onProgress?(SyncProgress(
+                    phase: .processing, completed: ctx.index, total: ctx.total,
+                    currentTitle: ctx.item.story.title, storyID: ctx.item.story.id,
+                    storyStage: .processing(progress: step), isStoryStageTickOnly: true
+                ))
+            }
+        }
+        let outcome = await processSingleStagedItem(ctx.item, settings: ctx.settings, allowWebArchive: ctx.allowWebArchive)
+        ticker.cancel()
+        await ticker.value
+        if outcome != .paused {
+            await onProgress?(SyncProgress(
+                phase: .processing, completed: ctx.index + 1, total: ctx.total,
+                currentTitle: ctx.item.story.title, storyID: ctx.item.story.id, storyStage: nil
+            ))
+        }
+        return outcome
     }
 }
 
@@ -238,9 +227,10 @@ extension OfflineSyncCoordinator {
         var immediatePDF = false
 
         if let articleURL = story.url {
-            if let outcome = try? await archiver.fetchRawURL(
-                articleURL, storyID: story.id, fallbackTitle: story.title, settings: settings
-            ) {
+            do {
+                let outcome = try await archiver.fetchRawURL(
+                    articleURL, storyID: story.id, fallbackTitle: story.title, settings: settings
+                )
                 switch outcome {
                 case .stagedHTML:
                     hasStagedPrimary = true
@@ -252,8 +242,11 @@ extension OfflineSyncCoordinator {
                 case .unavailable(let status):
                     try? await repository.updateOfflineStatus(storyID: story.id, status: status)
                 }
-            } else {
-                try? await repository.updateOfflineStatus(storyID: story.id, status: .failed)
+            } catch is CancellationError {
+                try? await repository.updateOfflineStatus(storyID: story.id, status: .notDownloaded)
+            } catch {
+                let nextStatus: OfflineStatus = Task.isCancelled ? .notDownloaded : .failed
+                try? await repository.updateOfflineStatus(storyID: story.id, status: nextStatus)
             }
         }
 

@@ -101,6 +101,9 @@ public final class ReadabilityBridge {
         if let existingTask = readyTask {
             return try await existingTask.value
         }
+        let onReset: @MainActor () -> Void = { [weak self] in
+            self?.resetWebView()
+        }
         let task = Task<WKWebView, Error> { @MainActor in
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
@@ -113,46 +116,70 @@ public final class ReadabilityBridge {
             config.userContentController.addUserScript(userScript)
 
             let webView = WKWebView(frame: .zero, configuration: config)
-            let delegate = BlankPageLoadDelegate()
+            let delegate = BlankPageLoadDelegate(onProcessTerminated: onReset)
             webView.navigationDelegate = delegate
             self.reusableWebView = webView
             self.loadDelegate = delegate
 
             webView.loadHTMLString("<!doctype html><html><head></head><body></body></html>", baseURL: nil)
-            try await delegate.waitUntilFinished()
-            self.loadDelegate = nil
+            try await delegate.waitUntilFinished(timeoutSeconds: 10)
             return webView
         }
         self.readyTask = task
         do {
             return try await task.value
         } catch {
-            self.readyTask = nil
-            self.reusableWebView = nil
-            self.loadDelegate = nil
+            resetWebView()
             throw error
         }
+    }
+
+    private func resetWebView() {
+        readyTask?.cancel()
+        readyTask = nil
+        reusableWebView?.stopLoading()
+        reusableWebView?.navigationDelegate = nil
+        reusableWebView = nil
+        loadDelegate = nil
     }
 }
 
 @MainActor
 private final class BlankPageLoadDelegate: NSObject, WKNavigationDelegate {
     private var continuation: CheckedContinuation<Void, Error>?
+    private var timeoutTask: Task<Void, Never>?
+    private let onProcessTerminated: () -> Void
 
-    func waitUntilFinished() async throws {
+    init(onProcessTerminated: @escaping () -> Void) {
+        self.onProcessTerminated = onProcessTerminated
+    }
+
+    func waitUntilFinished(timeoutSeconds: UInt64) async throws {
         try await withCheckedThrowingContinuation { cont in
             self.continuation = cont
+            self.timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
+                self?.finish(with: URLError(.timedOut))
+            }
         }
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        continuation?.resume()
+    private func finish(with error: Error? = nil) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        guard let pending = continuation else { return }
         continuation = nil
+        if let error { pending.resume(throwing: error) } else { pending.resume() }
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        continuation?.resume(throwing: error)
-        continuation = nil
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish() }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(with: error) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(with: error)
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finish(with: URLError(.networkConnectionLost))
+        onProcessTerminated()
     }
 }
 
@@ -168,21 +195,39 @@ internal final class WebArchiveCaptureHost {
     private var cachedRuleList: WKContentRuleList?
     private var hasAttemptedRuleCompile = false
     private var isCapturing = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
 
-    func capture(url: URL, stripTrackers: Bool) async throws -> Data {
-        await acquireSlot()
+    func capture(
+        url: URL,
+        stripTrackers: Bool,
+        allowsExpensiveNetworkAccess: Bool = true,
+        allowsConstrainedNetworkAccess: Bool = true
+    ) async throws -> Data {
+        try Task.checkCancellation()
+        try await acquireSlot()
         defer { releaseSlot() }
+        try Task.checkCancellation()
 
         let webView = await ensureWebView(stripTrackers: stripTrackers)
-        let delegate = NavigationCompletionDelegate()
+        let delegate = NavigationCompletionDelegate { [weak self] in
+            if stripTrackers {
+                self?.webViewWithBlocker = nil
+            } else {
+                self?.webViewPlain = nil
+            }
+        }
         webView.navigationDelegate = delegate
-        webView.load(URLRequest(url: url))
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
+        request.allowsConstrainedNetworkAccess = allowsConstrainedNetworkAccess
+        webView.load(request)
         defer {
             webView.stopLoading()
             webView.navigationDelegate = nil
+            webView.loadHTMLString("", baseURL: nil)
         }
         try await delegate.waitForLoad(timeoutSeconds: 15)
+        try Task.checkCancellation()
 
         // Reject blank/failed navigations so we never persist an empty `.webarchive`.
         guard let loadedURL = webView.url, loadedURL.absoluteString != "about:blank" else {
@@ -206,20 +251,38 @@ internal final class WebArchiveCaptureHost {
         return archiveData
     }
 
-    private func acquireSlot() async {
+    private func acquireSlot() async throws {
         guard isCapturing else {
             isCapturing = true
             return
         }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                self.waiters.append((id: waiterID, continuation: continuation))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelWaiter(id: waiterID)
+            }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        if let index = waiters.firstIndex(where: { $0.id == id }) {
+            let waiter = waiters.remove(at: index)
+            waiter.continuation.resume(throwing: CancellationError())
         }
     }
 
     private func releaseSlot() {
         if !waiters.isEmpty {
             let next = waiters.removeFirst()
-            next.resume()
+            next.continuation.resume()
         } else {
             isCapturing = false
         }
@@ -254,15 +317,28 @@ internal final class WebArchiveCaptureHost {
 private final class NavigationCompletionDelegate: NSObject, WKNavigationDelegate {
     private var continuation: CheckedContinuation<Void, Error>?
     private var timeoutTask: Task<Void, Never>?
+    private let onProcessTerminated: () -> Void
+
+    init(onProcessTerminated: @escaping () -> Void) {
+        self.onProcessTerminated = onProcessTerminated
+    }
 
     func waitForLoad(timeoutSeconds: UInt64) async throws {
-        try await withCheckedThrowingContinuation { cont in
-            self.continuation = cont
-            self.timeoutTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
-                guard let self, let pending = self.continuation else { return }
-                self.continuation = nil
-                pending.resume(throwing: URLError(.timedOut))
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                self.continuation = cont
+                self.timeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
+                    self?.finish(with: URLError(.timedOut))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.finish(with: CancellationError())
             }
         }
     }
@@ -279,5 +355,9 @@ private final class NavigationCompletionDelegate: NSObject, WKNavigationDelegate
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(with: error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         finish(with: error)
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finish(with: URLError(.networkConnectionLost))
+        onProcessTerminated()
     }
 }

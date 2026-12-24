@@ -25,29 +25,47 @@ struct TopStoriesProvider: TimelineProvider {
         )
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (TopStoriesEntry) -> Void) {
-        completion(placeholder(in: context))
+    func getSnapshot(in context: Context, completion: @escaping @Sendable (TopStoriesEntry) -> Void) {
+        if context.isPreview {
+            completion(placeholder(in: context))
+            return
+        }
+        Task {
+            let items = await Self.loadOfflineStories()
+            completion(TopStoriesEntry(
+                date: .now,
+                items: items.isEmpty ? [WidgetStoryItem(id: 0, title: "Open Threadbare to download top posts")] : items
+            ))
+        }
     }
 
     func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<TopStoriesEntry>) -> Void) {
         Task {
-            var items: [WidgetStoryItem] = []
-            let mainBundleID = Bundle.main.bundleIdentifier?.replacingOccurrences(of: ".WidgetExtension", with: "") ?? "com.example.threadbare"
-            if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.\(mainBundleID)"),
-               let database = try? DatabaseManager(databaseURL: groupURL.appendingPathComponent("threadbare.sqlite")) {
-                let repo = StoryRepository(database: database)
-                let stories = (try? await repo.fetchStories(feed: .top, onlyOfflineReady: true, limit: 5)) ?? []
-                items = stories.map { WidgetStoryItem(id: $0.id, title: $0.title) }
-            }
+            let items = await Self.loadOfflineStories()
             let entry = TopStoriesEntry(
                 date: .now,
                 items: items.isEmpty
-                    ? [WidgetStoryItem(id: 0, title: "Open Threadbare Reader to download top posts")]
+                    ? [WidgetStoryItem(id: 0, title: "Open Threadbare to download top posts")]
                     : items
             )
             let nextUpdate = Calendar.current.date(byAdding: .hour, value: 1, to: .now) ?? .now
             completion(Timeline(entries: [entry], policy: .after(nextUpdate)))
         }
+    }
+
+    private static func loadOfflineStories() async -> [WidgetStoryItem] {
+        let mainBundleID = Bundle.main.bundleIdentifier?.replacingOccurrences(of: ".WidgetExtension", with: "") ?? "com.example.threadbare"
+        guard let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.\(mainBundleID)") else {
+            return []
+        }
+        let dbURL = groupURL.appendingPathComponent("threadbare.sqlite")
+        guard FileManager.default.fileExists(atPath: dbURL.path),
+              let database = try? DatabaseManager(databaseURL: dbURL, readOnly: true) else {
+            return []
+        }
+        let repo = StoryRepository(database: database)
+        let stories = (try? await repo.fetchStories(feed: .top, onlyOfflineReady: true, limit: 5)) ?? []
+        return stories.map { WidgetStoryItem(id: $0.id, title: $0.title) }
     }
 }
 

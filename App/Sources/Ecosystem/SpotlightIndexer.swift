@@ -19,4 +19,14 @@ public enum SpotlightIndexer {
         )
         try await CSSearchableIndex.default().indexSearchableItems([item])
     }
+
+    public static func remove(storyIDs: [Int]) async {
+        guard !storyIDs.isEmpty else { return }
+        let identifiers = storyIDs.map { "hn-story-\($0)" }
+        try? await CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: identifiers)
+    }
+
+    public static func removeAll() async {
+        try? await CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: ["offline-articles"])
+    }
 }

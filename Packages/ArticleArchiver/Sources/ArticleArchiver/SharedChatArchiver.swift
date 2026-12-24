@@ -40,17 +40,21 @@ public enum SharedChatArchiver {
         if host == "claude.ai" || host == "www.claude.ai",
            segments.count >= 2,
            segments[0].lowercased() == "share",
-           !segments[1].isEmpty {
+           isValidShareID(segments[1]) {
             return SharedChatTarget(provider: .claude, shareID: segments[1], originalURL: url)
         }
 
         if host == "chatgpt.com" || host == "www.chatgpt.com" || host == "chat.openai.com",
            segments.count >= 2,
            segments[0].lowercased() == "share",
-           !segments[1].isEmpty {
+           isValidShareID(segments[1]) {
             return SharedChatTarget(provider: .chatGPT, shareID: segments[1], originalURL: url)
         }
         return nil
+    }
+
+    private static func isValidShareID(_ value: String) -> Bool {
+        !value.isEmpty && value.count <= 128 && value.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
     }
 
     public static func fetchPayload(
@@ -228,8 +232,8 @@ private extension SharedChatArchiver {
         session: URLSession,
         settings: DownloadSettings
     ) async -> SharedChatPayload? {
-        let encodedID = target.shareID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? target.shareID
-        guard let apiURL = URL(string: "https://claude.ai/api/chat_snapshots/\(encodedID)?rendering_mode=messages&render_all_tools=true") else {
+        guard isValidShareID(target.shareID),
+              let apiURL = URL(string: "https://claude.ai/api/chat_snapshots/\(target.shareID)?rendering_mode=messages&render_all_tools=true") else {
             return nil
         }
         var request = URLRequest(url: apiURL, timeoutInterval: 18)
@@ -255,7 +259,13 @@ private extension SharedChatArchiver {
         session: URLSession,
         settings: DownloadSettings
     ) async -> SharedChatPayload? {
-        var request = URLRequest(url: target.originalURL, timeoutInterval: 18)
+        var fetchURL = target.originalURL
+        if fetchURL.scheme?.lowercased() == "http",
+           var comps = URLComponents(url: fetchURL, resolvingAgainstBaseURL: false) {
+            comps.scheme = "https"
+            if let upgraded = comps.url { fetchURL = upgraded }
+        }
+        var request = URLRequest(url: fetchURL, timeoutInterval: 18)
         request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
         request.setValue(
             "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",

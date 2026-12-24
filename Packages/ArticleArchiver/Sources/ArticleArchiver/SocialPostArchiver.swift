@@ -314,13 +314,8 @@ private extension SocialPostArchiver {
 
     static func formatISOIfPossible(_ raw: String) -> String? {
         guard !raw.isEmpty else { return nil }
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        guard let date = isoFrac.date(from: raw) ?? iso.date(from: raw) else { return nil }
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MMM d, yyyy · h:mm a"
-        return fmt.string(from: date)
+        let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(raw))
+            ?? (try? Date.ISO8601FormatStyle().parse(raw))
+        return date?.formatted(Date.FormatStyle().month(.abbreviated).day().year().hour().minute())
     }
 }

@@ -60,7 +60,13 @@ public enum GitHubReadmeArchiver {
     ) async -> GitHubReadmePayload? {
         let meta = await fetchRepoMetadata(for: target, session: session, settings: settings)
         let branch = target.branch ?? meta?.defaultBranch ?? "HEAD"
-        let rawBaseURL = URL(string: "https://raw.githubusercontent.com/\(target.owner)/\(target.repo)/\(branch)/")!
+        guard let rawBaseURL = buildEncodedURL(
+            host: "raw.githubusercontent.com",
+            pathSegments: [target.owner, target.repo, branch],
+            trailingSlash: true
+        ) else {
+            return nil
+        }
 
         let readmeHTML: String?
         if let apiHTML = await fetchRenderedReadmeHTML(for: target, branch: target.branch, session: session, settings: settings) {
@@ -87,9 +93,11 @@ public enum GitHubReadmeArchiver {
 
     /// Rewrites relative GitHub README images to `raw.githubusercontent.com` and strips anchor icon clutter.
     public static func normalizeGitHubReadmeHTML(_ html: String, target: GitHubRepoTarget, branch: String) -> String {
-        let rawBase = URL(string: "https://raw.githubusercontent.com/\(target.owner)/\(target.repo)/\(branch)/")!
-        let webBase = URL(string: "https://github.com/\(target.owner)/\(target.repo)/blob/\(branch)/")!
-        guard let doc = try? SwiftSoup.parseBodyFragment(html) else { return html }
+        guard let rawBase = buildEncodedURL(host: "raw.githubusercontent.com", pathSegments: [target.owner, target.repo, branch], trailingSlash: true),
+              let webBase = buildEncodedURL(host: "github.com", pathSegments: [target.owner, target.repo, "blob", branch], trailingSlash: true),
+              let doc = try? SwiftSoup.parseBodyFragment(html) else {
+            return html
+        }
 
         _ = try? doc.select("a.anchor, .octicon, svg").remove()
 
@@ -97,6 +105,10 @@ public enum GitHubReadmeArchiver {
         for img in images {
             let rawSrc = ((try? img.attr("src")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawSrc.isEmpty, !rawSrc.hasPrefix("http://"), !rawSrc.hasPrefix("https://"), !rawSrc.hasPrefix("data:") else {
+                continue
+            }
+            if rawSrc.hasPrefix("//") {
+                _ = try? img.attr("src", "https:\(rawSrc)")
                 continue
             }
             let cleanedPath = rawSrc.hasPrefix("/") ? String(rawSrc.dropFirst()) : rawSrc
@@ -110,9 +122,21 @@ public enum GitHubReadmeArchiver {
             let href = ((try? link.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !href.isEmpty, !href.hasPrefix("#"), !href.hasPrefix("http://"), !href.hasPrefix("https://"),
                   !href.hasPrefix("mailto:") else { continue }
+            if href.hasPrefix("//") {
+                _ = try? link.attr("href", "https:\(href)")
+                continue
+            }
+            let lowerHref = href.lowercased()
+            if lowerHref.hasPrefix("javascript:") || lowerHref.hasPrefix("data:") || lowerHref.hasPrefix("vbscript:") || lowerHref.hasPrefix("file:") {
+                _ = try? link.removeAttr("href")
+                continue
+            }
             let cleanedPath = href.hasPrefix("/") ? String(href.dropFirst()) : href
-            if let resolved = URL(string: cleanedPath, relativeTo: webBase)?.absoluteURL {
+            if let resolved = URL(string: cleanedPath, relativeTo: webBase)?.absoluteURL,
+               let scheme = resolved.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                 _ = try? link.attr("href", resolved.absoluteString)
+            } else {
+                _ = try? link.removeAttr("href")
             }
         }
         return (try? doc.body()?.html()) ?? html
@@ -141,6 +165,9 @@ public enum GitHubReadmeArchiver {
             if trimmed.isEmpty { continue }
             htmlLines.append(renderMarkdownLine(trimmed))
         }
+        if inCodeBlock && !codeBuffer.isEmpty {
+            htmlLines.append("<pre><code>\(escapeHTML(codeBuffer.joined(separator: "\n")))</code></pre>")
+        }
         return htmlLines.joined(separator: "\n")
     }
 }
@@ -160,12 +187,32 @@ private struct GitHubRepoMetadata: Decodable, Sendable {
 }
 
 private extension GitHubReadmeArchiver {
+    static func buildEncodedURL(
+        host: String,
+        pathSegments: [String],
+        trailingSlash: Bool = false,
+        queryItems: [URLQueryItem]? = nil
+    ) -> URL? {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        let encodedSegments = pathSegments.compactMap { $0.addingPercentEncoding(withAllowedCharacters: allowed) }
+        guard encodedSegments.count == pathSegments.count else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.percentEncodedPath = "/" + encodedSegments.joined(separator: "/") + (trailingSlash ? "/" : "")
+        components.queryItems = queryItems
+        return components.url
+    }
+
     static func fetchRepoMetadata(
         for target: GitHubRepoTarget,
         session: URLSession,
         settings: DownloadSettings
     ) async -> GitHubRepoMetadata? {
-        guard let url = URL(string: "https://api.github.com/repos/\(target.owner)/\(target.repo)") else { return nil }
+        guard let url = buildEncodedURL(host: "api.github.com", pathSegments: ["repos", target.owner, target.repo]) else {
+            return nil
+        }
         let req = makeGitHubRequest(url: url, accept: "application/vnd.github+json", settings: settings)
         guard let (data, response) = try? await session.data(for: req),
               let http = response as? HTTPURLResponse,
@@ -179,11 +226,12 @@ private extension GitHubReadmeArchiver {
         session: URLSession,
         settings: DownloadSettings
     ) async -> String? {
-        var urlString = "https://api.github.com/repos/\(target.owner)/\(target.repo)/readme"
-        if let branch, !branch.isEmpty {
-            urlString += "?ref=\(branch.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? branch)"
-        }
-        guard let url = URL(string: urlString) else { return nil }
+        let query = (branch?.isEmpty == false) ? [URLQueryItem(name: "ref", value: branch)] : nil
+        guard let url = buildEncodedURL(
+            host: "api.github.com",
+            pathSegments: ["repos", target.owner, target.repo, "readme"],
+            queryItems: query
+        ) else { return nil }
         let req = makeGitHubRequest(url: url, accept: "application/vnd.github.html+json", settings: settings)
         guard let (data, response) = try? await session.data(for: req),
               let http = response as? HTTPURLResponse,
@@ -198,8 +246,10 @@ private extension GitHubReadmeArchiver {
         settings: DownloadSettings
     ) async -> String? {
         for filename in ["README.md", "readme.md", "README.MD", "Readme.md"] {
-            let urlString = "https://raw.githubusercontent.com/\(target.owner)/\(target.repo)/\(branch)/\(filename)"
-            guard let url = URL(string: urlString) else { continue }
+            guard let url = buildEncodedURL(
+                host: "raw.githubusercontent.com",
+                pathSegments: [target.owner, target.repo, branch, filename]
+            ) else { continue }
             let req = makeGitHubRequest(url: url, accept: "text/plain", settings: settings)
             if let (data, response) = try? await session.data(for: req),
                let http = response as? HTTPURLResponse,
@@ -266,5 +316,6 @@ private extension GitHubReadmeArchiver {
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }

@@ -45,7 +45,7 @@ public struct EPUBBuilder: Sendable {
             try addString(makeCommentsXHTML(comments: comments), path: "OEBPS/comments.xhtml", to: archive)
         }
 
-        try addString(makeNavXHTML(title: story.title, hasComments: hasComments), path: "OEBPS/nav.xhtml", to: archive)
+        try addString(makeNavXHTML(title: resolvedTitle(for: story), hasComments: hasComments), path: "OEBPS/nav.xhtml", to: archive)
         try addString(
             makePackageOPF(story: story, hasComments: hasComments, mediaItems: mediaItems),
             path: "OEBPS/content.opf",
@@ -53,6 +53,11 @@ public struct EPUBBuilder: Sendable {
         )
 
         return epubURL
+    }
+
+    private func resolvedTitle(for story: Story) -> String {
+        let trimmed = story.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Hacker News Post #\(story.id)" : trimmed
     }
 
     private func safeFilename(for story: Story) -> String {
@@ -75,15 +80,18 @@ public struct EPUBBuilder: Sendable {
     }
 
     private func makeArticleXHTML(story: Story, articleHTML: String) -> String {
-        let escapedTitle = xmlEscape(story.title)
+        let escapedTitle = xmlEscape(resolvedTitle(for: story))
         let normalizedBody = normalizeToXHTML(articleHTML)
+        let subtitle = story.isExternalLinkPost
+            ? "Source: \(xmlEscape(story.domain ?? "Saved Link"))"
+            : "Source: \(xmlEscape(story.domain ?? "Hacker News")) — \(story.score) points"
         return """
         <?xml version="1.0" encoding="UTF-8"?>
         <html xmlns="http://www.w3.org/1999/xhtml">
           <head><title>\(escapedTitle)</title></head>
           <body>
             <h1>\(escapedTitle)</h1>
-            <p><em>Source: \(xmlEscape(story.domain ?? "Hacker News")) — \(story.score) points</em></p>
+            <p><em>\(subtitle)</em></p>
             \(normalizedBody)
           </body>
         </html>
@@ -130,13 +138,14 @@ public struct EPUBBuilder: Sendable {
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         let modifiedTimestamp = formatter.string(from: .now)
 
-        let escapedTitle = xmlEscape(story.title)
+        let escapedTitle = xmlEscape(resolvedTitle(for: story))
         let commentsManifest = hasComments
             ? "<item id=\"comments\" href=\"comments.xhtml\" media-type=\"application/xhtml+xml\"/>"
             : ""
         let commentsSpine = hasComments ? "<itemref idref=\"comments\"/>" : ""
         let mediaManifest = mediaItems.map { item in
-            "<item id=\"\(item.id)\" href=\"\(xmlEscape(item.filename))\" media-type=\"\(item.mediaType)\"/>"
+            let encodedHref = item.filename.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? item.filename
+            return "<item id=\"\(item.id)\" href=\"\(xmlEscape(encodedHref))\" media-type=\"\(item.mediaType)\"/>"
         }.joined(separator: "\n            ")
 
         return """
@@ -163,6 +172,10 @@ public struct EPUBBuilder: Sendable {
         """
     }
 
+    private static let reservedEPUBEntries: Set<String> = [
+        "article.xhtml", "comments.xhtml", "nav.xhtml", "content.opf", "mimetype"
+    ]
+
     private func collectLocalImages(referencedIn html: String, mediaDirectory: URL?) -> [BundledMediaItem] {
         guard let mediaDirectory,
               let doc = try? SwiftSoup.parseBodyFragment(html),
@@ -170,19 +183,28 @@ public struct EPUBBuilder: Sendable {
             return []
         }
 
+        let canonicalRoot = mediaDirectory.standardizedFileURL.path
+        let rootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
         var items: [BundledMediaItem] = []
         var seen = Set<String>()
         for (index, img) in images.array().enumerated() {
-            guard let src = try? img.attr("src"),
-                  !src.isEmpty,
-                  !src.contains("://"),
-                  !src.contains(".."),
-                  seen.insert(src).inserted else { continue }
-            let fileURL = mediaDirectory.appendingPathComponent(src)
-            guard let data = try? Data(contentsOf: fileURL) else { continue }
+            guard let rawSrc = try? img.attr("src") else { continue }
+            let trimmed = rawSrc.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !trimmed.contains("://"),
+                  !trimmed.lowercased().hasPrefix("data:"),
+                  !trimmed.hasPrefix("/"),
+                  !trimmed.hasPrefix("./"),
+                  !trimmed.contains("..") else { continue }
+            let decodedPath = trimmed.removingPercentEncoding ?? trimmed
+            guard !Self.reservedEPUBEntries.contains(decodedPath.lowercased()),
+                  seen.insert(decodedPath).inserted else { continue }
+            let fileURL = mediaDirectory.appendingPathComponent(decodedPath).standardizedFileURL
+            guard fileURL.path.hasPrefix(rootPrefix),
+                  let data = try? Data(contentsOf: fileURL) else { continue }
             items.append(BundledMediaItem(
                 id: "img-\(index)",
-                filename: src,
+                filename: decodedPath,
                 mediaType: mimeType(for: fileURL.pathExtension),
                 data: data
             ))
@@ -203,14 +225,37 @@ public struct EPUBBuilder: Sendable {
 
     /// Converts loose HTML5 fragments into well-formed XHTML so Apple Books parses chapters cleanly.
     private func normalizeToXHTML(_ html: String) -> String {
-        guard let doc = try? SwiftSoup.parseBodyFragment(html) else {
-            return "<p>\(xmlEscape(html))</p>"
+        let cleaned = stripIllegalXMLControlChars(html)
+        guard let doc = try? SwiftSoup.parseBodyFragment(cleaned) else {
+            return "<p>\(xmlEscape(cleaned))</p>"
+        }
+        _ = try? doc.select("script, style, noscript, iframe, object, embed").remove()
+        if let body = doc.body() {
+            removeHTMLComments(in: body)
         }
         doc.outputSettings()
             .syntax(syntax: .xml)
             .escapeMode(.xhtml)
             .charset(.utf8)
-        return (try? doc.body()?.html()) ?? "<p>\(xmlEscape(html))</p>"
+        let rawXHTML = (try? doc.body()?.html()) ?? "<p>\(xmlEscape(cleaned))</p>"
+        return stripIllegalXMLControlChars(rawXHTML)
+    }
+
+    private func removeHTMLComments(in node: Node) {
+        for child in node.getChildNodes() {
+            if child is SwiftSoup.Comment {
+                try? child.remove()
+            } else {
+                removeHTMLComments(in: child)
+            }
+        }
+    }
+
+    private func stripIllegalXMLControlChars(_ text: String) -> String {
+        String(text.unicodeScalars.filter { scalar in
+            let value = scalar.value
+            return value == 0x09 || value == 0x0A || value == 0x0D || value >= 0x20
+        })
     }
 
     private func addString(_ content: String, path: String, to archive: Archive, compress: Bool = true) throws {
@@ -230,7 +275,7 @@ public struct EPUBBuilder: Sendable {
     }
 
     private func xmlEscape(_ text: String) -> String {
-        text
+        stripIllegalXMLControlChars(text)
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")

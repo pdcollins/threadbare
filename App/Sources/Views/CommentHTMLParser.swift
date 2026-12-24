@@ -147,7 +147,9 @@ enum CommentHTMLParser {
                 let href = decodeEntities(nsText.substring(with: match.range(at: 1)))
                 let label = decodeEntities(stripTags(nsText.substring(with: match.range(at: 2))))
                 var linkAttrs = baseAttributes
-                if let url = URL(string: href) {
+                if let url = URL(string: href),
+                   let scheme = url.scheme?.lowercased(),
+                   ["http", "https", "mailto", "tel"].contains(scheme) {
                     linkAttrs[.link] = url
                     linkAttrs[.foregroundColor] = UIColor.systemOrange
                     linkAttrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
@@ -210,10 +212,11 @@ enum CommentHTMLParser {
             .replacingOccurrences(of: "&#x27;", with: "'")
             .replacingOccurrences(of: "&#39;", with: "'")
             .replacingOccurrences(of: "&#x2F;", with: "/")
+            .replacingOccurrences(of: "&#x2f;", with: "/")
             .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 }

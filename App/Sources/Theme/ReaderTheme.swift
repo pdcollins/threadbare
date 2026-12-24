@@ -1,3 +1,5 @@
+import ArticleArchiver
+import SwiftSoup
 import SwiftUI
 
 public enum ReaderColorTheme: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -76,16 +78,30 @@ public enum ReaderFontChoice: String, CaseIterable, Codable, Sendable, Identifia
     case systemSans
     case newYorkSerif
     case sfMono
-    case dyslexiaFriendly
+    case atkinsonHyperlegible
+    case openDyslexic
+    case lexend
 
     public var id: String { rawValue }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        if raw == "dyslexiaFriendly" {
+            self = .atkinsonHyperlegible
+            return
+        }
+        self = ReaderFontChoice(rawValue: raw) ?? .newYorkSerif
+    }
 
     public var label: String {
         switch self {
         case .systemSans: "San Francisco"
         case .newYorkSerif: "New York Serif"
         case .sfMono: "SF Mono"
-        case .dyslexiaFriendly: "Atkinson / OpenDyslexic"
+        case .atkinsonHyperlegible: "Atkinson Hyperlegible"
+        case .openDyslexic: "OpenDyslexic"
+        case .lexend: "Lexend"
         }
     }
 
@@ -94,7 +110,25 @@ public enum ReaderFontChoice: String, CaseIterable, Codable, Sendable, Identifia
         case .systemSans: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif"
         case .newYorkSerif: "'New York', ui-serif, Georgia, serif"
         case .sfMono: "ui-monospace, 'SF Mono', Menlo, monospace"
-        case .dyslexiaFriendly: "'Atkinson Hyperlegible', 'OpenDyslexic', -apple-system, sans-serif"
+        case .atkinsonHyperlegible: "'TBAtkinsonHyperlegible', 'Atkinson Hyperlegible', -apple-system, sans-serif"
+        case .openDyslexic: "'TBOpenDyslexic', 'OpenDyslexic', -apple-system, sans-serif"
+        case .lexend: "'TBLexend', 'Lexend', -apple-system, sans-serif"
+        }
+    }
+
+    public var isAccessibilityFont: Bool {
+        switch self {
+        case .atkinsonHyperlegible, .openDyslexic, .lexend: true
+        case .systemSans, .newYorkSerif, .sfMono: false
+        }
+    }
+
+    public var previewPostScriptFontName: String? {
+        switch self {
+        case .atkinsonHyperlegible: "AtkinsonHyperlegible-Regular"
+        case .openDyslexic: "OpenDyslexic-Regular"
+        case .lexend: "Lexend-Regular"
+        case .systemSans, .newYorkSerif, .sfMono: nil
         }
     }
 }
@@ -201,12 +235,23 @@ public struct ReaderTypographySettings: Codable, Sendable, Equatable {
         return parts.isEmpty ? "" : "<div class=\"tb-meta\">\(parts.joined(separator: " &middot; "))</div>"
     }
 
+    /// Sanitizes untrusted inline HN HTML (`story.textHTML`) locally before injecting into the JS-enabled Reader WebView.
+    public static func sanitizeInlineHNHTML(_ html: String) -> String {
+        guard let doc = try? SwiftSoup.parseBodyFragment(html) else {
+            return "<p>\(escapeHTML(html))</p>"
+        }
+        try? ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "")
+        return (try? doc.body()?.html()) ?? "<p>\(escapeHTML(html))</p>"
+    }
+
     private static func makePosterNoteHTML(_ noteHTML: String?) -> String {
         guard let noteHTML, !noteHTML.isEmpty else { return "" }
+        let sanitized = sanitizeInlineHNHTML(noteHTML)
+        guard !sanitized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
         return """
         <aside class="tb-poster-note">
           <div class="tb-note-label">POSTER NOTE &amp; LINKS</div>
-          \(noteHTML)
+          \(sanitized)
         </aside>
         """
     }

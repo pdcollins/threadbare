@@ -30,7 +30,7 @@ struct PDFKitView: UIViewRepresentable {
         context.coordinator.onPageChanged = onPageChanged
         context.coordinator.bindFindController(findController)
         applyBottomInset(to: uiView)
-        if uiView.document?.documentURL != fileURL || context.coordinator.lastInitialPage != initialPage {
+        if uiView.document?.documentURL != fileURL {
             loadDocument(into: uiView, coordinator: context.coordinator)
         }
     }

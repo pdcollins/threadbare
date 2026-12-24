@@ -11,10 +11,10 @@
 - **Support URL:** `https://github.com/pdcollins/threadbare/issues`
 - **Marketing URL:** `https://github.com/pdcollins/threadbare`
 
-## Keywords (96 / 100 chars)
-`hacker news,hn,offline,reader,rss,tech news,articles,audio reader,read later,bookmarks,epub,news`
+## Keywords (98 / 100 chars)
+`hn,ycombinator,tech,articles,audio,tts,read later,bookmarks,highlights,epub,commute,flight,privacy`
 
-## Promotional Text (166 / 170 chars)
+## Promotional Text (165 / 170 chars)
 `Read Hacker News anywhere — flights, subways, or off the grid. Full posts, zoomable images, PDFs, comments, and on-device audio narration downloaded cleanly offline.`
 
 ## Description
@@ -22,7 +22,7 @@ Threadbare Reader is a native, privacy-first Hacker News reader built for offlin
 
 BUILT FOR FLIGHTS & COMMUTES
 - Two-Phase Flight Pack Downloads: Download Top, Best, New, Ask, Show, or Jobs posts along with full-resolution images, PDFs, and complete comment trees (matching Hacker News ranking) — even while your screen is locked — then format them cleanly offline automatically whenever you open the app.
-- Clean Reader + Web Fallback: Distraction-free typography (New York Serif, San Francisco, SF Mono, and Dyslexia-friendly fonts; System, Light, Sepia, Dark, and True Black OLED themes) with tap-to-zoom full-resolution imagery and isolated offline Web fallback.
+- Clean Reader + Web Fallback: Distraction-free typography (New York Serif, San Francisco, SF Mono, Atkinson Hyperlegible, OpenDyslexic, and Lexend; System, Light, Sepia, Dark, and True Black OLED themes) with tap-to-zoom full-resolution imagery and isolated offline Web fallback.
 - Specialized Link Support: Clean offline formatting for GitHub READMEs, Claude & ChatGPT shared conversations, X & Bluesky threads, YouTube summaries, PDFs (including #page links), and optional local HTML5 video caching.
 
 LISTEN HANDS-FREE OFFLINE

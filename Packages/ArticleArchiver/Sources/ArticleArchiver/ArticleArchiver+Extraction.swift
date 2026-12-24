@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import HNCore
 import SwiftSoup
 import WebKit
 
@@ -139,9 +140,12 @@ extension ArticleArchiver {
             await ArticleIntelligenceCleaner.pruneJunkBlocks(in: doc)
         }
 
+        // Re-query attached `<img>` elements after sanitization/pruning so detached subtrees are never processed.
+        let attachedImages = Array((try? doc.select("img").array().prefix(60)) ?? [])
         var state = ImageLocalizationState()
-        for (index, img) in imageElements.enumerated() where img.parent() != nil {
-            let candidates = resolvedImageURLs[ObjectIdentifier(img)] ?? []
+        for (index, img) in attachedImages.enumerated() {
+            let candidates = resolvedImageURLs[ObjectIdentifier(img)]
+                ?? Self.resolveFullResImageCandidates(for: img, baseURL: context.baseURL)
             if let primary = candidates.first, !state.seenAssetKeys.insert(Self.canonicalImageKey(for: primary)).inserted {
                 try? img.remove()
                 continue
@@ -229,22 +233,28 @@ extension ArticleArchiver {
         stem: String,
         settings: DownloadSettings
     ) async -> DownloadedImageAsset? {
-        for candidate in candidates {
-            guard let scheme = candidate.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+        for rawCandidate in candidates {
+            guard !Task.isCancelled,
+                  let scheme = rawCandidate.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
                 continue
             }
-            let req = makeRequest(url: candidate, settings: settings, timeout: 12)
-            guard let (imgData, imgResponse) = try? await session.data(for: req),
-                  let http = imgResponse as? HTTPURLResponse,
+            let candidate = URLSanitizer.sanitize(rawCandidate)
+            guard let fetch = try? await fetchDataWithHTTPSUpgrade(
+                url: candidate,
+                settings: settings,
+                timeout: 12,
+                maxBytes: 18_000_000
+            ),
+                  let http = fetch.response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
-                  ArticleHTMLSanitizer.isValidArticleImage(data: imgData, url: candidate) else {
+                  ArticleHTMLSanitizer.isValidArticleImage(data: fetch.data, url: fetch.resolvedURL) else {
                 continue
             }
-            let ext = Self.imageFileExtension(mimeType: imgResponse.mimeType, url: candidate)
+            let ext = Self.imageFileExtension(mimeType: fetch.response.mimeType, url: fetch.resolvedURL)
             let filename = "\(stem).\(ext)"
-            let digest = SHA256.hash(data: imgData).compactMap { String(format: "%02x", $0) }.joined()
-            if let fileURL = try? await fileStore.writeFile(imgData, storyID: storyID, filename: filename) {
-                return DownloadedImageAsset(sourceURL: candidate, fileURL: fileURL, bytes: Int64(imgData.count), contentHash: digest)
+            let digest = SHA256.hash(data: fetch.data).compactMap { String(format: "%02x", $0) }.joined()
+            if let fileURL = try? await fileStore.writeFile(fetch.data, storyID: storyID, filename: filename) {
+                return DownloadedImageAsset(sourceURL: candidate, fileURL: fileURL, bytes: Int64(fetch.data.count), contentHash: digest)
             }
         }
         return nil
@@ -326,10 +336,10 @@ extension ArticleArchiver {
     }
 
     /// Parses HTML5 `srcset` safely even when URLs contain commas (e.g., FutureCDN `t:0,l:0,cw:1920,w:1200/...`,
-    /// Cloudflare `/cdn-cgi/image/width=1200,quality=80/...`, Cloudinary, or Substack transforms).
+    /// Cloudflare `/cdn-cgi/image/width=1200,quality=80/...`, Cloudinary, or Substack transforms) as well as relative paths.
     public static func highestResolutionSrcsetURLs(from srcsets: [String], baseURL: URL) -> [URL] {
-        // Match `<url> [<descriptor>]` separated by comma + whitespace (or end of string)
-        let entryPattern = #"(\S+?)(?:\s+(\d+(?:\.\d+)?[wx]))?(?=\s*,\s*(?:https?://|/|//)|\s*$)"#
+        // Match `<url> <descriptor>` followed by comma or end, OR `<url>` followed by comma + URL-start or end.
+        let entryPattern = #"(\S+?)(?:\s+(\d+(?:\.\d+)?[wx])(?=\s*,|\s*$)|(?=\s*,\s*(?:https?://|/|//)|\s*$))"#
         guard let regex = try? NSRegularExpression(pattern: entryPattern, options: .caseInsensitive) else {
             return []
         }
@@ -364,8 +374,18 @@ extension ArticleArchiver {
     }
 
     @MainActor
-    func captureWebArchive(url: URL, stripTrackers: Bool) async throws -> Data {
-        try await WebArchiveCaptureHost.shared.capture(url: url, stripTrackers: stripTrackers)
+    func captureWebArchive(
+        url: URL,
+        stripTrackers: Bool,
+        allowsExpensiveNetworkAccess: Bool = true,
+        allowsConstrainedNetworkAccess: Bool = true
+    ) async throws -> Data {
+        try await WebArchiveCaptureHost.shared.capture(
+            url: url,
+            stripTrackers: stripTrackers,
+            allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
+            allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
+        )
     }
 }
 

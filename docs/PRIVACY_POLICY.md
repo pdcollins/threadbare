@@ -16,7 +16,7 @@ To fetch Hacker News feeds and archive articles for offline reading, the app con
 - **Specialized Public Content Endpoints (Only When Archiving Matching Links):**
   - GitHub (`api.github.com` / `raw.githubusercontent.com`) for public repository READMEs.
   - Bluesky (`public.api.bsky.app`) for public Bluesky threads.
-  - YouTube (`youtube.com/oembed` & public timedtext captions) for video metadata/captions.
+  - YouTube (`youtube.com/oembed`, public `youtube.com/watch` metadata, timedtext captions, and `i.ytimg.com` thumbnails) for video metadata, thumbnails, and captions.
   - X / Twitter (`api.fxtwitter.com` with fallback to `publish.twitter.com/oembed`) for public post text, thread context, and media.
   - Shared public AI chat links (Claude / ChatGPT public share pages) when explicitly opened or archived.
 
@@ -28,11 +28,11 @@ To fetch Hacker News feeds and archive articles for offline reading, the app con
 - If you enable **Apple Intelligence Processing** in Settings on a supported device, all processing runs **100% locally on-device** using Apple Foundation Models. No article content or reading history is ever sent to external AI servers.
 
 ## Optional iCloud Sync
-- **Off by default.** If you enable **iCloud Sync** in Settings, lightweight metadata (bookmarks, read history, highlights, notes, and muted domains) is stored solely in your private Apple iCloud (CloudKit Private Database) container under your Apple Account. The developer has zero access to this data.
-- Downloaded articles, images, videos, PDFs, and comment archives stay strictly local on each device.
+- **Off by default.** If you enable **iCloud Sync** in Settings, lightweight metadata (bookmarks, read history, highlights, notes, muted domains, saved external links, and reading/audio preferences) is stored solely in your private Apple iCloud (CloudKit Private Database) container under your Apple Account. The developer has zero access to this data.
+- Downloaded posts, images, videos, PDFs, and comment archives stay strictly local on each device.
 
 ## Local Storage & Deletion
-- All cached offline articles, comments, images, and PDFs are stored locally on your device and can be cleared at any time in **Settings → Storage & Privacy → Clear Offline Articles**.
+- All cached offline posts, comments, images, videos, and PDFs are stored locally on your device and can be cleared at any time in **Settings → Storage & Privacy → Clear Offline Posts...**.
 
 ## Contact & Source Code
 - Threadbare Reader is open source under the **Mozilla Public License 2.0 (MPL-2.0)** at [github.com/pdcollins/threadbare](https://github.com/pdcollins/threadbare).

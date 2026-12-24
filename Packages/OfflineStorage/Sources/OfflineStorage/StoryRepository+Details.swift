@@ -11,7 +11,7 @@ public extension StoryRepository {
             for comment in comments {
                 try dbConn.execute(
                     sql: """
-                    INSERT INTO comments (id, storyID, parentID, author, textHTML, createdAt, depth, sortOrder, isDeleted)
+                    INSERT OR REPLACE INTO comments (id, storyID, parentID, author, textHTML, createdAt, depth, sortOrder, isDeleted)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     arguments: [
@@ -103,11 +103,24 @@ public extension StoryRepository {
         try await database.dbPool.write { dbConn in
             try dbConn.execute(
                 sql: """
-                INSERT OR REPLACE INTO archives (
+                INSERT INTO archives (
                     storyID, sourceURL, extractedTitle, byline, excerpt,
                     readerHTMLPath, webArchivePath, pdfPath, plainText,
                     estimatedReadingMinutes, byteSize, archivedAt, lastAccessedAt
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(storyID) DO UPDATE SET
+                    sourceURL = excluded.sourceURL,
+                    extractedTitle = excluded.extractedTitle,
+                    byline = excluded.byline,
+                    excerpt = excluded.excerpt,
+                    readerHTMLPath = excluded.readerHTMLPath,
+                    webArchivePath = excluded.webArchivePath,
+                    pdfPath = excluded.pdfPath,
+                    plainText = excluded.plainText,
+                    estimatedReadingMinutes = excluded.estimatedReadingMinutes,
+                    byteSize = excluded.byteSize,
+                    archivedAt = excluded.archivedAt,
+                    lastAccessedAt = excluded.lastAccessedAt
                 """,
                 arguments: [
                     archive.storyID, archive.sourceURL.absoluteString, archive.extractedTitle,
@@ -173,12 +186,12 @@ public extension StoryRepository {
     }
 
     func fetchArchive(storyID: Int) async throws -> ArchivedArticle? {
-        try await database.dbPool.write { dbConn in
-            guard let row = try Row.fetchOne(dbConn, sql: "SELECT * FROM archives WHERE storyID = ?", arguments: [storyID]) else {
+        let fetched: ArchivedArticle? = try await database.dbPool.read { dbConn in
+            guard let row = try Row.fetchOne(dbConn, sql: "SELECT * FROM archives WHERE storyID = ?", arguments: [storyID]),
+                  let urlString: String = row["sourceURL"],
+                  let url = URL(string: urlString) else {
                 return nil
             }
-            try dbConn.execute(sql: "UPDATE archives SET lastAccessedAt = ? WHERE storyID = ?", arguments: [Date.now, storyID])
-            guard let urlString: String = row["sourceURL"], let url = URL(string: urlString) else { return nil }
             return ArchivedArticle(
                 storyID: row["storyID"],
                 sourceURL: url,
@@ -192,9 +205,16 @@ public extension StoryRepository {
                 estimatedReadingMinutes: row["estimatedReadingMinutes"],
                 byteSize: row["byteSize"],
                 archivedAt: row["archivedAt"],
-                lastAccessedAt: .now
+                lastAccessedAt: row["lastAccessedAt"]
             )
         }
+        guard let fetched else { return nil }
+        if Date.now.timeIntervalSince(fetched.lastAccessedAt) > 300 {
+            try? await database.dbPool.write { dbConn in
+                try dbConn.execute(sql: "UPDATE archives SET lastAccessedAt = ? WHERE storyID = ?", arguments: [Date.now, storyID])
+            }
+        }
+        return fetched
     }
 
     // MARK: - Highlights
@@ -267,14 +287,10 @@ public extension StoryRepository {
         syncedSettingsJSON: Data? = nil,
         settingsUpdatedAt: Date? = nil
     ) async throws -> LocalBackupBundle {
-        let bookmarked = try await database.dbPool.read { dbConn in
-            try Int.fetchAll(dbConn, sql: "SELECT id FROM stories WHERE isBookmarked = 1")
-        }
-        let read = try await database.dbPool.read { dbConn in
-            try Int.fetchAll(dbConn, sql: "SELECT id FROM stories WHERE isRead = 1")
-        }
-        let externalLinks: [SyncedExternalLinkRecord] = try await database.dbPool.read { dbConn in
-            let rows = try Row.fetchAll(
+        try await database.dbPool.read { dbConn in
+            let bookmarked = try Int.fetchAll(dbConn, sql: "SELECT id FROM stories WHERE isBookmarked = 1")
+            let read = try Int.fetchAll(dbConn, sql: "SELECT id FROM stories WHERE isRead = 1")
+            let externalRows = try Row.fetchAll(
                 dbConn,
                 sql: """
                     SELECT id, url, title, isBookmarked, isSavedExternal
@@ -282,7 +298,7 @@ public extension StoryRepository {
                     WHERE id >= 100000000 AND url IS NOT NULL AND (isBookmarked = 1 OR isSavedExternal = 1)
                     """
             )
-            return rows.compactMap { row in
+            let externalLinks: [SyncedExternalLinkRecord] = externalRows.compactMap { row in
                 guard let urlString: String = row["url"], let url = URL(string: urlString) else { return nil }
                 return SyncedExternalLinkRecord(
                     storyID: row["id"],
@@ -292,16 +308,26 @@ public extension StoryRepository {
                     isSavedExternal: row["isSavedExternal"]
                 )
             }
+            let highlightRows = try Row.fetchAll(dbConn, sql: "SELECT * FROM highlights ORDER BY createdAt DESC")
+            let highlights: [ReadingHighlight] = highlightRows.compactMap { row in
+                guard let uuid = UUID(uuidString: row["id"]) else { return nil }
+                return ReadingHighlight(
+                    id: uuid,
+                    storyID: row["storyID"],
+                    quotedText: row["quotedText"],
+                    note: row["note"],
+                    createdAt: row["createdAt"]
+                )
+            }
+            return LocalBackupBundle(
+                bookmarkedStoryIDs: bookmarked,
+                readStoryIDs: read,
+                highlights: highlights,
+                mutedDomains: mutedDomains,
+                externalLinks: externalLinks.isEmpty ? nil : externalLinks,
+                syncedSettingsJSON: syncedSettingsJSON,
+                settingsUpdatedAt: settingsUpdatedAt
+            )
         }
-        let highlights = try await fetchHighlights()
-        return LocalBackupBundle(
-            bookmarkedStoryIDs: bookmarked,
-            readStoryIDs: read,
-            highlights: highlights,
-            mutedDomains: mutedDomains,
-            externalLinks: externalLinks.isEmpty ? nil : externalLinks,
-            syncedSettingsJSON: syncedSettingsJSON,
-            settingsUpdatedAt: settingsUpdatedAt
-        )
     }
 }

@@ -192,7 +192,10 @@ private extension TweetCardFormatter {
     static func extractCleanBodyHTML(from element: Element, statusLink: Element?) -> String {
         guard let clone = element.copy() as? Element else { return "" }
         if let statusHref = try? statusLink?.attr("href"), !statusHref.isEmpty {
-            _ = try? clone.select("a[href=\"\(statusHref)\"]").remove()
+            let anchors = (try? clone.select("a[href]").array()) ?? []
+            for anchor in anchors where (try? anchor.attr("href")) == statusHref {
+                try? anchor.remove()
+            }
         }
         let paragraphs = (try? clone.select("p").array()) ?? []
         if !paragraphs.isEmpty {

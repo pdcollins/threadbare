@@ -254,7 +254,7 @@ private func makeTempStore() throws -> TempStore {
     #expect(bookmarkedRust.map(\.id) == [501])
 }
 
-@Test func batchMultiSelectActionsMarkAllUnreadAndSavedExternalLinks() async throws {
+@Test func batchMultiSelectActionsAndMarkAllUnread() async throws {
     let store = try makeTempStore()
     defer { try? FileManager.default.removeItem(at: store.directory) }
     let repo = store.repository
@@ -273,7 +273,6 @@ private func makeTempStore() throws -> TempStore {
         status: .webArchiveOnly
     )
 
-    // Batch read / unread + markAllUnread also resets readingProgress & lastPDFPage
     try await repo.saveReadingProgress(0.75, for: 601)
     try await repo.savePDFPage(4, for: 601)
     try await repo.saveReadingProgress(0.50, for: 602)
@@ -293,7 +292,6 @@ private func makeTempStore() throws -> TempStore {
     #expect(try await repo.fetchStory(id: 602)?.isRead == false)
     #expect(repo.fetchReadingProgressSync(for: 602) == 0.0)
 
-    // repairStaleDownloadingStatuses promotes staged raw_manifest.json posts instead of losing downloads
     _ = try await fileStore.writeFile(Data("{}".utf8), storyID: 602, filename: "raw_manifest.json")
     try await repo.updateOfflineStatus(storyID: 602, status: .downloading)
     try await repo.repairStaleDownloadingStatuses(fileStore: fileStore)
@@ -301,13 +299,30 @@ private func makeTempStore() throws -> TempStore {
     try await fileStore.removeArchive(for: 602)
     try await repo.updateOfflineStatus(storyID: 602, status: .notDownloaded)
 
-    // Batch bookmark add / remove
     try await repo.setStoriesBookmarked(ids: [601, 602], isBookmarked: true)
     #expect(try await repo.fetchStories(onlyBookmarked: true).count == 2)
     try await repo.setStoriesBookmarked(ids: [602], isBookmarked: false)
     #expect(try await repo.fetchStories(onlyBookmarked: true).map(\.id) == [601])
+}
 
-    // Saved external link shows up in Offline tab alongside .webArchiveOnly stories
+@Test func savedExternalLinksDeleteLocalAndTombstoneMerge() async throws {
+    let store = try makeTempStore()
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let repo = store.repository
+    let fileStore = store.fileStore
+
+    let downloaded = Story(id: 601, title: "Downloaded Post", url: URL(string: "https://example.com/a"), author: "a", score: 10, commentCount: 0, createdAt: .now)
+    let onlineOnly = Story(id: 602, title: "Online Only Post", url: URL(string: "https://example.com/b"), author: "b", score: 20, commentCount: 0, createdAt: .now)
+    try await repo.upsertStories([downloaded, onlineOnly], for: .top)
+    _ = try await fileStore.writeFile(Data("hello".utf8), storyID: 601, filename: "reader.html")
+    try await repo.saveArchive(
+        ArchivedArticle(
+            storyID: 601, sourceURL: downloaded.url!, extractedTitle: downloaded.title,
+            readerHTMLPath: "reader.html", plainText: "hello", estimatedReadingMinutes: 1, byteSize: 5
+        ),
+        status: .webArchiveOnly
+    )
+
     let extURL = URL(string: "https://example.org/linked-essay")!
     let syntheticID = URLSanitizer.stableSyntheticID(for: extURL)
     let extArchive = ArchivedArticle(
@@ -321,14 +336,12 @@ private func makeTempStore() throws -> TempStore {
     let offlineWithSaved = try await repo.fetchStories(feed: .top, onlyOfflineReady: true)
     #expect(Set(offlineWithSaved.map(\.id)) == [601, syntheticID])
 
-    // Delete local copies skips onlineOnly (602) and removes downloaded (601)
     let deleted = try await repo.deleteLocalArchives(forStoryIDs: [601, 602], fileStore: fileStore)
     #expect(deleted == 1)
     #expect(try await repo.fetchStory(id: 601)?.offlineStatus == .notDownloaded)
     #expect(try await repo.fetchArchive(storyID: 601) == nil)
     #expect(try await repo.fetchStory(id: 602)?.offlineStatus == .notDownloaded)
 
-    // Backup bundle includes external links and synced settings
     let settingsBlob = Data(#"{"hideReadStories":true}"#.utf8)
     let bundle = try await repo.buildBackupBundle(
         mutedDomains: ["spam.test"],
@@ -337,8 +350,9 @@ private func makeTempStore() throws -> TempStore {
     )
     #expect(bundle.syncedSettingsJSON == settingsBlob)
     #expect(bundle.externalLinks?.contains(where: { $0.storyID == syntheticID && $0.title == "Linked Essay" }) == true)
+}
 
-    // Tombstone merge & pruning
+@Test func syncTombstonesMergeAndPrune() {
     let now = Date.now
     let stale = Date(timeIntervalSinceNow: -45 * 86_400)
     var local = SyncTombstones(unbookmarkedIDs: [601: now, 999: stale], unmutedDomains: ["spam.test": now])

@@ -254,26 +254,23 @@ public extension StoryRepository {
         onlyBookmarked: Bool = false,
         limit: Int = 50
     ) async throws -> [Story] {
-        let ids = try await database.searchOfflineStoryIDs(matching: query, limit: limit * 2)
+        let ids = try await database.searchOfflineStoryIDs(
+            matching: query,
+            onlyOfflineReady: onlyOfflineReady,
+            onlyBookmarked: onlyBookmarked,
+            since: since,
+            limit: limit
+        )
         guard !ids.isEmpty else { return [] }
         return try await database.dbPool.read { dbConn in
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
-            var clauses = ["id IN (\(placeholders))"]
-            if onlyOfflineReady {
-                clauses.append("offlineStatus IN ('stagedPendingProcessing', 'readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')")
-            }
-            if onlyBookmarked {
-                clauses.append("isBookmarked = 1")
-            }
             let rows = try Row.fetchAll(
                 dbConn,
-                sql: "SELECT * FROM stories WHERE \(clauses.joined(separator: " AND "))",
+                sql: "SELECT * FROM stories WHERE id IN (\(placeholders))",
                 arguments: StatementArguments(ids)
             )
             let byID = Dictionary(uniqueKeysWithValues: rows.compactMap(Self.storyFromRow).map { ($0.id, $0) })
-            let matched = ids.compactMap { byID[$0] }
-            let filtered = since.map { cutoff in matched.filter { $0.createdAt >= cutoff } } ?? matched
-            return Array(filtered.prefix(limit))
+            return ids.compactMap { byID[$0] }
         }
     }
 
@@ -330,38 +327,6 @@ public extension StoryRepository {
         }
     }
 
-    /// Removes local offline files and `archives` rows for downloaded stories in `ids`, skipping any not downloaded.
-    @discardableResult
-    func deleteLocalArchives(forStoryIDs ids: [Int], fileStore: ArchiveFileStore) async throws -> Int {
-        guard !ids.isEmpty else { return 0 }
-        let downloadedIDs: [Int] = try await database.dbPool.read { dbConn in
-            let placeholders = ids.map { _ in "?" }.joined(separator: ",")
-            return try Int.fetchAll(
-                dbConn,
-                sql: """
-                    SELECT id FROM stories
-                    WHERE id IN (\(placeholders))
-                      AND offlineStatus IN ('stagedPendingProcessing', 'readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')
-                    """,
-                arguments: StatementArguments(ids)
-            )
-        }
-        guard !downloadedIDs.isEmpty else { return 0 }
-        for storyID in downloadedIDs {
-            try? await fileStore.removeArchive(for: storyID)
-        }
-        try await database.dbPool.write { dbConn in
-            let placeholders = downloadedIDs.map { _ in "?" }.joined(separator: ",")
-            try dbConn.execute(sql: "DELETE FROM archives WHERE storyID IN (\(placeholders))", arguments: StatementArguments(downloadedIDs))
-            try dbConn.execute(sql: "DELETE FROM comments WHERE storyID IN (\(placeholders))", arguments: StatementArguments(downloadedIDs))
-            try dbConn.execute(
-                sql: "UPDATE stories SET offlineStatus = 'notDownloaded', isSavedExternal = 0 WHERE id IN (\(placeholders))",
-                arguments: StatementArguments(downloadedIDs)
-            )
-        }
-        return downloadedIDs.count
-    }
-
     func setSavedExternalFlag(storyID: Int, isSaved: Bool) async throws {
         try await database.dbPool.write { dbConn in
             try dbConn.execute(sql: "UPDATE stories SET isSavedExternal = ? WHERE id = ?", arguments: [isSaved, storyID])
@@ -392,67 +357,9 @@ public extension StoryRepository {
         }
     }
 
-    /// Clears any stale `.downloading` rows left behind after a crash or cancelled sync,
-    /// promoting any row that already has a staged `raw_manifest.json` on disk to `.stagedPendingProcessing`
-    /// so completed Phase 1 downloads are never lost.
-    func repairStaleDownloadingStatuses(fileStore: ArchiveFileStore) async throws {
-        let stagedIDs = Set(await fileStore.listStagedStoryIDs())
-        try await database.dbPool.write { dbConn in
-            let staleIDs = try Int.fetchAll(
-                dbConn,
-                sql: "SELECT id FROM stories WHERE offlineStatus = 'downloading'"
-            )
-            for id in staleIDs {
-                let nextStatus: OfflineStatus = stagedIDs.contains(id) ? .stagedPendingProcessing : .notDownloaded
-                try dbConn.execute(
-                    sql: "UPDATE stories SET offlineStatus = ? WHERE id = ?",
-                    arguments: [nextStatus.rawValue, id]
-                )
-            }
-            for id in stagedIDs {
-                try dbConn.execute(
-                    sql: """
-                        UPDATE stories
-                        SET offlineStatus = 'stagedPendingProcessing'
-                        WHERE id = ? AND offlineStatus IN ('notDownloaded', 'failed')
-                        """,
-                    arguments: [id]
-                )
-            }
-        }
-    }
-
-    /// Clears any stale `.downloading` rows left behind after a crash or cancelled sync.
-    func resetStaleDownloadingStatuses() async throws {
-        try await database.dbPool.write { dbConn in
-            try dbConn.execute(
-                sql: "UPDATE stories SET offlineStatus = 'notDownloaded' WHERE offlineStatus = 'downloading'"
-            )
-        }
-    }
-
     func updateBookmarkFlag(storyID: Int, isBookmarked: Bool) async throws {
         try await database.dbPool.write { dbConn in
             try dbConn.execute(sql: "UPDATE stories SET isBookmarked = ? WHERE id = ?", arguments: [isBookmarked, storyID])
-        }
-    }
-
-    func fetchEstimatedReadingMinutes(storyIDs: [Int]) async throws -> [Int: Int] {
-        guard !storyIDs.isEmpty else { return [:] }
-        return try await database.dbPool.read { dbConn in
-            let placeholders = storyIDs.map { _ in "?" }.joined(separator: ",")
-            let rows = try Row.fetchAll(
-                dbConn,
-                sql: "SELECT storyID, estimatedReadingMinutes FROM archives WHERE storyID IN (\(placeholders))",
-                arguments: StatementArguments(storyIDs)
-            )
-            var result: [Int: Int] = [:]
-            for row in rows {
-                let storyID: Int = row["storyID"]
-                let minutes: Int = row["estimatedReadingMinutes"]
-                result[storyID] = minutes
-            }
-            return result
         }
     }
 

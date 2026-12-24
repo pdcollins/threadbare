@@ -254,17 +254,23 @@ extension DuoStoryDetailView {
         guard container.isOnline else { return }
         commentsRefreshTask?.cancel()
         let targetStoryID = story.id
+        let activeBox = activeDetailStoryBox
+        activeBox.currentID = targetStoryID
         isRefreshingComments = true
         commentsRefreshTask = Task {
-            defer { if story.id == targetStoryID { isRefreshingComments = false } }
+            defer {
+                if activeBox.currentID == targetStoryID {
+                    isRefreshingComments = false
+                }
+            }
             if let fresh = try? await container.algolia.fetchCommentTree(storyID: targetStoryID, maxComments: container.downloadSettings.maxCommentsPerStory), !fresh.isEmpty {
                 guard !Task.isCancelled else { return }
-                if story.id == targetStoryID { comments = fresh }
+                if activeBox.currentID == targetStoryID { comments = fresh }
                 try? await container.repository.ensureStoryExists(story)
                 try? await container.repository.saveComments(fresh, for: targetStoryID)
             } else {
                 let cached = (try? await container.repository.fetchComments(for: targetStoryID)) ?? []
-                if story.id == targetStoryID && !cached.isEmpty { comments = cached }
+                if activeBox.currentID == targetStoryID && !cached.isEmpty { comments = cached }
             }
         }
     }

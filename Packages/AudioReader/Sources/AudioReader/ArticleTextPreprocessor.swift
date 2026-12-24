@@ -6,8 +6,8 @@ import Foundation
 public enum ArticleTextPreprocessor {
     private static let maxChunkLength = 280
 
-    public static func paragraphsForSpeech(from rawText: String) -> [String] {
-        let normalized = stripHTMLIfNeeded(rawText)
+    public static func paragraphsForSpeech(from rawText: String, isHTML: Bool = true) -> [String] {
+        let normalized = isHTML ? stripHTMLIfNeeded(rawText) : rawText
         let rawParagraphs = normalized
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -65,16 +65,26 @@ public enum ArticleTextPreprocessor {
         var result = text
             .replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
             .replacingOccurrences(of: "(?i)</(p|div|li|h[1-6]|blockquote)>", with: "\n", options: .regularExpression)
-            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "</?[a-zA-Z][a-zA-Z0-9]*\\b[^>]*>", with: "", options: .regularExpression)
         let entities: [(String, String)] = [
             ("&nbsp;", " "),
-            ("&amp;", "&"),
             ("&quot;", "\""),
             ("&#x27;", "'"),
             ("&#39;", "'"),
             ("&apos;", "'"),
+            ("&#x2F;", "/"),
+            ("&#x2f;", "/"),
+            ("&#47;", "/"),
+            ("&mdash;", "—"),
+            ("&ndash;", "–"),
+            ("&hellip;", "…"),
+            ("&lsquo;", "'"),
+            ("&rsquo;", "'"),
+            ("&ldquo;", "\""),
+            ("&rdquo;", "\""),
             ("&lt;", "<"),
-            ("&gt;", ">")
+            ("&gt;", ">"),
+            ("&amp;", "&")
         ]
         for (entity, replacement) in entities {
             result = result.replacingOccurrences(of: entity, with: replacement)
@@ -83,8 +93,11 @@ public enum ArticleTextPreprocessor {
     }
 
     private static func looksLikeCode(_ line: String) -> Bool {
-        let codeTokens = ["func ", "const ", "import ", "class ", "struct ", "=>", "{", "};", "def "]
-        let hits = codeTokens.filter { line.contains($0) }.count
-        return hits >= 2
+        let syntaxTokens = ["=>", "};", "->", ":=", "==", "!=", "();", "{ ", " }"]
+        let keywordTokens = ["func ", "const ", "def ", "return ", "let ", "var "]
+        let syntaxHits = syntaxTokens.filter { line.contains($0) }.count
+        if syntaxHits >= 2 { return true }
+        let keywordHits = keywordTokens.filter { line.contains($0) }.count
+        return keywordHits >= 1 && (syntaxHits >= 1 || (line.contains("{") && line.contains("}")))
     }
 }

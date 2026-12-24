@@ -13,7 +13,7 @@ struct HighlightDraft: Identifiable, Equatable {
 }
 
 struct HighlightComposerSheet: View {
-    let storyID: Int
+    let story: Story
     let initialQuote: String
     let initialNote: String
     let onSaved: () async -> Void
@@ -23,8 +23,8 @@ struct HighlightComposerSheet: View {
     @State private var quote: String
     @State private var note: String
 
-    init(storyID: Int, initialQuote: String = "", initialNote: String = "", onSaved: @escaping () async -> Void) {
-        self.storyID = storyID
+    init(story: Story, initialQuote: String = "", initialNote: String = "", onSaved: @escaping () async -> Void) {
+        self.story = story
         self.initialQuote = initialQuote
         self.initialNote = initialNote
         self.onSaved = onSaved
@@ -53,11 +53,13 @@ struct HighlightComposerSheet: View {
                             let cleanQuote = quote.trimmingCharacters(in: .whitespacesAndNewlines)
                             let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
                             let highlight = ReadingHighlight(
-                                storyID: storyID,
+                                storyID: story.id,
                                 quotedText: cleanQuote,
                                 note: cleanNote.isEmpty ? nil : cleanNote
                             )
+                            try? await container.repository.ensureStoryExists(story)
                             try? await container.repository.saveHighlight(highlight)
+                            container.notifyLibraryChanged()
                             container.scheduleAutoCloudSync()
                             await onSaved()
                             dismiss()
@@ -129,12 +131,24 @@ struct ReaderThemeSheet: View {
     @Environment(AppContainer.self) private var container
     @Environment(\.dismiss) private var dismiss
 
-    private var previewFontDesign: Font.Design {
-        switch container.typography.font {
-        case .newYorkSerif: .serif
-        case .sfMono: .monospaced
-        case .systemSans, .dyslexiaFriendly: .default
+    private var previewBodyFont: Font {
+        let size = container.typography.baseFontSizePt
+        if let customName = container.typography.font.previewPostScriptFontName {
+            return .custom(customName, size: size)
         }
+        switch container.typography.font {
+        case .newYorkSerif: return .system(size: size, design: .serif)
+        case .sfMono: return .system(size: size, design: .monospaced)
+        default: return .system(size: size, design: .default)
+        }
+    }
+
+    private var previewTitleFont: Font {
+        let size = min(22, container.typography.baseFontSizePt + 2)
+        if let customName = container.typography.font.previewPostScriptFontName {
+            return .custom(customName, size: size).weight(.bold)
+        }
+        return .system(size: size, weight: .bold, design: .serif)
     }
 
     private var previewTextColor: Color {
@@ -153,10 +167,10 @@ struct ReaderThemeSheet: View {
                 Section("Live Preview") {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Offline Reading Typography")
-                            .font(.system(size: min(22, container.typography.baseFontSizePt + 2), weight: .bold, design: .serif))
+                            .font(previewTitleFont)
                             .foregroundStyle(previewTextColor)
                         Text("Clean, distraction-free prose tuned for flights and late-night commutes.")
-                            .font(.system(size: container.typography.baseFontSizePt, design: previewFontDesign))
+                            .font(previewBodyFont)
                             .tracking(container.typography.letterSpacingPt)
                             .lineSpacing(max(0, (container.typography.lineHeightMultiplier - 1.0) * 8))
                             .foregroundStyle(previewTextColor)

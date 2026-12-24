@@ -25,9 +25,10 @@ public actor FirebaseHNClient {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
         request.allowsConstrainedNetworkAccess = allowsConstrainedNetworkAccess
-        let (data, _) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        try Self.validateHTTPResponse(response)
         let ids = try JSONDecoder().decode([Int].self, from: data)
-        return Array(ids.prefix(limit))
+        return Array(ids.prefix(max(0, limit)))
     }
 
     public func fetchStories(
@@ -36,24 +37,44 @@ public actor FirebaseHNClient {
         allowsExpensiveNetworkAccess: Bool = true,
         allowsConstrainedNetworkAccess: Bool = true
     ) async throws -> [Story] {
+        guard !ids.isEmpty else { return [] }
         var results: [Int: Story] = [:]
+        var firstError: Error?
+        var succeededCount = 0
 
         for chunk in ids.chunked(into: maxConcurrentRequests) {
-            try await withThrowingTaskGroup(of: Story?.self) { group in
+            try Task.checkCancellation()
+            await withTaskGroup(of: Result<Story?, Error>.self) { group in
                 for id in chunk {
                     group.addTask {
-                        try await self.fetchStory(
-                            id: id,
-                            feed: feed,
-                            allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
-                            allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
-                        )
+                        do {
+                            let story = try await self.fetchStory(
+                                id: id,
+                                feed: feed,
+                                allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
+                                allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
+                            )
+                            return .success(story)
+                        } catch {
+                            return .failure(error)
+                        }
                     }
                 }
-                for try await story in group {
-                    if let story { results[story.id] = story }
+                for await outcome in group {
+                    switch outcome {
+                    case let .success(story):
+                        succeededCount += 1
+                        if let story { results[story.id] = story }
+                    case let .failure(error):
+                        if firstError == nil { firstError = error }
+                    }
                 }
             }
+        }
+
+        try Task.checkCancellation()
+        if succeededCount == 0, let firstError {
+            throw firstError
         }
 
         // Preserve Firebase ranking order
@@ -70,7 +91,8 @@ public actor FirebaseHNClient {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
         request.allowsConstrainedNetworkAccess = allowsConstrainedNetworkAccess
-        let (data, _) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        try Self.validateHTTPResponse(response)
         // Firebase returns literal "null" for deleted/missing items
         if data == Data("null".utf8) { return nil }
         let raw = try JSONDecoder().decode(FirebaseItemDTO.self, from: data)
@@ -136,9 +158,16 @@ public actor FirebaseHNClient {
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.allowsExpensiveNetworkAccess = allowsExpensive
         request.allowsConstrainedNetworkAccess = allowsConstrained
-        let (data, _) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        try Self.validateHTTPResponse(response)
         if data == Data("null".utf8) { return nil }
         return try JSONDecoder().decode(FirebaseItemDTO.self, from: data)
+    }
+
+    private static func validateHTTPResponse(_ response: URLResponse) throws {
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw URLError(.badServerResponse)
+        }
     }
 }
 

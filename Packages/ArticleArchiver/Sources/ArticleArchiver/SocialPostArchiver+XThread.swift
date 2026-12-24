@@ -100,7 +100,9 @@ private extension SocialPostArchiver {
         session: URLSession,
         settings: DownloadSettings
     ) async -> (status: FXTweetNode, thread: [FXTweetNode])? {
-        guard let apiURL = URL(string: "https://api.fxtwitter.com/2/status/\(id)") else { return nil }
+        guard let id = id.trimmingCharacters(in: .whitespacesAndNewlines) as String?,
+              !id.isEmpty, id.allSatisfy(\.isNumber),
+              let apiURL = URL(string: "https://api.fxtwitter.com/2/status/\(id)") else { return nil }
         var request = URLRequest(url: apiURL, timeoutInterval: 12)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("ThreadbareReader/1.0", forHTTPHeaderField: "User-Agent")
@@ -126,22 +128,28 @@ private extension SocialPostArchiver {
 
         let dateString: String?
         if let timestamp = dict["created_timestamp"] as? Double {
-            let fmt = DateFormatter()
-            fmt.dateFormat = "MMM d, yyyy · h:mm a"
-            dateString = fmt.string(from: Date(timeIntervalSince1970: timestamp))
+            dateString = Date(timeIntervalSince1970: timestamp).formatted(
+                Date.FormatStyle().month(.abbreviated).day().year().hour().minute()
+            )
         } else {
             dateString = nil
         }
 
         let replyingToPostID: String?
-        if let replyDict = dict["replying_to"] as? [String: Any] {
-            replyingToPostID = replyDict["post"] as? String
+        if let replyDict = dict["replying_to"] as? [String: Any],
+           let rawReplyID = replyDict["post"] as? String,
+           !rawReplyID.isEmpty, rawReplyID.allSatisfy(\.isNumber) {
+            replyingToPostID = rawReplyID
+        } else if let rawReplyID = dict["replying_to_status"] as? String,
+                  !rawReplyID.isEmpty, rawReplyID.allSatisfy(\.isNumber) {
+            replyingToPostID = rawReplyID
         } else {
-            replyingToPostID = dict["replying_to_status"] as? String
+            replyingToPostID = nil
         }
 
         let quoted = (dict["quote"] as? [String: Any]).flatMap(parseFXQuotedTweet)
-        let permalink = (dict["url"] as? String) ?? "https://x.com/\(handle)/status/\(id)"
+        let rawPermalink = dict["url"] as? String
+        let permalink = (rawPermalink.flatMap { isSafeHTTPURLString($0) ? $0 : nil }) ?? "https://x.com/\(handle)/status/\(id)"
 
         return FXTweetNode(
             id: id,
@@ -256,11 +264,16 @@ private extension SocialPostArchiver {
         """
     }
 
+    static func isSafeHTTPURLString(_ raw: String) -> Bool {
+        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
     static func renderFXVideo(tweet: FXTweetNode, includeVideoSlots: Bool) -> String {
-        guard let videoURL = tweet.videoURL else { return "" }
+        guard let videoURL = tweet.videoURL, isSafeHTTPURLString(videoURL) else { return "" }
         if includeVideoSlots {
             let safeSrc = escapeHTML(videoURL)
-            let safePoster = escapeHTML(tweet.videoThumbnailURL ?? "")
+            let safePoster = escapeHTML((tweet.videoThumbnailURL.flatMap { isSafeHTTPURLString($0) ? $0 : nil }) ?? "")
             return """
             <figure class="tb-embed tb-embed-video tb-video-slot">
               <a class="tb-embed-link" href="\(safeSrc)" title="\(safePoster)">

@@ -53,7 +53,7 @@ public enum CommentSpeechFormatter {
                 prefix = "\(speaker) replied: "
             }
 
-            let spokenChunks = ArticleTextPreprocessor.paragraphsForSpeech(from: cleanedBody)
+            let spokenChunks = ArticleTextPreprocessor.paragraphsForSpeech(from: cleanedBody, isHTML: false)
             for (idx, chunk) in spokenChunks.enumerated() {
                 let text = idx == 0 ? prefix + chunk : chunk
                 result.append(SpokenSegment(text: text, chainIndex: effectiveChain, commentID: comment.id))
@@ -70,15 +70,16 @@ public enum CommentSpeechFormatter {
         let stripped = html
             .replacingOccurrences(of: "<p>", with: "\n")
             .replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
-            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "</?[a-zA-Z][a-zA-Z0-9]*\\b[^>]*>", with: "", options: .regularExpression)
             .replacingOccurrences(of: "&#x27;", with: "'")
             .replacingOccurrences(of: "&#39;", with: "'")
             .replacingOccurrences(of: "&#x2F;", with: "/")
+            .replacingOccurrences(of: "&#x2f;", with: "/")
             .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
 
         return stripped
             .components(separatedBy: .newlines)
@@ -160,9 +161,14 @@ public extension AudioReaderController {
             guard let self, !Task.isCancelled, self.currentStoryID == storyID, self.isPlayerVisible else { return }
             guard let finalText = resolved, !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 self.stopCurrentUtteranceOnly(deactivateSession: true)
+                self.currentItem = nil
                 self.currentStoryID = nil
                 self.currentStoryTitle = nil
+                self.currentSourceDomain = nil
+                self.currentArtwork = nil
+                self.currentArtworkImage = nil
                 self.isPlayerVisible = false
+                self.persistActiveItem()
                 self.showPlaybackNotice("Couldn't download post for audio playback.")
                 return
             }

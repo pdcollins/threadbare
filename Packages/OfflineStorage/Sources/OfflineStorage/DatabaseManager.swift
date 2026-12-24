@@ -7,13 +7,20 @@ import HNCore
 public final class DatabaseManager: Sendable {
     public let dbPool: DatabasePool
 
-    public init(databaseURL: URL) throws {
+    public init(databaseURL: URL, readOnly: Bool = false) throws {
         var config = Configuration()
+        config.readonly = readOnly
+        config.busyMode = .timeout(5.0)
+        config.observesSuspensionNotifications = true
         config.prepareDatabase { database in
-            try database.execute(sql: "PRAGMA foreign_keys = ON")
+            if !readOnly {
+                try database.execute(sql: "PRAGMA foreign_keys = ON")
+            }
         }
         self.dbPool = try DatabasePool(path: databaseURL.path, configuration: config)
-        try migrator.migrate(dbPool)
+        if !readOnly {
+            try migrator.migrate(dbPool)
+        }
     }
 
     private var migrator: DatabaseMigrator {
@@ -56,6 +63,18 @@ public final class DatabaseManager: Sendable {
                         AND webArchivePath IS NOT NULL
                   )
                 """)
+        }
+        migrator.registerMigration("v5_fts_rebuild_and_scoped_trigger") { database in
+            try database.execute(sql: "DROP TRIGGER IF EXISTS \"__article_fts_au\"")
+            try database.execute(sql: """
+                CREATE TRIGGER "__article_fts_au" AFTER UPDATE OF extractedTitle, plainText ON archives BEGIN
+                    INSERT INTO article_fts(article_fts, rowid, extractedTitle, plainText)
+                    VALUES('delete', old.rowid, old.extractedTitle, old.plainText);
+                    INSERT INTO article_fts(rowid, extractedTitle, plainText)
+                    VALUES(new.rowid, new.extractedTitle, new.plainText);
+                END
+                """)
+            try database.execute(sql: "INSERT INTO article_fts(article_fts) VALUES('rebuild')")
         }
         return migrator
     }
@@ -140,24 +159,51 @@ public final class DatabaseManager: Sendable {
         }
     }
 
-    public func searchOfflineStoryIDs(matching query: String, limit: Int = 50) async throws -> [Int] {
+    public func searchOfflineStoryIDs(
+        matching query: String,
+        onlyOfflineReady: Bool = false,
+        onlyBookmarked: Bool = false,
+        since: Date? = nil,
+        limit: Int = 50
+    ) async throws -> [Int] {
         guard let pattern = FTS5Pattern(matchingAllPrefixesIn: query) else { return [] }
         return try await dbPool.read { database in
+            var filters: [String] = []
+            var args: [DatabaseValueConvertible] = [pattern, pattern, pattern]
+            if onlyOfflineReady {
+                filters.append("s.offlineStatus IN ('stagedPendingProcessing', 'readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')")
+            }
+            if onlyBookmarked {
+                filters.append("s.isBookmarked = 1")
+            }
+            if let since {
+                filters.append("s.createdAt >= ?")
+                args.append(since)
+            }
+            let whereClause = filters.isEmpty ? "" : "WHERE \(filters.joined(separator: " AND "))"
+            args.append(max(1, limit))
             let sql = """
-                SELECT storyID FROM archives
-                JOIN article_fts ON article_fts.rowid = archives.rowid
-                WHERE article_fts MATCH ?
-                UNION
-                SELECT DISTINCT storyID FROM comments
-                JOIN comment_fts ON comment_fts.rowid = comments.rowid
-                WHERE comment_fts MATCH ?
-                UNION
-                SELECT id AS storyID FROM stories
-                JOIN story_fts ON story_fts.rowid = stories.rowid
-                WHERE story_fts MATCH ?
+                WITH matched(storyID) AS (
+                    SELECT storyID FROM archives
+                    JOIN article_fts ON article_fts.rowid = archives.rowid
+                    WHERE article_fts MATCH ?
+                    UNION
+                    SELECT DISTINCT storyID FROM comments
+                    JOIN comment_fts ON comment_fts.rowid = comments.rowid
+                    WHERE comment_fts MATCH ?
+                    UNION
+                    SELECT id AS storyID FROM stories
+                    JOIN story_fts ON story_fts.rowid = stories.rowid
+                    WHERE story_fts MATCH ?
+                )
+                SELECT s.id
+                FROM matched m
+                JOIN stories s ON s.id = m.storyID
+                \(whereClause)
+                ORDER BY s.createdAt DESC
                 LIMIT ?
                 """
-            return try Int.fetchAll(database, sql: sql, arguments: [pattern, pattern, pattern, limit])
+            return try Int.fetchAll(database, sql: sql, arguments: StatementArguments(args))
         }
     }
 }

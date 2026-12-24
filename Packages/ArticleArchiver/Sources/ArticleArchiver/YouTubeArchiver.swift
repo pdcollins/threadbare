@@ -61,6 +61,11 @@ public enum YouTubeArchiver {
         let oembed = await fetchOEmbed(for: target, session: session, settings: settings)
         let pageMeta = await fetchWatchPageMetadata(for: target, session: session, settings: settings)
 
+        // If both oEmbed and watch-page metadata failed (e.g. offline, 404, or private video), fail cleanly.
+        guard oembed != nil || pageMeta.durationSeconds != nil || pageMeta.description != nil || pageMeta.captionTrackURL != nil else {
+            return nil
+        }
+
         let title = oembed?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? (fallbackTitle.isEmpty ? "YouTube Video" : fallbackTitle)
         let channel = oembed?.authorName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -234,18 +239,47 @@ private extension YouTubeArchiver {
 
     static func extractEnglishCaptionURL(from html: String) -> URL? {
         guard let range = html.range(of: #""captionTracks":\["#) else { return nil }
-        let slice = String(html[range.lowerBound...].prefix(3_000))
+        let slice = String(html[range.lowerBound...].prefix(4_000))
+        // Prefer an English caption track when multiple tracks exist; fall back to first verified YouTube caption track.
+        let pattern = #""baseUrl":"((?:[^"\\]|\\.)*)"[^\}]{0,400}"languageCode":"([a-zA-Z-]+)""#
+        var fallbackURL: URL?
+        if let regex = try? NSRegularExpression(pattern: pattern) {
+            let matches = regex.matches(in: slice, range: NSRange(slice.startIndex..<slice.endIndex, in: slice))
+            for match in matches where match.numberOfRanges > 2 {
+                guard let urlRange = Range(match.range(at: 1), in: slice),
+                      let langRange = Range(match.range(at: 2), in: slice),
+                      let decoded = decodeJSONStringFragment(String(slice[urlRange])),
+                      let candidate = validatedYouTubeCaptionURL(decoded) else { continue }
+                let lang = String(slice[langRange]).lowercased()
+                if lang == "en" || lang.hasPrefix("en-") {
+                    return candidate
+                }
+                if fallbackURL == nil { fallbackURL = candidate }
+            }
+        }
+        if let fallbackURL { return fallbackURL }
         guard let rawURL = extractRegexGroup(pattern: #""baseUrl":"((?:[^"\\]|\\.)*)""#, in: slice),
               let decoded = decodeJSONStringFragment(rawURL) else {
             return nil
         }
-        if decoded.hasPrefix("http://") || decoded.hasPrefix("https://") {
-            return URL(string: decoded)
+        return validatedYouTubeCaptionURL(decoded)
+    }
+
+    private static func validatedYouTubeCaptionURL(_ decoded: String) -> URL? {
+        let candidate: URL?
+        if decoded.hasPrefix("https://") || decoded.hasPrefix("http://") {
+            candidate = URL(string: decoded)
+        } else if decoded.hasPrefix("/") {
+            candidate = URL(string: "https://www.youtube.com\(decoded)")
+        } else {
+            candidate = nil
         }
-        if decoded.hasPrefix("/") {
-            return URL(string: "https://www.youtube.com\(decoded)")
+        guard let candidate,
+              let host = candidate.host?.lowercased(),
+              ["youtube.com", "www.youtube.com", "m.youtube.com"].contains(host) else {
+            return nil
         }
-        return nil
+        return candidate
     }
 
     static func extractMetaDescription(from html: String) -> String? {

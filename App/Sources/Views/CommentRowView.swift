@@ -79,9 +79,13 @@ struct CommentRowView: View {
                         searchQuery: searchQuery,
                         onTapCollapse: onToggleCollapse,
                         onOpenLink: { url in
+                            let scheme = url.scheme?.lowercased()
+                            let isHTTP = scheme == "http" || scheme == "https"
                             if let hnID = URLSanitizer.extractHackerNewsItemID(from: url) {
                                 container.navigateToStory(id: hnID, openComments: false)
-                            } else if container.downloadSettings.openLinksInAppReader, let onOpenExternalURL {
+                            } else if isHTTP,
+                                      container.downloadSettings.openLinksInAppReader,
+                                      let onOpenExternalURL {
                                 onOpenExternalURL(url)
                             } else {
                                 openURL(url)
@@ -235,8 +239,8 @@ private struct SelectableCommentTextView: UIViewRepresentable {
                 return
             }
             let location = recognizer.location(in: textView)
-            if let tappedURL = linkURL(at: location, in: textView) {
-                onOpenLink(tappedURL)
+            if linkURL(at: location, in: textView) != nil {
+                // Handled exclusively by `textView(_:primaryActionFor:defaultAction:)` to avoid double firing.
                 return
             }
             onTapCollapse()

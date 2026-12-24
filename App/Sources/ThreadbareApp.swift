@@ -8,9 +8,15 @@ import SwiftUI
 
 @main
 struct ThreadbareApp: App {
-    @State private var container = AppContainer()
+    @State private var container: AppContainer
     @State private var selectedStory: Story?
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        let initializedContainer = AppContainer()
+        Self.registerBackgroundTasks(container: initializedContainer)
+        self._container = State(initialValue: initializedContainer)
+    }
 
     private var handoffActivityType: String {
         "\(Bundle.main.bundleIdentifier ?? "com.example.threadbare").viewStory"
@@ -21,9 +27,6 @@ struct ThreadbareApp: App {
             RootNavigationView(selectedStory: $selectedStory)
                 .environment(container)
                 .environment(container.audioReader)
-                .onAppear {
-                    registerBackgroundTasks()
-                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background {
                         container.audioReader.persistSessionState()
@@ -82,57 +85,55 @@ struct ThreadbareApp: App {
         }
     }
 
-    private func registerBackgroundTasks() {
-        let syncCoordinator = container.syncCoordinator
-        let bgSync = container.backgroundSync
-        let containerRef = container
+    private static func registerBackgroundTasks(container containerRef: AppContainer) {
+        let syncCoordinator = containerRef.syncCoordinator
+        let bgSync = containerRef.backgroundSync
 
         bgSync.registerTasks(
             onRefresh: { task in
-                nonisolated(unsafe) let refreshTask = task
+                let gate = BGTaskCompletionGate(task: task)
                 let operation = Task {
                     let currentSettings = await containerRef.downloadSettings
                     _ = try? await syncCoordinator.refreshFeed(.top, limit: 30)
                     bgSync.scheduleBackgroundTasks(settings: currentSettings)
-                    refreshTask.setTaskCompleted(success: true)
+                    gate.complete(success: !Task.isCancelled)
                 }
-                refreshTask.expirationHandler = {
+                task.expirationHandler = {
                     operation.cancel()
-                    refreshTask.setTaskCompleted(success: false)
+                    gate.complete(success: false)
                 }
             },
             onArchive: { task in
-                nonisolated(unsafe) let processingTask = task
+                let gate = BGTaskCompletionGate(task: task)
                 let operation = Task {
                     let currentSettings = await containerRef.downloadSettings
                     await containerRef.runBackgroundArchiveSync()
                     bgSync.scheduleBackgroundTasks(settings: currentSettings)
-                    processingTask.setTaskCompleted(success: true)
+                    gate.complete(success: !Task.isCancelled)
                 }
-                processingTask.expirationHandler = {
+                task.expirationHandler = {
                     operation.cancel()
-                    processingTask.setTaskCompleted(success: false)
+                    gate.complete(success: false)
                 }
             }
         )
 
-        registerFlightPackTaskIfSupported()
-        container.scheduleBackgroundTasksAsync()
+        registerFlightPackTaskIfSupported(container: containerRef)
+        containerRef.scheduleBackgroundTasksAsync()
     }
 
-    private func registerFlightPackTaskIfSupported() {
-        let bgSync = container.backgroundSync
-        let containerRef = container
+    private static func registerFlightPackTaskIfSupported(container containerRef: AppContainer) {
+        let bgSync = containerRef.backgroundSync
         if #available(iOS 26.0, *) {
             bgSync.registerFlightPackTask { task in
                 nonisolated(unsafe) let continuedTask = task
+                let gate = BGTaskCompletionGate(task: task)
                 let operation = Task {
                     let claimedCount = await MainActor.run {
                         containerRef.claimPendingFlightPackCountForBackgroundTask()
                     }
-                    // If the in-app fallback already claimed this batch, finish cleanly without double-running.
                     guard let targetCount = claimedCount else {
-                        continuedTask.setTaskCompleted(success: true)
+                        gate.complete(success: true)
                         return
                     }
                     await containerRef.runFlightPackDownload(
@@ -140,44 +141,37 @@ struct ThreadbareApp: App {
                         storyCountOverride: targetCount,
                         managedBySystemBackgroundTask: true
                     ) { progress in
-                        guard !progress.isStoryStageTickOnly else { return }
-                        let totalUnits = Int64(max(1, progress.total))
-                        let completedUnits = Int64(min(progress.completed, max(1, progress.total)))
-                        continuedTask.progress.totalUnitCount = totalUnits
-                        switch progress.phase {
-                        case .downloading:
-                            continuedTask.progress.completedUnitCount = max(continuedTask.progress.completedUnitCount, completedUnits)
-                            continuedTask.updateTitle(
-                                "Downloading Posts (\(progress.completed)/\(progress.total))",
-                                subtitle: progress.currentTitle
-                            )
-                        case .processing:
-                            continuedTask.progress.completedUnitCount = completedUnits
-                            continuedTask.updateTitle(
-                                "Formatting Posts (\(progress.completed)/\(progress.total))",
-                                subtitle: progress.currentTitle
-                            )
-                        case .downloadedAwaitingForeground:
-                            continuedTask.progress.completedUnitCount = totalUnits
-                            continuedTask.updateTitle(
-                                "Downloaded Posts",
-                                subtitle: "Open Threadbare to finish formatting offline"
-                            )
-                        case .complete:
-                            continuedTask.progress.completedUnitCount = totalUnits
-                            continuedTask.updateTitle(
-                                "Offline Pack Ready",
-                                subtitle: progress.currentTitle
-                            )
-                        }
+                        Self.applyFlightPackTaskProgress(progress, to: continuedTask)
                     }
-                    continuedTask.setTaskCompleted(success: true)
+                    gate.complete(success: !Task.isCancelled)
                 }
                 continuedTask.expirationHandler = {
                     operation.cancel()
-                    continuedTask.setTaskCompleted(success: false)
+                    gate.complete(success: false)
                 }
             }
+        }
+    }
+
+    @available(iOS 26.0, *)
+    nonisolated private static func applyFlightPackTaskProgress(_ progress: SyncProgress, to continuedTask: BGContinuedProcessingTask) {
+        guard !progress.isStoryStageTickOnly else { return }
+        let totalUnits = Int64(max(1, progress.total))
+        let completedUnits = Int64(min(progress.completed, max(1, progress.total)))
+        continuedTask.progress.totalUnitCount = totalUnits
+        switch progress.phase {
+        case .downloading:
+            continuedTask.progress.completedUnitCount = max(continuedTask.progress.completedUnitCount, completedUnits)
+            continuedTask.updateTitle("Downloading Posts (\(progress.completed)/\(progress.total))", subtitle: progress.currentTitle)
+        case .processing:
+            continuedTask.progress.completedUnitCount = completedUnits
+            continuedTask.updateTitle("Formatting Posts (\(progress.completed)/\(progress.total))", subtitle: progress.currentTitle)
+        case .downloadedAwaitingForeground:
+            continuedTask.progress.completedUnitCount = totalUnits
+            continuedTask.updateTitle("Downloaded Posts", subtitle: "Open Threadbare to finish formatting offline")
+        case .complete:
+            continuedTask.progress.completedUnitCount = totalUnits
+            continuedTask.updateTitle("Offline Pack Ready", subtitle: progress.currentTitle)
         }
     }
 
@@ -185,23 +179,30 @@ struct ThreadbareApp: App {
         let queued = (try? await container.repository.drainSharedQueue()) ?? []
         guard !queued.isEmpty else { return }
         for item in queued {
-            if let hnID = URLSanitizer.extractHackerNewsItemID(from: item.url),
-               let resolved = try? await container.firebase.fetchStoryResolvingComment(id: hnID) {
-                var bookmarked = resolved.story
-                bookmarked.isBookmarked = true
-                try? await container.repository.ensureStoryExists(bookmarked)
-                try? await container.repository.updateBookmarkFlag(storyID: bookmarked.id, isBookmarked: true)
-                _ = try? await container.syncCoordinator.archiveSingleStory(
-                    bookmarked,
-                    settings: container.downloadSettings
-                )
-                continue
+            if let hnID = URLSanitizer.extractHackerNewsItemID(from: item.url) {
+                if let resolved = try? await container.firebase.fetchStoryResolvingComment(id: hnID) {
+                    var bookmarked = resolved.story
+                    bookmarked.isBookmarked = true
+                    try? await container.repository.ensureStoryExists(bookmarked)
+                    try? await container.repository.updateBookmarkFlag(storyID: bookmarked.id, isBookmarked: true)
+                    container.recordBookmarkChange(storyIDs: [bookmarked.id], isBookmarked: true)
+                    _ = try? await container.syncCoordinator.archiveSingleStory(
+                        bookmarked,
+                        settings: container.downloadSettings
+                    )
+                    continue
+                }
+                // Preserve HN links in queue if offline so they resolve properly when connectivity returns.
+                if !container.isOnline {
+                    try? await container.repository.enqueueSharedURL(item.url, title: item.title)
+                    continue
+                }
             }
             let syntheticStory = Story(
                 id: URLSanitizer.stableSyntheticID(for: item.url),
                 title: item.title ?? item.url.host ?? "Saved Link",
                 url: item.url,
-                author: "Saved from Safari",
+                author: "Saved Link",
                 score: 0,
                 commentCount: 0,
                 createdAt: item.addedAt,
@@ -210,6 +211,7 @@ struct ThreadbareApp: App {
             try? await container.repository.ensureStoryExists(syntheticStory)
             try? await container.repository.updateBookmarkFlag(storyID: syntheticStory.id, isBookmarked: true)
             try? await container.repository.setSavedExternalFlag(storyID: syntheticStory.id, isSaved: true)
+            container.recordBookmarkChange(storyIDs: [syntheticStory.id], isBookmarked: true)
             _ = try? await container.syncCoordinator.archiveSingleStory(
                 syntheticStory,
                 settings: container.downloadSettings

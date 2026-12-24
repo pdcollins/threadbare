@@ -13,3 +13,5 @@ included:
 excluded:
   - DerivedData
   - .build
+  - "**/.build"
+  - "**/.swiftpm"

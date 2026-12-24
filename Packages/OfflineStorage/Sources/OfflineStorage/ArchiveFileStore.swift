@@ -7,6 +7,7 @@ public actor ArchiveFileStore {
     private let rootURL: URL
     private let fileManager = FileManager.default
     private var protectedStoryCounts: [Int: Int] = [:]
+    private var isEnforcingStorageBudget = false
 
     public init(baseDirectory: URL) throws {
         self.rootURL = baseDirectory.appendingPathComponent("OfflineArchive", isDirectory: true)
@@ -28,8 +29,21 @@ public actor ArchiveFileStore {
     }
 
     public func writeFile(_ data: Data, storyID: Int, filename: String) throws -> URL {
+        let trimmed = filename.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("..") else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
         let dir = try storyDirectory(for: storyID)
-        let target = dir.appendingPathComponent(filename)
+        let canonicalDir = dir.standardizedFileURL.path
+        let dirPrefix = canonicalDir.hasSuffix("/") ? canonicalDir : canonicalDir + "/"
+        let target = dir.appendingPathComponent(trimmed).standardizedFileURL
+        guard target.path.hasPrefix(dirPrefix) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let parentDir = target.deletingLastPathComponent()
+        if parentDir.standardizedFileURL != dir.standardizedFileURL {
+            try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        }
         try data.write(to: target, options: .atomic)
         return target
     }
@@ -99,42 +113,57 @@ public actor ArchiveFileStore {
         return total
     }
 
-    /// Removes all cached offline article files and resets non-bookmarked or all archive records.
+    /// Removes all cached offline article files, comments, and archive records.
     public func clearAllArchives(database: DatabaseManager, preserveBookmarked: Bool = false) async throws {
+        let protectedIDs = Set(protectedStoryCounts.keys)
         if preserveBookmarked {
-            let storyIDs: [Int] = try await database.dbPool.read { dbConn in
-                let sql = """
-                    SELECT a.storyID
-                    FROM archives a
-                    JOIN stories s ON s.id = a.storyID
-                    WHERE s.isBookmarked = 0
-                    """
-                return try Int.fetchAll(dbConn, sql: sql)
+            let storyIDs: [Int] = try await database.dbPool.write { dbConn in
+                let ids = try Int.fetchAll(dbConn, sql: """
+                    SELECT id FROM stories
+                    WHERE isBookmarked = 0
+                      AND (offlineStatus != 'notDownloaded'
+                           OR id IN (SELECT storyID FROM archives)
+                           OR id IN (SELECT DISTINCT storyID FROM comments))
+                    """).filter { !protectedIDs.contains($0) }
+                guard !ids.isEmpty else { return [] }
+                let placeholders = ids.map { _ in "?" }.joined(separator: ",")
+                try dbConn.execute(sql: "DELETE FROM archives WHERE storyID IN (\(placeholders))", arguments: StatementArguments(ids))
+                try dbConn.execute(sql: "DELETE FROM comments WHERE storyID IN (\(placeholders))", arguments: StatementArguments(ids))
+                try dbConn.execute(
+                    sql: "UPDATE stories SET offlineStatus = 'notDownloaded' WHERE id IN (\(placeholders))",
+                    arguments: StatementArguments(ids)
+                )
+                return ids
             }
             for storyID in storyIDs {
-                try removeArchive(for: storyID)
+                try? removeArchive(for: storyID)
             }
-            try await database.dbPool.write { dbConn in
-                try dbConn.execute(sql: """
-                    DELETE FROM archives
-                    WHERE storyID IN (SELECT id FROM stories WHERE isBookmarked = 0)
-                    """)
-                try dbConn.execute(sql: """
-                    UPDATE stories
-                    SET offlineStatus = 'notDownloaded'
-                    WHERE isBookmarked = 0
-                    """)
-            }
+            try await purgeOrphanedDirectories(database: database)
             return
         }
 
+        try await database.dbPool.write { dbConn in
+            if protectedIDs.isEmpty {
+                try dbConn.execute(sql: "DELETE FROM archives")
+                try dbConn.execute(sql: "DELETE FROM comments")
+                try dbConn.execute(sql: "UPDATE stories SET offlineStatus = 'notDownloaded'")
+            } else {
+                let ids = Array(protectedIDs)
+                let placeholders = ids.map { _ in "?" }.joined(separator: ",")
+                try dbConn.execute(sql: "DELETE FROM archives WHERE storyID NOT IN (\(placeholders))", arguments: StatementArguments(ids))
+                try dbConn.execute(sql: "DELETE FROM comments WHERE storyID NOT IN (\(placeholders))", arguments: StatementArguments(ids))
+                try dbConn.execute(
+                    sql: "UPDATE stories SET offlineStatus = 'notDownloaded' WHERE id NOT IN (\(placeholders))",
+                    arguments: StatementArguments(ids)
+                )
+            }
+        }
         let children = (try? fileManager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)) ?? []
         for item in children {
-            try fileManager.removeItem(at: item)
-        }
-        try await database.dbPool.write { dbConn in
-            try dbConn.execute(sql: "DELETE FROM archives")
-            try dbConn.execute(sql: "UPDATE stories SET offlineStatus = 'notDownloaded'")
+            if let storyID = Int(item.lastPathComponent), protectedStoryCounts[storyID] != nil {
+                continue
+            }
+            try? fileManager.removeItem(at: item)
         }
     }
 
@@ -145,6 +174,10 @@ public actor ArchiveFileStore {
     /// 3. Measures actual folder bytes on disk (including rendered HTML/images/WebArchives).
     /// 4. Prunes evicted stories' `comments` rows in SQLite so database size stays bounded.
     public func enforceStorageBudget(maxBytes: Int64, database: DatabaseManager) async throws {
+        guard !isEnforcingStorageBudget else { return }
+        isEnforcingStorageBudget = true
+        defer { isEnforcingStorageBudget = false }
+
         try await purgeOrphanedDirectories(database: database)
 
         var currentBytes = totalDiskUsageBytes()
@@ -168,16 +201,23 @@ public actor ArchiveFileStore {
             guard currentBytes > maxBytes else { break }
             guard protectedStoryCounts[storyID] == nil else { continue }
             let reclaimedBytes = directorySizeBytes(for: storyID)
-            try removeArchive(for: storyID)
-            try await database.dbPool.write { dbConn in
-                try dbConn.execute(sql: "DELETE FROM archives WHERE storyID = ?", arguments: [storyID])
+            let evicted = try await database.dbPool.write { dbConn -> Bool in
+                try dbConn.execute(
+                    sql: "DELETE FROM archives WHERE storyID = ? AND storyID IN (SELECT id FROM stories WHERE isBookmarked = 0)",
+                    arguments: [storyID]
+                )
+                guard dbConn.changesCount > 0 else { return false }
                 try dbConn.execute(sql: "DELETE FROM comments WHERE storyID = ?", arguments: [storyID])
                 try dbConn.execute(
                     sql: "UPDATE stories SET offlineStatus = 'notDownloaded' WHERE id = ?",
                     arguments: [storyID]
                 )
+                return true
             }
-            currentBytes = max(0, currentBytes - reclaimedBytes)
+            if evicted {
+                try? removeArchive(for: storyID)
+                currentBytes = max(0, currentBytes - reclaimedBytes)
+            }
         }
     }
 

@@ -6,6 +6,7 @@ import SwiftUI
 extension ArticleReaderView {
     func loadOrDownloadOnTheFly() async {
         let targetStoryID = story.id
+        activeStoryBox.currentID = targetStoryID
         currentStatus = story.offlineStatus
         downloadFailedOffline = false
         let restoredProgress = container.repository.fetchReadingProgressSync(for: targetStoryID)
@@ -15,7 +16,7 @@ extension ArticleReaderView {
         embeddedLinks = EmbeddedLinkExtractor.extractArticleLinks(from: story.textHTML, excluding: story.url)
 
         let syncArchive = try? await container.repository.fetchArchive(storyID: targetStoryID)
-        guard !Task.isCancelled, story.id == targetStoryID else { return }
+        guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
         let dir = container.fileStore.storyDirectoryURL(for: targetStoryID)
         let validArchive = Self.archiveHasLocalFile(syncArchive, in: dir, allowPlainTextFallback: !container.isOnline) ? syncArchive : nil
         archive = validArchive
@@ -31,11 +32,21 @@ extension ArticleReaderView {
         await syncLoadedStoryStatus(validArchive: validArchive, targetStoryID: targetStoryID)
 
         await refreshEmbeddedArchives()
-        guard !Task.isCancelled, story.id == targetStoryID else { return }
+        guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
+        let existingRow = try? await container.repository.fetchStory(id: targetStoryID)
+        let wasAlreadyRead = existingRow?.isRead ?? story.isRead
+        if existingRow == nil {
+            try? await container.repository.ensureStoryExists(story)
+        }
         try? await container.repository.markRead(storyID: targetStoryID)
+        if !wasAlreadyRead {
+            container.recordReadChange(storyIDs: [targetStoryID], isRead: true)
+            container.notifyLibraryChanged()
+            container.scheduleAutoCloudSync()
+        }
         container.schedulePredictivePrefetch(afterReading: story)
         await resolveMissingArchive(targetStoryID: targetStoryID)
-        guard !Task.isCancelled, story.id == targetStoryID else { return }
+        guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
         checkedStoryID = targetStoryID
     }
 
@@ -72,7 +83,7 @@ extension ArticleReaderView {
             isProcessingStaged = true
             defer { isProcessingStaged = false }
             if let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(story, settings: container.downloadSettings) {
-                guard !Task.isCancelled, story.id == targetStoryID else { return }
+                guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
                 currentStatus = offlineStatus
                 archive = try? await container.repository.fetchArchive(storyID: targetStoryID)
                 selectDefaultViewMode(for: archive)
@@ -80,7 +91,7 @@ extension ArticleReaderView {
             }
         }
         if archive == nil, let freshlyCached = try? await container.repository.fetchArchive(storyID: targetStoryID) {
-            guard !Task.isCancelled, story.id == targetStoryID else { return }
+            guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
             if Self.archiveHasLocalFile(freshlyCached, in: container.fileStore.storyDirectoryURL(for: targetStoryID), allowPlainTextFallback: !container.isOnline) {
                 archive = freshlyCached; selectDefaultViewMode(for: freshlyCached)
             }
@@ -111,6 +122,11 @@ extension ArticleReaderView {
         await container.syncCoordinator.archiveEmbeddedLinks(in: story, settings: settings); await refreshEmbeddedArchives()
     }
 
+    func triggerTrackedDownloadOnDemand() {
+        onDemandDownloadTask?.cancel()
+        onDemandDownloadTask = Task { await downloadOnDemand() }
+    }
+
     func downloadOnDemand() async {
         let targetStoryID = story.id
         guard !isDownloading else { return }
@@ -122,16 +138,16 @@ extension ArticleReaderView {
             container.notifyLibraryChanged(); return
         }
         isDownloading = true; downloadFailedOffline = false
-        defer { isDownloading = false }
+        defer { if activeStoryBox.currentID == targetStoryID { isDownloading = false } }
 
         ReaderWebViewPool.shared.invalidate(for: targetStoryID)
         container.ensureStoryDownloadStarted(story, force: true)
         if let inFlight = container.inFlightStoryTasks[targetStoryID] { await inFlight.value }
-        guard !Task.isCancelled, story.id == targetStoryID else { return }
+        guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
         let refreshedStory = try? await container.repository.fetchStory(id: targetStoryID)
         let fetchedArchive = try? await container.repository.fetchArchive(storyID: targetStoryID)
         let dir = (try? await container.fileStore.storyDirectory(for: targetStoryID)) ?? container.fileStore.storyDirectoryURL(for: targetStoryID)
-        guard !Task.isCancelled, story.id == targetStoryID else { return }
+        guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
         currentStatus = refreshedStory?.offlineStatus ?? story.offlineStatus
         archive = Self.archiveHasLocalFile(fetchedArchive, in: dir) ? fetchedArchive : nil
         storyDirectory = dir
@@ -148,9 +164,11 @@ extension ArticleReaderView {
     }
 
     func handleReaderLinkTap(_ url: URL) {
+        let scheme = url.scheme?.lowercased()
+        let isHTTP = scheme == "http" || scheme == "https"
         if let hnItemID = URLSanitizer.extractHackerNewsItemID(from: url) {
             container.navigateToStory(id: hnItemID, openComments: false)
-        } else if container.downloadSettings.openLinksInAppReader {
+        } else if isHTTP, container.downloadSettings.openLinksInAppReader {
             tappedLinkURL = url
         } else {
             openURL(url)

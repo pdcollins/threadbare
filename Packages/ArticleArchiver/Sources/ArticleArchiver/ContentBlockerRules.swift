@@ -7,28 +7,31 @@ import WebKit
 /// so every blocked host pattern is serialized as its own rule object.
 public enum ContentBlockerRules {
     public static let blockedURLPatterns: [String] = [
-        #"google-analytics\.com"#,
-        #"googletagmanager\.com"#,
-        #"doubleclick\.net"#,
-        #"googlesyndication\.com"#,
-        #"connect\.facebook\.net"#,
-        #"facebook\.com/tr"#,
-        #"pixel\.advertising\.com"#,
-        #"segment\.io"#,
-        #"mixpanel\.com"#,
-        #"amplitude\.com"#,
-        #"hotjar\.com"#,
-        #"fullstory\.com"#,
-        #"clarity\.ms"#,
-        #"taboola\.com"#,
-        #"outbrain\.com"#,
-        #"adservice\.google\."#
+        #"^https?://([^/]+\.)?google-analytics\.com"#,
+        #"^https?://([^/]+\.)?googletagmanager\.com"#,
+        #"^https?://([^/]+\.)?doubleclick\.net"#,
+        #"^https?://([^/]+\.)?googlesyndication\.com"#,
+        #"^https?://([^/]+\.)?connect\.facebook\.net"#,
+        #"^https?://([^/]+\.)?facebook\.com/tr"#,
+        #"^https?://([^/]+\.)?pixel\.advertising\.com"#,
+        #"^https?://([^/]+\.)?segment\.io"#,
+        #"^https?://([^/]+\.)?mixpanel\.com"#,
+        #"^https?://([^/]+\.)?amplitude\.com"#,
+        #"^https?://([^/]+\.)?hotjar\.com"#,
+        #"^https?://([^/]+\.)?fullstory\.com"#,
+        #"^https?://([^/]+\.)?clarity\.ms"#,
+        #"^https?://([^/]+\.)?taboola\.com"#,
+        #"^https?://([^/]+\.)?outbrain\.com"#,
+        #"^https?://([^/]+\.)?adservice\.google\."#
     ]
 
     public static var rulesJSON: String {
         let payload: [[String: Any]] = blockedURLPatterns.map { pattern in
             [
-                "trigger": ["url-filter": pattern],
+                "trigger": [
+                    "url-filter": pattern,
+                    "load-type": ["third-party"]
+                ],
                 "action": ["type": "block"]
             ]
         }
@@ -42,7 +45,7 @@ public enum ContentBlockerRules {
     @MainActor
     public static func compileRuleList() async -> WKContentRuleList? {
         try? await WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "Threadbare.TrackerBlocker.v2",
+            forIdentifier: "Threadbare.TrackerBlocker.v3",
             encodedContentRuleList: rulesJSON
         )
     }

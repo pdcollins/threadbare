@@ -76,10 +76,18 @@ public struct SyncTombstones: Codable, Sendable, Equatable {
 
     public func merged(with other: SyncTombstones) -> SyncTombstones {
         var result = self
-        for (k, v) in other.unbookmarkedIDs { result.unbookmarkedIDs[k] = max(result.unbookmarkedIDs[k] ?? .distantPast, v) }
-        for (k, v) in other.unreadIDs { result.unreadIDs[k] = max(result.unreadIDs[k] ?? .distantPast, v) }
-        for (k, v) in other.deletedHighlightIDs { result.deletedHighlightIDs[k] = max(result.deletedHighlightIDs[k] ?? .distantPast, v) }
-        for (k, v) in other.unmutedDomains { result.unmutedDomains[k] = max(result.unmutedDomains[k] ?? .distantPast, v) }
+        for (storyID, date) in other.unbookmarkedIDs {
+            result.unbookmarkedIDs[storyID] = max(result.unbookmarkedIDs[storyID] ?? .distantPast, date)
+        }
+        for (storyID, date) in other.unreadIDs {
+            result.unreadIDs[storyID] = max(result.unreadIDs[storyID] ?? .distantPast, date)
+        }
+        for (highlightID, date) in other.deletedHighlightIDs {
+            result.deletedHighlightIDs[highlightID] = max(result.deletedHighlightIDs[highlightID] ?? .distantPast, date)
+        }
+        for (domain, date) in other.unmutedDomains {
+            result.unmutedDomains[domain] = max(result.unmutedDomains[domain] ?? .distantPast, date)
+        }
         return result
     }
 }
@@ -114,6 +122,18 @@ public actor PrivateCloudSyncManager {
         self.isEnabled = enabled
     }
 
+    private struct CloudSnapshotPayload: Codable {
+        let bookmarkedIDs: [Int]
+        let readStoryIDs: [Int]
+        let highlights: [ReadingHighlight]
+        let mutedDomains: [String]
+        let externalLinks: [SyncedExternalLinkRecord]
+        let tombstones: SyncTombstones
+        let syncedSettingsJSON: Data?
+        let settingsUpdatedAt: Date?
+        let readStateResetAt: Date?
+    }
+
     public func pushMetadata(
         bookmarkedIDs: [Int],
         readStoryIDs: [Int] = [],
@@ -126,37 +146,80 @@ public actor PrivateCloudSyncManager {
         readStateResetAt: Date? = nil
     ) async throws {
         guard isEnabled else { return }
-        let container = CKContainer(identifier: containerIdentifier)
-        let privateDB = container.privateCloudDatabase
-
+        let privateDB = CKContainer(identifier: containerIdentifier).privateCloudDatabase
         let recordID = CKRecord.ID(recordName: snapshotRecordName)
-        let record = (try? await privateDB.record(for: recordID)) ?? CKRecord(recordType: "MetadataSnapshot", recordID: recordID)
-        record["bookmarkedIDs"] = bookmarkedIDs as CKRecordValue
-        record["readStoryIDs"] = readStoryIDs as CKRecordValue
-        record["mutedDomains"] = mutedDomains as CKRecordValue
-        record["highlightsJSON"] = try JSONEncoder().encode(highlights) as CKRecordValue
-        record["externalLinksJSON"] = try JSONEncoder().encode(externalLinks) as CKRecordValue
-        record["tombstonesJSON"] = try JSONEncoder().encode(tombstones) as CKRecordValue
-        if let syncedSettingsJSON {
-            record["syncedSettingsJSON"] = syncedSettingsJSON as CKRecordValue
-        }
-        if let settingsUpdatedAt {
-            record["settingsUpdatedAt"] = settingsUpdatedAt as CKRecordValue
-        }
-        if let readStateResetAt {
-            record["readStateResetAt"] = readStateResetAt as CKRecordValue
-        }
+        let record = try await fetchExistingOrNewRecord(recordID: recordID, in: privateDB)
+
+        let payload = CloudSnapshotPayload(
+            bookmarkedIDs: bookmarkedIDs,
+            readStoryIDs: readStoryIDs,
+            highlights: highlights,
+            mutedDomains: mutedDomains,
+            externalLinks: externalLinks,
+            tombstones: tombstones,
+            syncedSettingsJSON: syncedSettingsJSON,
+            settingsUpdatedAt: settingsUpdatedAt,
+            readStateResetAt: readStateResetAt
+        )
+        let payloadData = try JSONEncoder().encode(payload)
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("threadbare-cloud-\(UUID().uuidString).json")
+        try payloadData.write(to: tempURL, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        record["payloadAsset"] = CKAsset(fileURL: tempURL)
         record["updatedAt"] = Date.now as CKRecordValue
+        record["syncedSettingsJSON"] = syncedSettingsJSON as CKRecordValue?
+        record["settingsUpdatedAt"] = settingsUpdatedAt as CKRecordValue?
+        record["readStateResetAt"] = readStateResetAt as CKRecordValue?
         _ = try await privateDB.save(record)
     }
 
     public func fetchMetadataSnapshot() async throws -> CloudMetadataSnapshot? {
         guard isEnabled else { return nil }
-        let container = CKContainer(identifier: containerIdentifier)
-        let privateDB = container.privateCloudDatabase
+        let privateDB = CKContainer(identifier: containerIdentifier).privateCloudDatabase
         let recordID = CKRecord.ID(recordName: snapshotRecordName)
 
-        guard let record = try? await privateDB.record(for: recordID) else { return nil }
+        guard let record = try await fetchExistingRecordIfPresent(recordID: recordID, in: privateDB) else {
+            return nil
+        }
+        let updatedAt = (record["updatedAt"] as? Date) ?? .distantPast
+        if let asset = record["payloadAsset"] as? CKAsset,
+           let fileURL = asset.fileURL,
+           let data = try? Data(contentsOf: fileURL),
+           let payload = try? JSONDecoder().decode(CloudSnapshotPayload.self, from: data) {
+            return CloudMetadataSnapshot(
+                bookmarkedIDs: payload.bookmarkedIDs,
+                readStoryIDs: payload.readStoryIDs,
+                highlights: payload.highlights,
+                mutedDomains: payload.mutedDomains,
+                externalLinks: payload.externalLinks,
+                tombstones: payload.tombstones,
+                syncedSettingsJSON: payload.syncedSettingsJSON,
+                settingsUpdatedAt: payload.settingsUpdatedAt,
+                readStateResetAt: payload.readStateResetAt,
+                updatedAt: updatedAt
+            )
+        }
+        return decodeLegacySnapshot(from: record, updatedAt: updatedAt)
+    }
+
+    private func fetchExistingRecordIfPresent(recordID: CKRecord.ID, in privateDB: CKDatabase) async throws -> CKRecord? {
+        do {
+            return try await privateDB.record(for: recordID)
+        } catch let ckError as CKError where ckError.code == .unknownItem {
+            return nil
+        }
+    }
+
+    private func fetchExistingOrNewRecord(recordID: CKRecord.ID, in privateDB: CKDatabase) async throws -> CKRecord {
+        if let existing = try await fetchExistingRecordIfPresent(recordID: recordID, in: privateDB) {
+            return existing
+        }
+        return CKRecord(recordType: "MetadataSnapshot", recordID: recordID)
+    }
+
+    private func decodeLegacySnapshot(from record: CKRecord, updatedAt: Date) -> CloudMetadataSnapshot {
         let bookmarkedIDs = (record["bookmarkedIDs"] as? [Int]) ?? []
         let readStoryIDs = (record["readStoryIDs"] as? [Int]) ?? []
         let mutedDomains = (record["mutedDomains"] as? [String]) ?? []
@@ -166,10 +229,6 @@ public actor PrivateCloudSyncManager {
         let externalLinks = (try? JSONDecoder().decode([SyncedExternalLinkRecord].self, from: externalLinksData)) ?? []
         let tombstonesData = (record["tombstonesJSON"] as? Data) ?? Data()
         let tombstones = (try? JSONDecoder().decode(SyncTombstones.self, from: tombstonesData)) ?? SyncTombstones()
-        let syncedSettingsJSON = record["syncedSettingsJSON"] as? Data
-        let settingsUpdatedAt = record["settingsUpdatedAt"] as? Date
-        let readStateResetAt = record["readStateResetAt"] as? Date
-        let updatedAt = (record["updatedAt"] as? Date) ?? .distantPast
         return CloudMetadataSnapshot(
             bookmarkedIDs: bookmarkedIDs,
             readStoryIDs: readStoryIDs,
@@ -177,9 +236,9 @@ public actor PrivateCloudSyncManager {
             mutedDomains: mutedDomains,
             externalLinks: externalLinks,
             tombstones: tombstones,
-            syncedSettingsJSON: syncedSettingsJSON,
-            settingsUpdatedAt: settingsUpdatedAt,
-            readStateResetAt: readStateResetAt,
+            syncedSettingsJSON: record["syncedSettingsJSON"] as? Data,
+            settingsUpdatedAt: record["settingsUpdatedAt"] as? Date,
+            readStateResetAt: record["readStateResetAt"] as? Date,
             updatedAt: updatedAt
         )
     }

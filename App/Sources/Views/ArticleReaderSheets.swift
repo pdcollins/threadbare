@@ -1,6 +1,48 @@
 import HNCore
+import Observation
 import SwiftUI
 import UIKit
+
+/// Isolated observable box for reader scroll progress so updating the 2.5pt top progress bar
+/// never re-renders `ArticleReaderView` or calls `OfflineHTMLWebView.updateUIView` mid-scroll.
+@MainActor
+@Observable
+final class ReaderProgressBox {
+    var progress: Double = 0
+}
+
+/// Reference-type box holding the currently active story ID so async closures inside value-type
+/// SwiftUI views can accurately detect when the user switched to a different story mid-load.
+@MainActor
+final class ActiveStoryIDBox {
+    var currentID: Int
+    init(currentID: Int) { self.currentID = currentID }
+}
+
+struct ReaderTopProgressOverlay: View {
+    let progressBox: ReaderProgressBox
+    let isVisible: Bool
+    let reduceMotion: Bool
+
+    private var clamped: Double {
+        min(1, max(0, progressBox.progress))
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            Rectangle()
+                .fill(Color.orange)
+                .frame(width: max(0, proxy.size.width * clamped), height: 2.5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: clamped)
+        }
+        .frame(height: 2.5)
+        .opacity(isVisible && clamped > 0.005 ? 1 : 0)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isVisible && clamped > 0.005)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
 
 struct ShareSheetPayload: Identifiable {
     let id = UUID()
@@ -92,7 +134,9 @@ struct EmbeddedLinksStripView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             }
-                            Text(cached?.extractedTitle ?? link.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).replacingOccurrences(of: "-", with: " "))
+                            let trimmedPath = link.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).replacingOccurrences(of: "-", with: " ")
+                            let fallbackTitle = trimmedPath.isEmpty ? host : trimmedPath
+                            Text(cached?.extractedTitle ?? fallbackTitle)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(2)

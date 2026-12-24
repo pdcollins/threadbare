@@ -2,6 +2,29 @@ import BackgroundTasks
 import Foundation
 import HNCore
 import OfflineStorage
+import os
+
+/// Ensures `BGTask.setTaskCompleted(success:)` is invoked at most once even when
+/// normal completion and `expirationHandler` race on different threads.
+public final class BGTaskCompletionGate: Sendable {
+    private let completedLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+    private nonisolated(unsafe) let task: BGTask
+
+    public init(task: BGTask) {
+        self.task = task
+    }
+
+    public func complete(success: Bool) {
+        let shouldComplete = completedLock.withLock { alreadyCompleted -> Bool in
+            guard !alreadyCompleted else { return false }
+            alreadyCompleted = true
+            return true
+        }
+        if shouldComplete {
+            task.setTaskCompleted(success: success)
+        }
+    }
+}
 
 /// Coordinates iOS's 3-tier background execution model:
 /// 1. BGAppRefreshTask (short periodic story list refresh)
@@ -11,6 +34,7 @@ public final class BackgroundSyncManager: Sendable {
     public let refreshIdentifier: String
     public let processingIdentifier: String
     public let flightPackIdentifier: String
+    private let registrationLock = OSAllocatedUnfairLock<Bool>(initialState: false)
 
     public init(bundleIdentifier: String) {
         self.refreshIdentifier = "\(bundleIdentifier).refresh"
@@ -22,12 +46,25 @@ public final class BackgroundSyncManager: Sendable {
         onRefresh: @escaping @Sendable (BGAppRefreshTask) -> Void,
         onArchive: @escaping @Sendable (BGProcessingTask) -> Void
     ) {
+        let shouldRegister = registrationLock.withLock { registered -> Bool in
+            guard !registered else { return false }
+            registered = true
+            return true
+        }
+        guard shouldRegister else { return }
+
         BGTaskScheduler.shared.register(forTaskWithIdentifier: refreshIdentifier, using: nil) { task in
-            guard let refreshTask = task as? BGAppRefreshTask else { return }
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
             onRefresh(refreshTask)
         }
         BGTaskScheduler.shared.register(forTaskWithIdentifier: processingIdentifier, using: nil) { task in
-            guard let processingTask = task as? BGProcessingTask else { return }
+            guard let processingTask = task as? BGProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
             onArchive(processingTask)
         }
     }
@@ -37,14 +74,18 @@ public final class BackgroundSyncManager: Sendable {
         onFlightPack: @escaping @Sendable (BGContinuedProcessingTask) -> Void
     ) {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: flightPackIdentifier, using: nil) { task in
-            guard let continuedTask = task as? BGContinuedProcessingTask else { return }
+            guard let continuedTask = task as? BGContinuedProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
             onFlightPack(continuedTask)
         }
     }
 
     public func scheduleBackgroundTasks(settings: DownloadSettings) {
         guard let interval = settings.cadence.minimumIntervalSeconds else {
-            BGTaskScheduler.shared.cancelAllTaskRequests()
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: refreshIdentifier)
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: processingIdentifier)
             return
         }
 

@@ -7,29 +7,29 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
-    @Environment(AppContainer.self) private var container
+    @Environment(AppContainer.self) var container
     @Environment(AudioReaderController.self) private var audioReader
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) var dismiss
 
-    @State private var diskUsageBytes: Int64 = 0
-    @State private var backupDocument: JSONBackupDocument?
-    @State private var showExporter = false
+    @State var diskUsageBytes: Int64 = 0
+    @State var backupDocument: JSONBackupDocument?
+    @State var showExporter = false
     @State private var showImporter = false
     @State private var showClearArticlesConfirm = false
-    @State private var isEnforcingBudget = false
-    @State private var isClearingPosts = false
-    @State private var storageFeedback: String?
-    @State private var showMarkAllUnreadConfirm = false
-    @State private var isMarkingAllUnread = false
-    @State private var markAllUnreadFeedback: String?
+    @State var isEnforcingBudget = false
+    @State var isClearingPosts = false
+    @State var storageFeedback: String?
+    @State var showMarkAllUnreadConfirm = false
+    @State var isMarkingAllUnread = false
+    @State var markAllUnreadFeedback: String?
     @State private var showVoicePicker = false
-    @State private var showThemeSheet = false
+    @State var showThemeSheet = false
     @State private var activeAboutDocument: BundledAboutDocument?
-    @State private var isSyncingCloud = false
-    @State private var cloudSyncMessage: String?
-    @State private var cloudSyncFailed = false
-    @State private var backupFeedback: String?
-    @State private var backupFailed = false
+    @State var isSyncingCloud = false
+    @State var cloudSyncMessage: String?
+    @State var cloudSyncFailed = false
+    @State var backupFeedback: String?
+    @State var backupFailed = false
 
     private static let commentLimitChoices = [500, 1_000, 2_500, 5_000, 10_000]
 
@@ -122,86 +122,15 @@ struct SettingsView: View {
             .task {
                 container.refreshIntelligenceAvailabilityIfNeeded()
                 diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
+                if audioReader.availableVoicesCache.isEmpty {
+                    audioReader.warmUpInBackground()
+                }
             }
         }
     }
 }
 
 private extension SettingsView {
-    func readingAndLibrarySection(bindable: Bindable<AppContainer>) -> some View {
-        Section {
-            NavigationLink {
-                HighlightsListView { storyID, quote in
-                    container.navigateToStory(id: storyID, openComments: false, targetHighlightQuote: quote)
-                    dismiss()
-                }
-            } label: {
-                Label("Highlights & Notes", systemImage: "highlighter")
-            }
-            Button { showThemeSheet = true } label: {
-                LabeledContent {
-                    Text("\(container.typography.theme.label) · \(Int(container.typography.baseFontSizePt))pt")
-                } label: {
-                    Label("Reader Typography & Theme", systemImage: "textformat.size").foregroundStyle(.primary)
-                }
-            }
-            Toggle("Open In-App Links in Reader", isOn: bindable.downloadSettings.openLinksInAppReader)
-        } header: {
-            Text("Reading & Library")
-        } footer: {
-            Text("Opens links tapped inside posts and comments in Threadbare's built-in Reader instead of Safari. Hacker News links always open in Threadbare.")
-        }
-    }
-
-    func feedAndSearchSection(bindable: Bindable<AppContainer>) -> some View {
-        Section {
-            Toggle("Hide Read Posts", isOn: bindable.downloadSettings.hideReadStories)
-            Picker("Search Timeframe", selection: bindable.downloadSettings.searchLookbackWindow) {
-                ForEach(SearchLookbackWindow.allCases) { window in
-                    Text(window.label).tag(window)
-                }
-            }
-            Button(role: .destructive) {
-                showMarkAllUnreadConfirm = true
-            } label: {
-                HStack {
-                    Text(isMarkingAllUnread ? "Marking All Unread..." : "Mark All Unread")
-                    Spacer()
-                    if isMarkingAllUnread {
-                        ProgressView()
-                    }
-                }
-            }
-            .disabled(isMarkingAllUnread)
-            if let markAllUnreadFeedback {
-                Label(markAllUnreadFeedback, systemImage: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-            }
-        } header: {
-            Text("Feed & Search")
-        } footer: {
-            Text("Hide Read Posts applies across all layouts and feeds. Search Timeframe limits front-page search results to recent Hacker News posts.")
-        }
-    }
-
-    func performMarkAllUnread() async {
-        guard !isMarkingAllUnread else { return }
-        isMarkingAllUnread = true
-        markAllUnreadFeedback = nil
-        defer { isMarkingAllUnread = false }
-        let updatedCount = (try? await container.repository.markAllUnread()) ?? 0
-        ReaderWebViewPool.shared.invalidateAll()
-        container.recordLocalReadStateReset()
-        container.notifyLibraryChanged()
-        container.scheduleAutoCloudSync(delaySeconds: 0.5)
-        if updatedCount == 0 {
-            markAllUnreadFeedback = "All posts are already unread."
-        } else {
-            markAllUnreadFeedback = "Marked \(updatedCount) \(updatedCount == 1 ? "post" : "posts") unread."
-        }
-    }
-
     func backgroundDownloadsSection(bindable: Bindable<AppContainer>) -> some View {
         Section {
             Picker("Cadence", selection: bindable.downloadSettings.cadence) {
@@ -288,22 +217,15 @@ private extension SettingsView {
     func appleIntelligenceSection(bindable: Bindable<AppContainer>) -> some View {
         Section {
             LabeledContent("On-Device Model", value: container.intelligenceAvailability.statusLabel)
-            Toggle(
-                "Apple Intelligence Processing",
-                isOn: bindable.downloadSettings.enableOnDeviceIntelligenceCleaning
-            )
-            .disabled(!container.intelligenceAvailability.isAvailable)
+            Toggle("Apple Intelligence Processing", isOn: bindable.downloadSettings.enableOnDeviceIntelligenceCleaning)
+                .disabled(!container.intelligenceAvailability.isAvailable)
             if container.downloadSettings.enableOnDeviceIntelligenceCleaning {
                 if #available(iOS 27.0, *) {
-                    Toggle(
-                        "Filter Promo Images & Generate Alt-Text",
-                        isOn: bindable.downloadSettings.enableIntelligenceImageFiltering
-                    )
+                    Toggle("Filter Promo Images & Generate Alt-Text", isOn: bindable.downloadSettings.enableIntelligenceImageFiltering)
+                        .disabled(!container.intelligenceAvailability.isAvailable)
                 }
             }
-        } header: {
-            Text("On-Device Apple Intelligence")
-        } footer: {
+        } header: { Text("On-Device Apple Intelligence") } footer: {
             Text("Runs 100% locally via Apple Foundation Models with zero cloud calls. Never rewrites article prose — only prunes promo junk blocks, normalizes editorial headers, and filters images.")
         }
     }
@@ -330,71 +252,27 @@ private extension SettingsView {
             LabeledContent("Offline Posts", value: ByteCountFormatter.string(fromByteCount: diskUsageBytes, countStyle: .file))
             Stepper(
                 "Storage Cap: \(DownloadSettings.formattedStorageCap(megabytes: container.downloadSettings.maxStorageBudgetMB))",
-                value: bindable.downloadSettings.maxStorageBudgetMB,
-                in: 100...5_000,
-                step: 100
+                value: bindable.downloadSettings.maxStorageBudgetMB, in: 100...5_000, step: 100
             )
             Toggle("Strip URL Trackers & Block Ads", isOn: bindable.downloadSettings.stripTrackersBeforeArchive)
-            Button {
-                Task { await performEnforceStorageBudget() }
-            } label: {
+            Button { Task { await performEnforceStorageBudget() } } label: {
                 HStack {
                     Text(isEnforcingBudget ? "Enforcing Storage Budget..." : "Enforce Storage Budget Now")
                     Spacer()
                     if isEnforcingBudget { ProgressView() }
                 }
-            }
-            .disabled(isEnforcingBudget || isClearingPosts)
-            Button(role: .destructive) {
-                showClearArticlesConfirm = true
-            } label: {
+            }.disabled(isEnforcingBudget || isClearingPosts)
+            Button(role: .destructive) { showClearArticlesConfirm = true } label: {
                 HStack {
                     Text(isClearingPosts ? "Clearing Offline Posts..." : "Clear Offline Posts...")
                     Spacer()
                     if isClearingPosts { ProgressView() }
                 }
-            }
-            .disabled(isEnforcingBudget || isClearingPosts)
+            }.disabled(isEnforcingBudget || isClearingPosts)
             if let storageFeedback {
-                Label(storageFeedback, systemImage: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
+                Label(storageFeedback, systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
             }
         }
-    }
-
-    func performEnforceStorageBudget() async {
-        guard !isEnforcingBudget else { return }
-        isEnforcingBudget = true
-        storageFeedback = nil
-        defer { isEnforcingBudget = false }
-        let before = diskUsageBytes
-        try? await container.fileStore.enforceStorageBudget(
-            maxBytes: container.downloadSettings.maxStorageBytes,
-            database: container.database
-        )
-        diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
-        container.notifyLibraryChanged()
-        if diskUsageBytes < before {
-            let freed = ByteCountFormatter.string(fromByteCount: before - diskUsageBytes, countStyle: .file)
-            storageFeedback = "Freed \(freed) to stay within storage cap."
-        } else {
-            storageFeedback = "Storage is already within your cap."
-        }
-    }
-
-    func performClearOfflinePosts(preserveBookmarked: Bool) async {
-        guard !isClearingPosts else { return }
-        isClearingPosts = true
-        storageFeedback = nil
-        defer { isClearingPosts = false }
-        try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: preserveBookmarked)
-        diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
-        container.notifyLibraryChanged()
-        container.scheduleWidgetReload()
-        storageFeedback = preserveBookmarked
-            ? "Cleared non-bookmarked offline posts."
-            : "Cleared all offline posts."
     }
 
     func iCloudAndBackupsSection(bindable: Bindable<AppContainer>) -> some View {
@@ -407,60 +285,23 @@ private extension SettingsView {
                         Spacer()
                         if isSyncingCloud { ProgressView() }
                     }
-                }
-                .disabled(isSyncingCloud)
+                }.disabled(isSyncingCloud)
                 if let cloudSyncMessage {
                     Label(cloudSyncMessage, systemImage: cloudSyncFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(cloudSyncFailed ? .red : .green)
+                        .font(.caption).foregroundStyle(cloudSyncFailed ? .red : .green)
                 } else if let lastSync = container.lastCloudSyncDate {
                     LabeledContent("Last Synced", value: lastSync.formatted(date: .abbreviated, time: .shortened))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Button("Export Backup") {
-                Task {
-                    let settingsData = container.encodeCurrentSyncedSettings()
-                    if let bundle = try? await container.repository.buildBackupBundle(
-                        mutedDomains: container.downloadSettings.mutedDomains,
-                        syncedSettingsJSON: settingsData,
-                        settingsUpdatedAt: container.localSyncedSettingsUpdatedAt
-                    ),
-                       let data = try? await container.cloudSync.exportJSONBackup(bundle) {
-                        backupDocument = JSONBackupDocument(data: data)
-                        showExporter = true
-                    }
-                }
-            }
-            Button("Restore Backup") {
-                showImporter = true
-            }
+            Button("Export Backup") { Task { await prepareBackupExport() } }
+            Button("Restore Backup") { showImporter = true }
             if let backupFeedback {
                 Label(backupFeedback, systemImage: backupFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(backupFailed ? .red : .green)
+                    .font(.caption).foregroundStyle(backupFailed ? .red : .green)
             }
-        } header: {
-            Text("iCloud & Local Backups")
-        } footer: {
+        } header: { Text("iCloud & Local Backups") } footer: {
             Text("iCloud Sync stores your bookmarks, read history, highlights, notes, muted domains, and reading/audio preferences in your private iCloud database. Device-specific storage caps, network limits, and downloaded posts stay local on each device.")
-        }
-    }
-
-    func triggerManualCloudSync() {
-        Task {
-            isSyncingCloud = true
-            cloudSyncFailed = false
-            cloudSyncMessage = nil
-            defer { isSyncingCloud = false }
-            do {
-                try await container.syncWithPrivateCloud()
-                cloudSyncMessage = "Synced just now"
-            } catch {
-                cloudSyncFailed = true
-                cloudSyncMessage = error.localizedDescription
-            }
         }
     }
 }

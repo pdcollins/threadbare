@@ -20,7 +20,8 @@ public actor AlgoliaHNClient {
         allowsExpensiveNetworkAccess: Bool = true,
         allowsConstrainedNetworkAccess: Bool = true
     ) async throws -> [Comment] {
-        async let algoliaRoot = fetchAlgoliaItemTree(
+        try Task.checkCancellation()
+        async let algoliaResult = fetchAlgoliaTreeResult(
             storyID: storyID,
             allowsExpensive: allowsExpensiveNetworkAccess,
             allowsConstrained: allowsConstrainedNetworkAccess
@@ -31,12 +32,10 @@ public actor AlgoliaHNClient {
             allowsConstrained: allowsConstrainedNetworkAccess
         )
 
-        var root: AlgoliaItemDTO
-        if let algoliaFetched = try? await algoliaRoot {
-            root = algoliaFetched
-        } else {
-            root = AlgoliaItemDTO(id: storyID, parentID: nil, author: nil, text: nil, createdAtEpoch: nil, children: [])
-        }
+        let resolvedAlgolia = await algoliaResult
+        let (initialRoot, algoliaError) = unpackAlgoliaResult(resolvedAlgolia, storyID: storyID)
+        try Task.checkCancellation()
+        var root = initialRoot
         var kidsByParentID: [Int: [Int]] = [:]
         if let rootKids = await rootKidsOrder, !rootKids.isEmpty {
             kidsByParentID[storyID] = rootKids
@@ -46,30 +45,40 @@ public actor AlgoliaHNClient {
                 allowsExpensive: allowsExpensiveNetworkAccess,
                 allowsConstrained: allowsConstrainedNetworkAccess
             )
+        } else if let algoliaError {
+            throw algoliaError
         }
 
-        let branchParentIDs = Self.collectRankedBranchParentIDs(
-            root: root,
-            rootKidsOrder: kidsByParentID[storyID],
-            limit: 40
-        )
+        let branchParentIDs = Self.collectRankedBranchParentIDs(root: root, rootKidsOrder: kidsByParentID[storyID], limit: 40)
         if !branchParentIDs.isEmpty {
             let branchOrders = await fetchFirebaseKidsOrdersBatch(
                 itemIDs: branchParentIDs,
                 allowsExpensive: allowsExpensiveNetworkAccess,
                 allowsConstrained: allowsConstrainedNetworkAccess
             )
-            for (parentID, kids) in branchOrders {
-                kidsByParentID[parentID] = kids
-            }
+            for (parentID, kids) in branchOrders { kidsByParentID[parentID] = kids }
         }
+        return Self.flattenCommentTree(root: root, storyID: storyID, kidsOrderByParentID: kidsByParentID, maxComments: maxComments)
+    }
 
-        return Self.flattenCommentTree(
-            root: root,
-            storyID: storyID,
-            kidsOrderByParentID: kidsByParentID,
-            maxComments: maxComments
-        )
+    private func fetchAlgoliaTreeResult(
+        storyID: Int,
+        allowsExpensive: Bool,
+        allowsConstrained: Bool
+    ) async -> Result<AlgoliaItemDTO, Error> {
+        do {
+            return .success(try await fetchAlgoliaItemTree(storyID: storyID, allowsExpensive: allowsExpensive, allowsConstrained: allowsConstrained))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func unpackAlgoliaResult(_ result: Result<AlgoliaItemDTO, Error>, storyID: Int) -> (AlgoliaItemDTO, Error?) {
+        switch result {
+        case let .success(fetched): return (fetched, nil)
+        case let .failure(error):
+            return (AlgoliaItemDTO(id: storyID, parentID: nil, author: nil, text: nil, createdAtEpoch: nil, children: []), error)
+        }
     }
 
     private func backfillMissingTopLevelComments(
@@ -148,11 +157,14 @@ public actor AlgoliaHNClient {
         kidsOrderByParentID: [Int: [Int]],
         maxComments: Int
     ) -> [Comment] {
+        let clampedLimit = max(0, maxComments)
+        guard clampedLimit > 0 else { return [] }
         var flattened: [Comment] = []
-        flattened.reserveCapacity(min(maxComments, 500))
+        flattened.reserveCapacity(min(clampedLimit, 500))
+        var visitedIDs = Set<Int>()
 
         func visit(_ node: AlgoliaItemDTO, depth: Int) {
-            guard flattened.count < maxComments else { return }
+            guard flattened.count < clampedLimit, visitedIDs.insert(node.id).inserted else { return }
             let rawChildren = node.children ?? []
             let sortedChildren = orderedChildren(rawChildren, firebaseKidsOrder: kidsOrderByParentID[node.id])
 
@@ -211,9 +223,12 @@ public actor AlgoliaHNClient {
             items.append(URLQueryItem(name: "numericFilters", value: "created_at_i>\(Int(since.timeIntervalSince1970))"))
         }
         components.queryItems = items
-        let (data, _) = try await session.data(from: components.url!)
-        let response = try JSONDecoder().decode(AlgoliaSearchResponseDTO.self, from: data)
-        return response.hits.compactMap { hit in
+        let (data, response) = try await session.data(from: components.url!)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw URLError(.badServerResponse)
+        }
+        let responseDTO = try JSONDecoder().decode(AlgoliaSearchResponseDTO.self, from: data)
+        return responseDTO.hits.compactMap { hit in
             guard let id = Int(hit.objectID), let title = hit.title else { return nil }
             let sanitizedURL = hit.url.flatMap(URL.init(string:)).map(URLSanitizer.sanitize)
             return Story(
@@ -236,7 +251,10 @@ private extension AlgoliaHNClient {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.allowsExpensiveNetworkAccess = allowsExpensive
         request.allowsConstrainedNetworkAccess = allowsConstrained
-        let (data, _) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw URLError(.badServerResponse)
+        }
         return try JSONDecoder().decode(AlgoliaItemDTO.self, from: data)
     }
 
@@ -249,7 +267,8 @@ private extension AlgoliaHNClient {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.allowsExpensiveNetworkAccess = allowsExpensive
         request.allowsConstrainedNetworkAccess = allowsConstrained
-        guard let (data, _) = try? await session.data(for: request),
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true,
               let item = try? JSONDecoder().decode(FirebaseCommentDTO.self, from: data) else {
             return nil
         }
@@ -265,7 +284,8 @@ private extension AlgoliaHNClient {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.allowsExpensiveNetworkAccess = allowsExpensive
         request.allowsConstrainedNetworkAccess = allowsConstrained
-        guard let (data, _) = try? await session.data(for: request),
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true,
               let item = try? JSONDecoder().decode(FirebaseCommentDTO.self, from: data),
               item.deleted != true, item.dead != true,
               let text = item.text, !text.isEmpty else {
@@ -343,54 +363,22 @@ private extension AlgoliaHNClient {
 }
 
 private struct FirebaseCommentDTO: Decodable {
-    let id: Int
-    let parent: Int?
-    let author: String?
-    let text: String?
-    let time: Int?
-    let kids: [Int]?
-    let deleted: Bool?
-    let dead: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case id, parent, text, time, kids, deleted, dead
-        case author = "by"
-    }
+    let id: Int; let parent: Int?; let author: String?; let text: String?; let time: Int?; let kids: [Int]?; let deleted: Bool?; let dead: Bool?
+    enum CodingKeys: String, CodingKey { case id, parent, text, time, kids, deleted, dead; case author = "by" }
 }
 
 struct AlgoliaItemDTO: Decodable, Sendable {
-    let id: Int
-    let parentID: Int?
-    let author: String?
-    let text: String?
-    let createdAtEpoch: Int?
-    let children: [AlgoliaItemDTO]?
-
-    enum CodingKeys: String, CodingKey {
-        case id, author, text, children
-        case parentID = "parent_id"
-        case createdAtEpoch = "created_at_i"
-    }
+    let id: Int; let parentID: Int?; let author: String?; let text: String?; let createdAtEpoch: Int?; let children: [AlgoliaItemDTO]?
+    enum CodingKeys: String, CodingKey { case id, author, text, children; case parentID = "parent_id"; case createdAtEpoch = "created_at_i" }
 }
 
-private struct AlgoliaSearchResponseDTO: Decodable {
-    let hits: [AlgoliaHitDTO]
-}
+private struct AlgoliaSearchResponseDTO: Decodable { let hits: [AlgoliaHitDTO] }
 
 private struct AlgoliaHitDTO: Decodable {
-    let objectID: String
-    let title: String?
-    let url: String?
-    let storyText: String?
-    let author: String?
-    let points: Int?
-    let numComments: Int?
-    let createdAtEpoch: Int?
-
+    let objectID: String; let title: String?; let url: String?; let storyText: String?; let author: String?
+    let points: Int?; let numComments: Int?; let createdAtEpoch: Int?
     enum CodingKeys: String, CodingKey {
         case objectID, title, url, author, points
-        case storyText = "story_text"
-        case numComments = "num_comments"
-        case createdAtEpoch = "created_at_i"
+        case storyText = "story_text"; case numComments = "num_comments"; case createdAtEpoch = "created_at_i"
     }
 }

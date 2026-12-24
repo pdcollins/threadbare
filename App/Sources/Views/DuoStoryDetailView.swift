@@ -27,6 +27,7 @@ struct DuoStoryDetailView: View {
     @State var comments: [Comment] = []
     @State var isRefreshingComments = false
     @State var commentsRefreshTask: Task<Void, Never>?
+    @State var activeDetailStoryBox = ActiveStoryIDBox(currentID: 0)
     @State var readerMode: ReaderDisplayMode = .reader
     @State var hasWebArchive = false
     @State var archive: ArchivedArticle?
@@ -124,7 +125,7 @@ struct DuoStoryDetailView: View {
         }
         .sheet(isPresented: $showThemeSheet) { ReaderThemeSheet() }
         .sheet(item: $highlightDraft) { draft in
-            HighlightComposerSheet(storyID: story.id, initialQuote: draft.quote, initialNote: draft.note) {
+            HighlightComposerSheet(story: story, initialQuote: draft.quote, initialNote: draft.note) {
                 await reloadStoryHighlights()
             }
         }
@@ -146,6 +147,7 @@ struct DuoStoryDetailView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
+                let showModePicker = story.url != nil && readerMode != .pdf
                 Picker("Mode", selection: $readerMode) {
                     Text("Reader").tag(ReaderDisplayMode.reader)
                     Text("Web").tag(ReaderDisplayMode.webArchive)
@@ -153,8 +155,8 @@ struct DuoStoryDetailView: View {
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 190)
                 .disabled(!effectiveHasWebArchive)
-                .opacity(story.url != nil ? 1 : 0)
-                .allowsHitTesting(story.url != nil)
+                .opacity(showModePicker ? 1 : 0)
+                .allowsHitTesting(showModePicker)
             }
             if isStandardCompactPhone {
                 standardPhoneArticleBottomToolbar
@@ -172,6 +174,7 @@ struct DuoStoryDetailView: View {
             activity.isEligibleForHandoff = true
         }
         .task(id: story.id) {
+            activeDetailStoryBox.currentID = story.id
             sharePayload = nil; showFindBar = false; findController.clear()
             if story.isExternalLinkPost { isShowingComments = false }
             applyPendingNavigationIfMatching()
@@ -189,10 +192,12 @@ struct DuoStoryDetailView: View {
         .onChange(of: archive?.storyID) { _, _ in reloadCachedCommentsIfNewer() }
         .onChange(of: container.pendingNavigationTarget) { _, _ in applyPendingNavigationIfMatching() }
         .onAppear {
+            activeDetailStoryBox.currentID = story.id
             syncInitialReaderMode()
             applyPendingNavigationIfMatching()
         }
-        .onChange(of: story.id) { _, _ in
+        .onChange(of: story.id) { _, newID in
+            activeDetailStoryBox.currentID = newID
             commentsRefreshTask?.cancel(); isRefreshingComments = false; sharePayload = nil
             showFindBar = false; findController.clear()
             targetHighlightQuote = nil

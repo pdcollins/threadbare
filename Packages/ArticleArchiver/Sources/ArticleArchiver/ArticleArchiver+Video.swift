@@ -1,4 +1,5 @@
 import Foundation
+import HNCore
 import SwiftSoup
 
 struct StagedVideoDownloadResult: Sendable {
@@ -84,7 +85,18 @@ extension ArticleArchiver {
         stem: String,
         settings: DownloadSettings
     ) async -> (filename: String, bytes: Int64)? {
-        let headReq = makeRequest(url: url, settings: settings, timeout: 10, method: "HEAD")
+        guard !Task.isCancelled,
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        let sanitizedURL = URLSanitizer.sanitize(url)
+        var headTarget = sanitizedURL
+        if headTarget.scheme?.lowercased() == "http",
+           var comps = URLComponents(url: headTarget, resolvingAgainstBaseURL: false) {
+            comps.scheme = "https"
+            if let upgraded = comps.url { headTarget = upgraded }
+        }
+        let headReq = makeRequest(url: headTarget, settings: settings, timeout: 10, method: "HEAD")
         if let (_, headResp) = try? await session.data(for: headReq),
            let httpHead = headResp as? HTTPURLResponse,
            httpHead.expectedContentLength > 0,
@@ -92,20 +104,24 @@ extension ArticleArchiver {
             return nil
         }
 
-        let getReq = makeRequest(url: url, settings: settings, timeout: 30)
-        guard let (data, response) = try? await session.data(for: getReq),
-              let http = response as? HTTPURLResponse,
+        guard let fetch = try? await fetchDataWithHTTPSUpgrade(
+            url: sanitizedURL,
+            settings: settings,
+            timeout: 30,
+            maxBytes: settings.maxVideoBytes
+        ),
+              let http = fetch.response as? HTTPURLResponse,
               (200...299).contains(http.statusCode),
-              data.count >= 4_096,
-              Int64(data.count) <= settings.maxVideoBytes else {
+              fetch.data.count >= 4_096,
+              Int64(fetch.data.count) <= settings.maxVideoBytes else {
             return nil
         }
-        let ext = Self.videoFileExtension(mimeType: http.mimeType, url: url)
+        let ext = Self.videoFileExtension(mimeType: http.mimeType, url: fetch.resolvedURL)
         let filename = "\(stem).\(ext)"
-        guard (try? await fileStore.writeFile(data, storyID: storyID, filename: filename)) != nil else {
+        guard (try? await fileStore.writeFile(fetch.data, storyID: storyID, filename: filename)) != nil else {
             return nil
         }
-        return (filename, Int64(data.count))
+        return (filename, Int64(fetch.data.count))
     }
 
     static func videoFileExtension(mimeType: String?, url: URL) -> String {

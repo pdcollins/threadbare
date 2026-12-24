@@ -63,11 +63,12 @@ struct CommentTreeView: View {
 
                 List {
                     let currentListTopY = listTopGlobalY
+                    let isFiltering = !threadFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ForEach(visibleComments) { entry in
                         CommentRowView(
                             comment: entry.comment,
                             isOP: entry.comment.author == story.author,
-                            isCollapsed: collapsedIDs.contains(entry.comment.id),
+                            isCollapsed: !isFiltering && collapsedIDs.contains(entry.comment.id),
                             hiddenDescendantCount: entry.hiddenDescendantCount,
                             isHighlightedTarget: highlightedCommentID == entry.comment.id,
                             isContextOnly: entry.isContextOnly,
@@ -80,41 +81,28 @@ struct CommentTreeView: View {
                         )
                         .id(entry.comment.id)
                         .onAppear { visibleRowIDs.insert(entry.comment.id) }
-                        .onDisappear {
-                            visibleRowIDs.remove(entry.comment.id)
-                            topInViewRowIDs.remove(entry.comment.id)
-                        }
+                        .onDisappear { visibleRowIDs.remove(entry.comment.id); topInViewRowIDs.remove(entry.comment.id) }
                         .onGeometryChange(for: Bool.self) { [currentListTopY] proxy in
                             proxy.frame(in: .global).minY >= currentListTopY - 8
                         } action: { isTopInView in
-                            if isTopInView {
-                                topInViewRowIDs.insert(entry.comment.id)
-                            } else {
-                                topInViewRowIDs.remove(entry.comment.id)
-                            }
+                            if isTopInView { topInViewRowIDs.insert(entry.comment.id) } else { topInViewRowIDs.remove(entry.comment.id) }
                         }
                         .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
                     }
                 }
                 .listStyle(.plain)
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.frame(in: .global).minY
-                } action: { newTopY in
-                    listTopGlobalY = newTopY
-                }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { listTopGlobalY = $0 }
                 .scrollContentBackground(.hidden)
                 .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92), value: collapsedIDs)
-                .contentMargins(.bottom, audioReader.isPlayerVisible ? 156 : 64, for: .scrollContent)
+                .contentMargins(.bottom, audioReader.isPlayerVisible ? 184 : 64, for: .scrollContent)
                 .overlay(alignment: .bottomTrailing) {
                     if topLevelComments.count > 1 && threadFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         nextThreadButton(scrollProxy: scrollProxy)
                             .padding(.trailing, 14)
-                            .padding(.bottom, audioReader.isPlayerVisible ? 168 : 16)
+                            .padding(.bottom, audioReader.isPlayerVisible ? 190 : 16)
                     }
                 }
-                .overlay {
-                    emptyOverlay
-                }
+                .overlay { emptyOverlay }
                 .accessibilityRotor("Top-Level Comments") {
                     ForEach(topLevelComments) { root in
                         AccessibilityRotorEntry("Comment by \(root.author)", id: root.id)
@@ -284,9 +272,7 @@ private extension CommentTreeView {
         if reduceMotion {
             scrollProxy.scrollTo(id, anchor: .top)
         } else {
-            withAnimation(.easeInOut(duration: 0.30)) {
-                scrollProxy.scrollTo(id, anchor: .top)
-            }
+            withAnimation(.easeInOut(duration: 0.30)) { scrollProxy.scrollTo(id, anchor: .top) }
         }
     }
 
@@ -387,11 +373,7 @@ private extension CommentTreeView {
 
     func toggleCollapseAllTopLevel() {
         let performToggle = {
-            if allTopLevelCollapsed {
-                collapsedIDs.removeAll()
-            } else {
-                collapsedIDs = Set(topLevelComments.map(\.id))
-            }
+            if allTopLevelCollapsed { collapsedIDs.removeAll() } else { collapsedIDs = Set(topLevelComments.map(\.id)) }
         }
         if reduceMotion { performToggle() } else { withAnimation(.spring(response: 0.28, dampingFraction: 0.92), performToggle) }
         persistCollapsedState()

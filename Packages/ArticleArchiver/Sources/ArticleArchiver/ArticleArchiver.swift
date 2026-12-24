@@ -47,76 +47,11 @@ struct LocalizedHTMLResult: Sendable {
 public actor ArticleArchiver {
     let fileStore: ArchiveFileStore
     let session: URLSession
+    var inFlightProcessing: [Int: Task<(ArchivedArticle?, OfflineStatus), Error>] = [:]
 
     public init(fileStore: ArchiveFileStore, session: URLSession = .shared) {
         self.fileStore = fileStore
         self.session = session
-    }
-
-    /// Runs 100% offline Apple Intelligence cleanup on an already-cached article (zero network calls)
-    /// so articles downloaded earlier can still be polished in Airplane Mode.
-    public func enhanceCachedArchiveOffline(
-        _ archive: ArchivedArticle,
-        filterImages: Bool = true
-    ) async throws -> ArchivedArticle? {
-        guard ArticleIntelligenceCleaner.availability.isAvailable,
-              let readerPath = archive.readerHTMLPath else { return nil }
-        let dir = try await fileStore.storyDirectory(for: archive.storyID)
-        let htmlURL = dir.appendingPathComponent(readerPath)
-        guard let rawHTML = try? String(contentsOf: htmlURL, encoding: .utf8) else { return nil }
-
-        let doc = try SwiftSoup.parseBodyFragment(rawHTML)
-        await ArticleIntelligenceCleaner.pruneJunkBlocks(in: doc)
-
-        if filterImages {
-            await filterCachedImagesOffline(in: doc, directory: dir)
-        }
-
-        let cleanedHTML = try doc.body()?.html() ?? rawHTML
-        let cleanedText = try doc.body()?.text() ?? archive.plainText
-        _ = try await fileStore.writeFile(Data(cleanedHTML.utf8), storyID: archive.storyID, filename: readerPath)
-
-        let header = await ArticleIntelligenceCleaner.normalizeHeaderMetadata(
-            rawTitle: archive.extractedTitle,
-            existingByline: archive.byline,
-            existingExcerpt: archive.excerpt,
-            bodyPlainText: cleanedText
-        )
-
-        return ArchivedArticle(
-            storyID: archive.storyID,
-            sourceURL: archive.sourceURL,
-            extractedTitle: header.title,
-            byline: header.author,
-            excerpt: header.subtitle,
-            readerHTMLPath: archive.readerHTMLPath,
-            webArchivePath: archive.webArchivePath,
-            pdfPath: archive.pdfPath,
-            plainText: cleanedText,
-            estimatedReadingMinutes: max(1, cleanedText.split(whereSeparator: \.isWhitespace).count / 220),
-            byteSize: archive.byteSize,
-            archivedAt: archive.archivedAt,
-            lastAccessedAt: .now
-        )
-    }
-
-    private func filterCachedImagesOffline(in doc: Document, directory: URL) async {
-        let images = Array((try? doc.select("img").array().prefix(8)) ?? [])
-        for img in images {
-            guard let src = try? img.attr("src"), !src.isEmpty else { continue }
-            let fileURL = directory.appendingPathComponent(src)
-            guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
-            let verdict = await ArticleIntelligenceCleaner.classifyAndDescribeImage(
-                at: fileURL,
-                existingAlt: try? img.attr("alt")
-            )
-            if !verdict.keepAsEditorialImage {
-                try? FileManager.default.removeItem(at: fileURL)
-                try? img.remove()
-            } else if let alt = verdict.altText, !alt.isEmpty {
-                _ = try? img.attr("alt", alt)
-            }
-        }
     }
 
     public func archive(story: Story, settings: DownloadSettings) async throws -> (ArchivedArticle?, OfflineStatus) {
@@ -140,6 +75,9 @@ public actor ArticleArchiver {
     ) async throws -> (ArchivedArticle?, OfflineStatus) {
         await fileStore.beginProtecting(storyID: storyID)
         defer { Task { await fileStore.endProtecting(storyID: storyID) } }
+        guard let scheme = rawURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return (nil, .failed)
+        }
         let url = URLSanitizer.sanitize(rawURL)
 
         if let specialized = await resolveSpecializedPayload(url: url, fallbackTitle: fallbackTitle, settings: settings) {
@@ -174,24 +112,58 @@ public actor ArticleArchiver {
     }
 
     /// For cleartext `http://` links (like `righto.com`), tries upgrading to `https://` first and
-    /// transparently falls back to `http://` if HTTPS is unavailable.
+    /// transparently falls back to `http://` ONLY on non-cancellation transport/TLS errors.
+    /// Uses bounded streaming (`session.bytes(for:)`) so huge files never cause Jetsam OOM crashes.
     func fetchDataWithHTTPSUpgrade(
         url: URL,
         settings: DownloadSettings,
-        timeout: TimeInterval
+        timeout: TimeInterval,
+        maxBytes: Int64? = nil
     ) async throws -> HTTPFetchResult {
-        if url.scheme?.lowercased() == "http",
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            throw URLError(.unsupportedURL)
+        }
+        let byteCap = maxBytes ?? max(settings.maxPDFBytes, 20_000_000)
+        if scheme == "http",
            var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
             comps.scheme = "https"
-            if let httpsURL = comps.url,
-               let (data, response) = try? await session.data(for: makeRequest(url: httpsURL, settings: settings, timeout: timeout)),
-               let http = response as? HTTPURLResponse,
-               (200...299).contains(http.statusCode) {
-                return HTTPFetchResult(data: data, response: response, resolvedURL: response.url ?? httpsURL)
+            if let httpsURL = comps.url {
+                do {
+                    let req = makeRequest(url: httpsURL, settings: settings, timeout: timeout)
+                    let (data, response) = try await fetchBoundedData(for: req, maxBytes: byteCap)
+                    if response is HTTPURLResponse {
+                        return HTTPFetchResult(data: data, response: response, resolvedURL: response.url ?? httpsURL)
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    // Fall through to original HTTP URL on TLS/connection failure
+                }
             }
         }
-        let (data, response) = try await session.data(for: makeRequest(url: url, settings: settings, timeout: timeout))
+        let req = makeRequest(url: url, settings: settings, timeout: timeout)
+        let (data, response) = try await fetchBoundedData(for: req, maxBytes: byteCap)
         return HTTPFetchResult(data: data, response: response, resolvedURL: response.url ?? url)
+    }
+
+    func fetchBoundedData(for request: URLRequest, maxBytes: Int64) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await session.bytes(for: request)
+        if let http = response as? HTTPURLResponse,
+           http.expectedContentLength > 0,
+           http.expectedContentLength > maxBytes {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        var buffer = Data()
+        if let http = response as? HTTPURLResponse, http.expectedContentLength > 0 {
+            buffer.reserveCapacity(Int(min(http.expectedContentLength, 1_048_576)))
+        }
+        for try await byte in bytes {
+            buffer.append(byte)
+            if Int64(buffer.count) > maxBytes {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
+        }
+        return (buffer, response)
     }
 
     func makeRequest(url: URL, settings: DownloadSettings, timeout: TimeInterval, method: String = "GET") -> URLRequest {
@@ -209,7 +181,13 @@ public actor ArticleArchiver {
 
     func preflightPDFSizeIfNeeded(url: URL, settings: DownloadSettings) async throws -> Bool? {
         guard url.pathExtension.lowercased() == "pdf" else { return nil }
-        let headRequest = makeRequest(url: url, settings: settings, timeout: 10, method: "HEAD")
+        var targetURL = url
+        if targetURL.scheme?.lowercased() == "http",
+           var comps = URLComponents(url: targetURL, resolvingAgainstBaseURL: false) {
+            comps.scheme = "https"
+            if let upgraded = comps.url { targetURL = upgraded }
+        }
+        let headRequest = makeRequest(url: targetURL, settings: settings, timeout: 10, method: "HEAD")
         guard let (_, response) = try? await session.data(for: headRequest),
               let http = response as? HTTPURLResponse else {
             return nil
@@ -231,7 +209,7 @@ public actor ArticleArchiver {
             return (nil, .commentsOnlyPaywalled)
         }
         let pdfURL = try await fileStore.writeFile(data, storyID: storyID, filename: "article.pdf")
-        let extractedText = PDFDocument(data: data)?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let extractedText = PDFDocument(url: pdfURL)?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
         let plainText = (extractedText?.isEmpty == false ? extractedText : nil) ?? fallbackTitle
         let wordCount = plainText.split(whereSeparator: \.isWhitespace).count
         let readingMinutes = max(1, wordCount / 220)
@@ -337,7 +315,9 @@ extension ArticleArchiver {
         }
         guard let archiveData = try? await captureWebArchive(
             url: url,
-            stripTrackers: settings.stripTrackersBeforeArchive
+            stripTrackers: settings.stripTrackersBeforeArchive,
+            allowsExpensiveNetworkAccess: !settings.wifiOnly,
+            allowsConstrainedNetworkAccess: !settings.respectLowDataMode
         ), let waURL = try? await fileStore.writeFile(archiveData, storyID: storyID, filename: "page.webarchive") else {
             return WebArchiveCaptureResult(filename: nil, bytes: 0, status: .readerCached)
         }

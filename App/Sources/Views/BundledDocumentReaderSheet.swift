@@ -151,9 +151,8 @@ private enum BundledMarkdownRenderer {
         let bodyHTML: String
     }
 
-    static func render(_ markdown: String, fallbackTitle: String) -> RenderedDocument {
-        let lines = markdown.components(separatedBy: .newlines)
-        var title = fallbackTitle
+    private struct ParserState {
+        var title: String
         var excerpt: String?
         var consumedTitle = false
         var html: [String] = []
@@ -165,130 +164,136 @@ private enum BundledMarkdownRenderer {
         var insideCenteredHTMLBlock = false
         var centeredBuffer: [String] = []
 
-        func closeLists() {
+        mutating func closeLists() {
             if inUnorderedList { html.append("</ul>"); inUnorderedList = false }
             if inOrderedList { html.append("</ol>"); inOrderedList = false }
         }
 
-        func flushTable() {
+        mutating func flushTable() {
             guard !tableLines.isEmpty else { return }
-            html.append(renderTable(tableLines))
+            html.append(BundledMarkdownRenderer.renderTable(tableLines))
             tableLines.removeAll()
         }
+    }
 
-        for rawLine in lines {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.hasPrefix("```") {
-                flushTable()
-                closeLists()
-                if inCodeBlock {
-                    html.append("<pre><code>\(escapeHTML(codeLines.joined(separator: "\n")))</code></pre>")
-                    codeLines.removeAll()
-                }
-                inCodeBlock.toggle()
-                continue
-            }
-            if inCodeBlock {
-                codeLines.append(rawLine)
-                continue
-            }
-
-            // Handle GitHub README centered HTML header/badge blocks cleanly without leaking raw tags
-            if insideCenteredHTMLBlock {
-                centeredBuffer.append(trimmed)
-                if trimmed.lowercased().contains("</p>") || trimmed.lowercased().contains("</div>") {
-                    insideCenteredHTMLBlock = false
-                    let joined = centeredBuffer.joined(separator: " ")
-                    centeredBuffer.removeAll()
-                    if !joined.lowercased().contains("<img") {
-                        let plain = stripHTMLTags(joined).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !plain.isEmpty && excerpt == nil {
-                            excerpt = plain
-                        }
-                    }
-                }
-                continue
-            }
-            if trimmed.lowercased().hasPrefix("<p align=") || trimmed.lowercased().hasPrefix("<div align=") {
-                if trimmed.lowercased().contains("</p>") || trimmed.lowercased().contains("</div>") {
-                    if !trimmed.lowercased().contains("<img") {
-                        let plain = stripHTMLTags(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !plain.isEmpty && excerpt == nil { excerpt = plain }
-                    }
-                } else {
-                    insideCenteredHTMLBlock = true
-                    centeredBuffer = [trimmed]
-                }
-                continue
-            }
-            if trimmed.lowercased().hasPrefix("<h1") {
-                let headingText = stripHTMLTags(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !headingText.isEmpty && !consumedTitle {
-                    title = headingText
-                    consumedTitle = true
-                }
-                continue
-            }
-            if trimmed.lowercased().hasPrefix("<img ") || trimmed.lowercased().hasPrefix("<a ") && trimmed.lowercased().contains("<img ") {
-                continue
-            }
-
-            if trimmed.hasPrefix("|") && trimmed.hasSuffix("|") {
-                closeLists()
-                tableLines.append(trimmed)
-                continue
-            } else {
-                flushTable()
-            }
-
-            if trimmed.isEmpty {
-                closeLists()
-                continue
-            }
-
-            if !consumedTitle, trimmed.hasPrefix("# ") {
-                title = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                consumedTitle = true
-                continue
-            }
-            if trimmed.hasPrefix("#### ") {
-                closeLists()
-                html.append("<h4>\(inline(String(trimmed.dropFirst(5))))</h4>")
-            } else if trimmed.hasPrefix("### ") {
-                closeLists()
-                html.append("<h3>\(inline(String(trimmed.dropFirst(4))))</h3>")
-            } else if trimmed.hasPrefix("## ") {
-                closeLists()
-                html.append("<h2>\(inline(String(trimmed.dropFirst(3))))</h2>")
-            } else if trimmed.hasPrefix("# ") {
-                closeLists()
-                html.append("<h2>\(inline(String(trimmed.dropFirst(2))))</h2>")
-            } else if trimmed == "---" || trimmed == "***" {
-                closeLists()
-                html.append("<hr />")
-            } else if trimmed.hasPrefix("> ") {
-                closeLists()
-                html.append("<blockquote><p>\(inline(String(trimmed.dropFirst(2))))</p></blockquote>")
-            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                if inOrderedList { html.append("</ol>"); inOrderedList = false }
-                if !inUnorderedList { html.append("<ul>"); inUnorderedList = true }
-                html.append("<li>\(inline(String(trimmed.dropFirst(2))))</li>")
-            } else if let dotRange = trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) {
-                if inUnorderedList { html.append("</ul>"); inUnorderedList = false }
-                if !inOrderedList { html.append("<ol>"); inOrderedList = true }
-                html.append("<li>\(inline(String(trimmed[dotRange.upperBound...])))</li>")
-            } else {
-                closeLists()
-                html.append("<p>\(inline(trimmed))</p>")
-            }
+    static func render(_ markdown: String, fallbackTitle: String) -> RenderedDocument {
+        var state = ParserState(title: fallbackTitle)
+        for rawLine in markdown.components(separatedBy: .newlines) {
+            processLine(rawLine, state: &state)
         }
-        flushTable()
-        closeLists()
-        if inCodeBlock && !codeLines.isEmpty {
-            html.append("<pre><code>\(escapeHTML(codeLines.joined(separator: "\n")))</code></pre>")
+        state.flushTable()
+        state.closeLists()
+        if state.inCodeBlock && !state.codeLines.isEmpty {
+            state.html.append("<pre><code>\(escapeHTML(state.codeLines.joined(separator: "\n")))</code></pre>")
         }
-        return RenderedDocument(title: title, excerpt: excerpt, bodyHTML: html.joined(separator: "\n"))
+        return RenderedDocument(title: state.title, excerpt: state.excerpt, bodyHTML: state.html.joined(separator: "\n"))
+    }
+
+    private static func processLine(_ rawLine: String, state: inout ParserState) {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("```") {
+            state.flushTable()
+            state.closeLists()
+            if state.inCodeBlock {
+                state.html.append("<pre><code>\(escapeHTML(state.codeLines.joined(separator: "\n")))</code></pre>")
+                state.codeLines.removeAll()
+            }
+            state.inCodeBlock.toggle()
+            return
+        }
+        if state.inCodeBlock {
+            state.codeLines.append(rawLine)
+            return
+        }
+        if consumeGitHubHeaderHTML(trimmed, state: &state) { return }
+        if trimmed.hasPrefix("|") && trimmed.hasSuffix("|") {
+            state.closeLists()
+            state.tableLines.append(trimmed)
+            return
+        }
+        state.flushTable()
+        if trimmed.isEmpty {
+            state.closeLists()
+            return
+        }
+        appendMarkdownBlock(trimmed, state: &state)
+    }
+
+    private static func consumeGitHubHeaderHTML(_ trimmed: String, state: inout ParserState) -> Bool {
+        let lower = trimmed.lowercased()
+        if state.insideCenteredHTMLBlock {
+            state.centeredBuffer.append(trimmed)
+            if lower.contains("</p>") || lower.contains("</div>") {
+                state.insideCenteredHTMLBlock = false
+                let joined = state.centeredBuffer.joined(separator: " ")
+                state.centeredBuffer.removeAll()
+                extractExcerptIfPlain(joined, into: &state.excerpt)
+            }
+            return true
+        }
+        if lower.hasPrefix("<p align=") || lower.hasPrefix("<div align=") {
+            if lower.contains("</p>") || lower.contains("</div>") {
+                extractExcerptIfPlain(trimmed, into: &state.excerpt)
+            } else {
+                state.insideCenteredHTMLBlock = true
+                state.centeredBuffer = [trimmed]
+            }
+            return true
+        }
+        if lower.hasPrefix("<h1") {
+            let headingText = stripHTMLTags(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !headingText.isEmpty && !state.consumedTitle {
+                state.title = headingText
+                state.consumedTitle = true
+            }
+            return true
+        }
+        return lower.hasPrefix("<img ") || (lower.hasPrefix("<a ") && lower.contains("<img "))
+    }
+
+    private static func extractExcerptIfPlain(_ rawHTML: String, into excerpt: inout String?) {
+        guard !rawHTML.lowercased().contains("<img"), excerpt == nil else { return }
+        let plain = stripHTMLTags(rawHTML).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !plain.isEmpty { excerpt = plain }
+    }
+
+    private static func appendMarkdownBlock(_ trimmed: String, state: inout ParserState) {
+        if !state.consumedTitle, trimmed.hasPrefix("# ") {
+            state.title = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            state.consumedTitle = true
+            return
+        }
+        if let heading = renderHeading(trimmed) {
+            state.closeLists()
+            state.html.append(heading)
+            return
+        }
+        if trimmed == "---" || trimmed == "***" {
+            state.closeLists()
+            state.html.append("<hr />")
+        } else if trimmed.hasPrefix("> ") {
+            state.closeLists()
+            state.html.append("<blockquote><p>\(inline(String(trimmed.dropFirst(2))))</p></blockquote>")
+        } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+            if state.inOrderedList { state.html.append("</ol>"); state.inOrderedList = false }
+            if !state.inUnorderedList { state.html.append("<ul>"); state.inUnorderedList = true }
+            state.html.append("<li>\(inline(String(trimmed.dropFirst(2))))</li>")
+        } else if let dotRange = trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) {
+            if state.inUnorderedList { state.html.append("</ul>"); state.inUnorderedList = false }
+            if !state.inOrderedList { state.html.append("<ol>"); state.inOrderedList = true }
+            state.html.append("<li>\(inline(String(trimmed[dotRange.upperBound...])))</li>")
+        } else {
+            state.closeLists()
+            state.html.append("<p>\(inline(trimmed))</p>")
+        }
+    }
+
+    private static func renderHeading(_ trimmed: String) -> String? {
+        if trimmed.hasPrefix("#### ") { return "<h4>\(inline(String(trimmed.dropFirst(5))))</h4>" }
+        if trimmed.hasPrefix("### ") { return "<h3>\(inline(String(trimmed.dropFirst(4))))</h3>" }
+        if trimmed.hasPrefix("## ") { return "<h2>\(inline(String(trimmed.dropFirst(3))))</h2>" }
+        if trimmed.hasPrefix("# ") { return "<h2>\(inline(String(trimmed.dropFirst(2))))</h2>" }
+        return nil
     }
 
     private static func stripHTMLTags(_ raw: String) -> String {
@@ -322,11 +327,11 @@ private enum BundledMarkdownRenderer {
         var result = escapeHTML(text)
         result = result.replacingOccurrences(of: #"!\[[^\]]*\]\([^)\s]+\)"#, with: "", options: .regularExpression)
         if let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)\s]+)\)"#) {
-            let ns = result as NSString
-            let matches = regex.matches(in: result, range: NSRange(location: 0, length: ns.length))
+            let nsText = result as NSString
+            let matches = regex.matches(in: result, range: NSRange(location: 0, length: nsText.length))
             for match in matches.reversed() {
-                let label = ns.substring(with: match.range(at: 1))
-                let rawHref = ns.substring(with: match.range(at: 2))
+                let label = nsText.substring(with: match.range(at: 1))
+                let rawHref = nsText.substring(with: match.range(at: 2))
                 let resolvedHref: String
                 if rawHref.hasPrefix("http://") || rawHref.hasPrefix("https://") || rawHref.hasPrefix("mailto:") {
                     resolvedHref = rawHref
@@ -349,5 +354,6 @@ private enum BundledMarkdownRenderer {
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
     }
 }

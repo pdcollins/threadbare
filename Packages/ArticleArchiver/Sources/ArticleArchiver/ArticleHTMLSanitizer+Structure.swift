@@ -183,12 +183,18 @@ extension ArticleHTMLSanitizer {
             guard matchesJunkHeading(text) else { continue }
 
             // If this heading is the first element inside a section/div/aside/nav, remove the entire container
+            // ONLY when it does not wrap primary article content (>45% of body text).
             if let parent = heading.parent(),
                ["section", "div", "aside", "nav"].contains(parent.tagName().lowercased()),
                parent != body,
                parent.children().first() == heading {
-                try? parent.remove()
-                continue
+                let totalBodyLen = max(1, ((try? body.text()) ?? "").count)
+                let parentTextLen = ((try? parent.text()) ?? "").count
+                let wrapsMainContent = totalBodyLen > 400 && Double(parentTextLen) / Double(totalBodyLen) > 0.45
+                if !wrapsMainContent {
+                    try? parent.remove()
+                    continue
+                }
             }
 
             // Otherwise remove the heading and following trailing teaser/link/card blocks

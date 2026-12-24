@@ -174,14 +174,18 @@ import Testing
         }
     }
 
-    await MainActor.run {
+    let restored = await MainActor.run { () -> AudioReaderController in
         let controller = AudioReaderController()
         controller.stop()
         controller.openOrToggle(storyID: 901, storyTitle: "Current", plainText: "Body.")
         controller.enqueue(storyID: 902, storyTitle: "Persisted Story", plainText: "Queued text.")
         #expect(controller.queue.count == 1)
+        controller.persistSessionState()
+        return AudioReaderController()
+    }
+    await restored.waitForSessionRestore()
 
-        let restored = AudioReaderController()
+    await MainActor.run {
         #expect(restored.queue.map(\.storyTitle) == ["Persisted Story"])
 
         restored.setSleepTimer(.minutes(15))
@@ -199,5 +203,6 @@ import Testing
         restored.pause()
         #expect(restored.currentParagraphText.contains("bob"))
         restored.stop()
+        restored.persistSessionState()
     }
 }

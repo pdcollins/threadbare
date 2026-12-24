@@ -76,10 +76,19 @@ public enum ArticleIntelligenceCleaner {
     /// and returns only the indices classified as non-article junk to remove verbatim.
     public static func pruneJunkBlocks(in doc: Document) async {
         #if canImport(FoundationModels)
-        guard #available(iOS 26.0, *), availability == .available else { return }
+        guard #available(iOS 26.0, *), availability == .available, !Task.isCancelled else { return }
         guard let body = doc.body() else { return }
 
-        let children = body.children().array()
+        var container = body
+        while container.children().size() == 1,
+              let onlyChild = container.children().first(),
+              ["div", "section", "article"].contains(onlyChild.tagName().lowercased()),
+              !onlyChild.hasClass("tb-card"),
+              !onlyChild.hasClass("tb-embed") {
+            container = onlyChild
+        }
+
+        let children = container.children().array()
         guard children.count >= 4 else { return }
 
         let candidates = selectCandidateBlocks(from: children)
@@ -137,7 +146,7 @@ public enum ArticleIntelligenceCleaner {
             author: existingByline
         )
         #if canImport(FoundationModels)
-        guard #available(iOS 26.0, *), availability == .available else { return fallback }
+        guard #available(iOS 26.0, *), availability == .available, !Task.isCancelled else { return fallback }
 
         let headSample = String(bodyPlainText.prefix(1_600))
         guard headSample.count >= 120 else { return fallback }
@@ -168,12 +177,14 @@ public enum ArticleIntelligenceCleaner {
             return fallback
         }
 
-        let cleanTitle = response.content.cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawCleanTitle = response.content.cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let maxReasonableTitleLength = max(rawTitle.count + 20, 160)
+        let finalTitle = (!rawCleanTitle.isEmpty && rawCleanTitle.count <= maxReasonableTitleLength) ? rawCleanTitle : rawTitle
         let cleanSubtitle = sanitizeOptionalField(response.content.subtitle)
         let cleanAuthor = sanitizeOptionalField(response.content.author)
 
         return NormalizedEditorialHeader(
-            title: cleanTitle.isEmpty ? rawTitle : cleanTitle,
+            title: finalTitle,
             subtitle: cleanSubtitle ?? sanitizeOptionalField(existingExcerpt),
             author: cleanAuthor ?? sanitizeOptionalField(existingByline)
         )
@@ -201,7 +212,7 @@ public enum ArticleIntelligenceCleaner {
             altText: trimmedAlt?.isEmpty == false ? trimmedAlt : nil
         )
         #if canImport(FoundationModels) && compiler(>=6.4)
-        guard #available(iOS 27.0, *), availability == .available else { return defaultVerdict }
+        guard #available(iOS 27.0, *), availability == .available, !Task.isCancelled else { return defaultVerdict }
 
         let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
         let session = LanguageModelSession(
@@ -244,7 +255,7 @@ public enum ArticleIntelligenceCleaner {
         transcriptExcerpt: String?
     ) async -> VideoSummaryResult? {
         #if canImport(FoundationModels)
-        guard #available(iOS 26.0, *), availability == .available else { return nil }
+        guard #available(iOS 26.0, *), availability == .available, !Task.isCancelled else { return nil }
         let descSample = String((description ?? "").prefix(1_400)).trimmingCharacters(in: .whitespacesAndNewlines)
         let transcriptSample = String((transcriptExcerpt ?? "").prefix(2_400)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard descSample.count >= 40 || transcriptSample.count >= 80 else { return nil }
@@ -282,15 +293,23 @@ public enum ArticleIntelligenceCleaner {
         #endif
     }
 
+    private static let protectedCandidateTags: Set<String> = [
+        "h1", "h2", "h3", "h4", "h5", "h6", "pre", "code", "blockquote", "table", "figure", "video"
+    ]
+
     static func selectCandidateBlocks(from elements: [Element]) -> [CandidateBlock] {
         var result: [CandidateBlock] = []
         let total = elements.count
 
         for (index, element) in elements.enumerated() {
+            let tag = element.tagName().lowercased()
+            guard !protectedCandidateTags.contains(tag),
+                  !element.hasClass("tb-embed"),
+                  !element.hasClass("tb-card") else { continue }
             let text = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty, text.count <= 320 else { continue }
-            let hasImage = ((try? element.select("img").isEmpty()) == false)
-            guard !hasImage else { continue }
+            let hasProtectedDescendant = ((try? element.select("img, video, pre, code, blockquote, table, .tb-embed, .tb-card").isEmpty()) == false)
+            guard !hasProtectedDescendant else { continue }
 
             let isEdgeBlock = index < 4 || index >= total - 5
             let lower = text.lowercased()
@@ -298,7 +317,7 @@ public enum ArticleIntelligenceCleaner {
 
             if isEdgeBlock || hasSuspiciousKeyword {
                 let snippet = String(text.prefix(160))
-                result.append(CandidateBlock(index: index, tag: element.tagName().lowercased(), snippet: snippet))
+                result.append(CandidateBlock(index: index, tag: tag, snippet: snippet))
             }
             if result.count >= 12 { break }
         }

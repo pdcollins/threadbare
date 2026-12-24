@@ -41,6 +41,24 @@ struct LinkedArticleReaderSheet: View {
         url.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression) ?? "Post"
     }
 
+    private var isHTTPSURL: Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    private func handleNestedLinkTap(_ tapped: URL) {
+        let scheme = tapped.scheme?.lowercased()
+        let isHTTP = scheme == "http" || scheme == "https"
+        if let hnID = URLSanitizer.extractHackerNewsItemID(from: tapped) {
+            dismiss()
+            container.navigateToStory(id: hnID, openComments: false)
+        } else if isHTTP, container.downloadSettings.openLinksInAppReader {
+            nestedLinkURL = tapped
+        } else {
+            openURL(tapped)
+        }
+    }
+
     private var themeBackgroundUIColor: UIColor {
         container.typography.theme.swiftUIBackgroundColor.map { UIColor($0) } ?? .systemBackground
     }
@@ -143,13 +161,21 @@ struct LinkedArticleReaderSheet: View {
                     content: .readerHTML(html: styled, baseDirectory: dir, bodyKey: "linked-\(syntheticStoryID)"),
                     backgroundColor: themeBackgroundUIColor,
                     themeCSS: ReaderStylesheet.css(for: container.typography),
-                    onLinkTapped: { tapped in nestedLinkURL = tapped },
+                    onLinkTapped: { tapped in handleNestedLinkTap(tapped) },
                     onImageTapped: { item in expandedImage = item }
                 )
-            } else {
+            } else if isHTTPSURL {
                 SafariSheetView(url: url)
+            } else {
+                ContentUnavailableView {
+                    Label("Unsupported Link", systemImage: "link")
+                } description: {
+                    Text("Open this link in its default system app.")
+                } actions: {
+                    Button("Open Link") { openURL(url) }.buttonStyle(.borderedProminent)
+                }
             }
-        } else if fallbackToSafari {
+        } else if fallbackToSafari && isHTTPSURL {
             SafariSheetView(url: url)
         } else {
             ContentUnavailableView {
@@ -168,6 +194,8 @@ struct LinkedArticleReaderSheet: View {
     private func loadOrFetchLinkedArticle() async {
         isLoading = true
         defer { isLoading = false }
+
+        guard isHTTPSURL else { return }
 
         await refreshSavedFlags()
 
@@ -197,7 +225,9 @@ struct LinkedArticleReaderSheet: View {
             )
             archive = archived
             directory = try? await container.fileStore.storyDirectory(for: syntheticStoryID)
-            await refreshSavedFlags()
+            guard isHTTPSURL else { return }
+
+        await refreshSavedFlags()
         } else {
             fallbackToSafari = true
         }

@@ -1,43 +1,9 @@
 import ArticleArchiver
 import AudioReader
 import HNCore
-import Observation
 import OfflineStorage
 import SwiftUI
 import UIKit
-
-/// Isolated observable box for reader scroll progress so updating the 2.5pt top progress bar
-/// never re-renders `ArticleReaderView` or calls `OfflineHTMLWebView.updateUIView` mid-scroll.
-@MainActor
-@Observable
-final class ReaderProgressBox {
-    var progress: Double = 0
-}
-
-private struct ReaderTopProgressOverlay: View {
-    let progressBox: ReaderProgressBox
-    let isVisible: Bool
-    let reduceMotion: Bool
-
-    private var clamped: Double {
-        min(1, max(0, progressBox.progress))
-    }
-
-    var body: some View {
-        GeometryReader { proxy in
-            Rectangle()
-                .fill(Color.orange)
-                .frame(width: max(0, proxy.size.width * clamped), height: 2.5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: clamped)
-        }
-        .frame(height: 2.5)
-        .opacity(isVisible && clamped > 0.005 ? 1 : 0)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isVisible && clamped > 0.005)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
 
 enum ReaderDisplayMode: String, CaseIterable, Identifiable {
     case reader = "Reader"
@@ -81,6 +47,8 @@ struct ArticleReaderView: View {
     @State var initialScrollProgress: Double = 0
     @State var savedPDFPage: Int?
     @State var scrollSaveTask: Task<Void, Never>?
+    @State var activeStoryBox: ActiveStoryIDBox
+    @State var onDemandDownloadTask: Task<Void, Never>?
 
     init(
         story: Story, viewMode: Binding<ReaderDisplayMode>, hasWebArchive: Binding<Bool>,
@@ -97,6 +65,7 @@ struct ArticleReaderView: View {
         let initialKey = "\(story.id)-\(viewMode.wrappedValue.rawValue)"
         let isSameUnfold = ReaderWebViewPool.shared.activeVisibleRenderKey == initialKey
         self._visibleRenderKey = State(initialValue: isSameUnfold ? initialKey : nil)
+        self._activeStoryBox = State(initialValue: ActiveStoryIDBox(currentID: story.id))
     }
 
     private var activeArchive: ArchivedArticle? {
@@ -125,7 +94,7 @@ struct ArticleReaderView: View {
     }
     private var fadeInWatchdogKey: String { "\(currentRenderKey)-\(activeArchive?.archivedAt.timeIntervalSince1970 ?? 0)-\(isShowingLiveWeb)" }
     private var isOversizedPDF: Bool { story.url?.pathExtension.lowercased() == "pdf" && currentStatus == .commentsOnlyPaywalled && activeArchive == nil }
-    private var readerExtraBottomInset: CGFloat { audioReader.isPlayerVisible ? 156 : 0 }
+    private var readerExtraBottomInset: CGFloat { audioReader.isPlayerVisible ? 184 : 0 }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -161,9 +130,16 @@ struct ArticleReaderView: View {
             guard !Task.isCancelled, visibleRenderKey != targetKey, currentRenderKey == targetKey else { return }
             visibleRenderKey = targetKey; ReaderWebViewPool.shared.activeVisibleRenderKey = targetKey
         }
-        .onChange(of: story.id) { _, _ in
+        .onChange(of: story.id) { _, newID in
+            activeStoryBox.currentID = newID
+            onDemandDownloadTask?.cancel()
+            onDemandDownloadTask = nil
             if visibleRenderKey != currentRenderKey { visibleRenderKey = nil }
-            if liveWebStoryID != story.id { liveWebStoryID = nil }
+            if liveWebStoryID != newID { liveWebStoryID = nil }
+        }
+        .onDisappear {
+            onDemandDownloadTask?.cancel()
+            onDemandDownloadTask = nil
         }
         .onChange(of: viewMode) { _, newMode in
             if visibleRenderKey != currentRenderKey { visibleRenderKey = nil }
@@ -225,7 +201,7 @@ struct ArticleReaderView: View {
                     LiveWebPreviewPill(
                         isReaderReady: hasReadyReader, statusText: loadingStatusText,
                         onSwitchToReader: { liveWebStoryID = nil; viewMode = .reader }, onDismiss: { dismissedReadyPillStoryID = story.id }
-                    ).padding(.bottom, audioReader.isPlayerVisible ? 172 : 16).transition(.move(edge: .bottom).combined(with: .opacity))
+                    ).padding(.bottom, audioReader.isPlayerVisible ? 192 : 16).transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             } else if let resolvedArchive {
                 renderedArchiveView(resolvedArchive)
@@ -245,7 +221,7 @@ struct ArticleReaderView: View {
                     ArticleOfflineFallbackView(
                         story: story, isOfflineError: downloadFailedOffline,
                         pdfSizeLimitMB: isOversizedPDF ? container.downloadSettings.maxPDFSizeMB : nil,
-                        onRetry: { Task { await downloadOnDemand() } },
+                        onRetry: { triggerTrackedDownloadOnDemand() },
                         onOpenSettings: { showSettingsSheet = true }, onOpenInBrowser: { openURL($0) }
                     )
                     .transition(.opacity)
@@ -272,9 +248,11 @@ struct ArticleReaderView: View {
         case .downloading, nil: return "Downloading..."
         }
     }
+}
 
+private extension ArticleReaderView {
     @ViewBuilder
-    private func renderedArchiveView(_ resolvedArchive: ArchivedArticle) -> some View {
+    func renderedArchiveView(_ resolvedArchive: ArchivedArticle) -> some View {
         let dir = activeDirectory
         switch viewMode {
         case .pdf:
@@ -301,9 +279,7 @@ struct ArticleReaderView: View {
             renderedReaderArchive(resolvedArchive, dir: dir)
         }
     }
-}
 
-private extension ArticleReaderView {
     @ViewBuilder
     func renderedReaderArchive(_ resolvedArchive: ArchivedArticle, dir: URL) -> some View {
         let diskHTML = resolvedArchive.readerHTMLPath.flatMap { try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) }
@@ -322,7 +298,7 @@ private extension ArticleReaderView {
                 story: story, isOfflineError: downloadFailedOffline,
                 pdfSizeLimitMB: isOversizedPDF ? container.downloadSettings.maxPDFSizeMB : nil,
                 onSwitchToWebView: hasWebArchiveCopy ? { viewMode = .webArchive } : nil,
-                onRetry: { Task { await downloadOnDemand() } },
+                onRetry: { triggerTrackedDownloadOnDemand() },
                 onOpenSettings: { showSettingsSheet = true },
                 onOpenInBrowser: { openURL($0) }
             )
@@ -359,9 +335,10 @@ private extension ArticleReaderView {
     }
 
     func renderedSelfTextView(_ selfText: String) -> some View {
+        let sanitizedSelfHTML = ReaderTypographySettings.sanitizeInlineHNHTML(selfText)
         let styled = container.typography.wrapReaderHTML(
             metadata: ReaderArticleMetadata(title: story.title, domain: story.domain ?? "Hacker News", byline: "by \(story.author)", score: story.score),
-            bodyHTML: selfText
+            bodyHTML: sanitizedSelfHTML
         )
         return OfflineHTMLWebView(
             content: .readerHTML(html: styled, baseDirectory: activeDirectory, bodyKey: "self-\(story.id)"),

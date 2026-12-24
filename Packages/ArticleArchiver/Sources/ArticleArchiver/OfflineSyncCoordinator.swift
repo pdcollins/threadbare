@@ -125,135 +125,25 @@ public actor OfflineSyncCoordinator {
             storyID: story.id,
             settings: settings,
             allowOnlineWebArchive: allowWebArchive
-        ), let archive else {
+        ) else {
+            if !Task.isCancelled {
+                await archiver.discardStagedManifest(storyID: story.id)
+                try? await repository.updateOfflineStatus(storyID: story.id, status: .failed)
+            }
             return nil
+        }
+        if status == .stagedPendingProcessing {
+            return .stagedPendingProcessing
+        }
+        guard let archive else {
+            if !Task.isCancelled {
+                try? await repository.updateOfflineStatus(storyID: story.id, status: .failed)
+            }
+            return .failed
         }
         try? await repository.saveArchive(archive, status: status)
         await onStoryArchived?(story, archive)
         return status
-    }
-
-    /// Finishes processing any leftover `raw_manifest.json` files on disk (e.g., downloaded in the background
-    /// or paused when switching apps), pausing cleanly without deleting staged files if `canContinueProcessing` returns `false`.
-    @discardableResult
-    public func processAllPendingStagedOffline(
-        settings: DownloadSettings,
-        allowOnlineWebArchive: Bool = false,
-        canContinueProcessing: (@Sendable () async -> Bool)? = nil,
-        onProgress: (@Sendable (SyncProgress) async -> Void)? = nil
-    ) async -> Int {
-        let stagedIDs = await fileStore.listStagedStoryIDs()
-        guard !stagedIDs.isEmpty else { return 0 }
-        let allowWeb: Bool
-        if allowOnlineWebArchive {
-            allowWeb = await isNetworkPermitted(settings: settings)
-        } else {
-            allowWeb = false
-        }
-        let total = stagedIDs.count
-        var finished = 0
-        var paused = false
-
-        for (index, storyID) in stagedIDs.enumerated() {
-            let canContinue: Bool
-            if Task.isCancelled {
-                canContinue = false
-            } else if let check = canContinueProcessing {
-                canContinue = await check()
-            } else {
-                canContinue = true
-            }
-            if !canContinue {
-                paused = true
-                let remaining = total - index
-                await onProgress?(SyncProgress(
-                    phase: .downloadedAwaitingForeground,
-                    completed: index,
-                    total: total,
-                    currentTitle: "\(remaining) \(remaining == 1 ? "post" : "posts") ready to format when reopened"
-                ))
-                break
-            }
-            guard let manifest = await archiver.loadStagedManifest(storyID: storyID) else { continue }
-            let story = try? await repository.fetchStory(id: storyID)
-            let displayTitle = story?.title ?? manifest.fallbackTitle
-            await onProgress?(SyncProgress(
-                phase: .processing,
-                completed: index,
-                total: total,
-                currentTitle: displayTitle,
-                storyID: storyID,
-                storyStage: .processing(progress: 0.25)
-            ))
-            let ticker = Task {
-                for step in [0.55, 0.82] {
-                    try? await Task.sleep(for: .milliseconds(550))
-                    guard !Task.isCancelled else { return }
-                    await onProgress?(SyncProgress(
-                        phase: .processing,
-                        completed: index,
-                        total: total,
-                        currentTitle: displayTitle,
-                        storyID: storyID,
-                        storyStage: .processing(progress: step),
-                        isStoryStageTickOnly: true
-                    ))
-                }
-            }
-            let result = try? await archiver.processStagedArticleOffline(
-                storyID: storyID,
-                settings: settings,
-                allowOnlineWebArchive: allowWeb
-            )
-            ticker.cancel()
-            await ticker.value
-
-            if let (archive, status) = result {
-                if status == .stagedPendingProcessing {
-                    paused = true
-                    let remaining = total - index
-                    await onProgress?(SyncProgress(
-                        phase: .downloadedAwaitingForeground,
-                        completed: index,
-                        total: total,
-                        currentTitle: "\(remaining) \(remaining == 1 ? "post" : "posts") ready to format when reopened"
-                    ))
-                    break
-                }
-                if let archive {
-                    if let story {
-                        try? await repository.saveArchive(archive, status: status)
-                        await onStoryArchived?(story, archive)
-                    } else {
-                        try? await repository.saveEmbeddedLinkArchive(
-                            syntheticID: storyID,
-                            url: manifest.sourceURL,
-                            archive: archive,
-                            status: status
-                        )
-                    }
-                    finished += 1
-                } else if !Task.isCancelled {
-                    try? await repository.updateOfflineStatus(storyID: storyID, status: .failed)
-                }
-            } else if !Task.isCancelled {
-                try? await repository.updateOfflineStatus(storyID: storyID, status: .failed)
-            }
-
-            await onProgress?(SyncProgress(
-                phase: .processing,
-                completed: index + 1,
-                total: total,
-                currentTitle: displayTitle,
-                storyID: storyID,
-                storyStage: nil
-            ))
-        }
-        try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
-        if !paused {
-            await onProgress?(SyncProgress(phase: .complete, completed: total, total: total, currentTitle: "Complete"))
-        }
-        return finished
     }
 
     public func archiveSingleStory(
@@ -268,41 +158,28 @@ public actor OfflineSyncCoordinator {
 
         try await repository.updateOfflineStatus(storyID: story.id, status: .downloading)
         await onStageChange?(.downloading(progress: 0.18))
-        let downloadTicker = Task {
-            for step in [0.42, 0.68, 0.86] {
-                try? await Task.sleep(for: .milliseconds(380))
-                guard !Task.isCancelled else { return }
-                await onStageChange?(.downloading(progress: step))
-            }
-        }
-        let outcome = await downloadRawStoryForQueue(story, settings: settings)
-        downloadTicker.cancel()
-        await downloadTicker.value
+        let outcome = await runWithStageTicker(
+            steps: [0.42, 0.68, 0.86],
+            intervalMs: 380,
+            makeStage: { .downloading(progress: $0) },
+            onStageChange: onStageChange,
+            work: { await self.downloadRawStoryForQueue(story, settings: settings) }
+        )
 
         if let stagedItem = outcome.stagedItem {
             await onStageChange?(.downloadedPendingProcessing)
             try? await Task.sleep(for: .milliseconds(160))
             await onStageChange?(.processing(progress: 0.25))
-            let processTicker = Task {
-                for step in [0.55, 0.82] {
-                    try? await Task.sleep(for: .milliseconds(450))
-                    guard !Task.isCancelled else { return }
-                    await onStageChange?(.processing(progress: step))
-                }
-            }
             let allowWebArchive = await isNetworkPermitted(settings: settings)
-            let processOutcome = await processSingleStagedItem(
-                stagedItem,
-                settings: settings,
-                allowWebArchive: allowWebArchive
+            let processOutcome = await runWithStageTicker(
+                steps: [0.55, 0.82],
+                intervalMs: 450,
+                makeStage: { .processing(progress: $0) },
+                onStageChange: onStageChange,
+                work: { await self.processSingleStagedItem(stagedItem, settings: settings, allowWebArchive: allowWebArchive) }
             )
-            processTicker.cancel()
-            await processTicker.value
-
             try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
-            if processOutcome == .paused {
-                return .stagedPendingProcessing
-            }
+            if processOutcome == .paused { return .stagedPendingProcessing }
             if processOutcome == .succeeded, let refreshed = try? await repository.fetchStory(id: story.id) {
                 return refreshed.offlineStatus
             }
@@ -390,11 +267,9 @@ public actor OfflineSyncCoordinator {
             return 0
         }
         guard await isNetworkPermitted(settings: settings) else {
-            guard !downloadOnly else { return 0 }
-            let canProcess = if let check = canContinueProcessing { await check() } else { true }
-            guard canProcess else { return 0 }
-            return await processAllPendingStagedOffline(
+            return await drainStagedIfPermitted(
                 settings: settings,
+                downloadOnly: downloadOnly,
                 allowOnlineWebArchive: false,
                 canContinueProcessing: canContinueProcessing,
                 onProgress: onProgress
@@ -403,70 +278,28 @@ public actor OfflineSyncCoordinator {
 
         let queue = try await fetchPendingTopStories(settings: settings)
         guard !queue.isEmpty else {
-            if !downloadOnly {
-                let canProcess = if let check = canContinueProcessing { await check() } else { true }
-                if canProcess {
-                    let resumed = await processAllPendingStagedOffline(
-                        settings: settings,
-                        allowOnlineWebArchive: true,
-                        canContinueProcessing: canContinueProcessing,
-                        onProgress: onProgress
-                    )
-                    if resumed == 0 {
-                        await onProgress?(SyncProgress(phase: .complete, completed: 0, total: 0, currentTitle: "Up to date"))
-                    }
-                    return resumed
-                }
+            let resumed = await drainStagedIfPermitted(
+                settings: settings,
+                downloadOnly: downloadOnly,
+                allowOnlineWebArchive: true,
+                canContinueProcessing: canContinueProcessing,
+                onProgress: onProgress
+            )
+            if resumed == 0 {
+                await onProgress?(SyncProgress(phase: .complete, completed: 0, total: 0, currentTitle: "Up to date"))
             }
-            await onProgress?(SyncProgress(phase: .complete, completed: 0, total: 0, currentTitle: "Up to date"))
-            return 0
+            return resumed
         }
 
-        let (stagedItems, immediateCount) = await downloadPhaseConcurrently(
+        return await runBulkDownloadAndProcess(
             queue: queue,
             settings: settings,
-            onProgress: onProgress
-        )
-
-        let shouldSkipProcessing: Bool
-        if downloadOnly || Task.isCancelled {
-            shouldSkipProcessing = true
-        } else if let check = canContinueProcessing {
-            shouldSkipProcessing = !(await check())
-        } else {
-            shouldSkipProcessing = false
-        }
-        if shouldSkipProcessing {
-            if !stagedItems.isEmpty {
-                await onProgress?(SyncProgress(
-                    phase: .downloadedAwaitingForeground,
-                    completed: stagedItems.count,
-                    total: stagedItems.count,
-                    currentTitle: "\(stagedItems.count) \(stagedItems.count == 1 ? "post" : "posts") downloaded · Open Threadbare to format"
-                ))
-            } else {
-                await onProgress?(SyncProgress(phase: .complete, completed: queue.count, total: queue.count, currentTitle: "Complete"))
-            }
-            try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
-            return immediateCount + stagedItems.count
-        }
-
-        let (processedCount, pausedInBackground) = await processPhaseOffline(
-            stagedItems: stagedItems,
-            settings: settings,
+            downloadOnly: downloadOnly,
             canContinueProcessing: canContinueProcessing,
             onProgress: onProgress
         )
-
-        try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
-        if !pausedInBackground {
-            await onProgress?(SyncProgress(phase: .complete, completed: queue.count, total: queue.count, currentTitle: "Complete"))
-        }
-        return immediateCount + processedCount
     }
-}
 
-extension OfflineSyncCoordinator {
     public func hasMoreFeedPages(for feed: FeedType, loadedCount: Int) -> Bool {
         guard let allIDs = cachedFeedIDs[feed] else { return loadedCount < 200 }
         return loadedCount < allIDs.count
@@ -495,47 +328,4 @@ extension OfflineSyncCoordinator {
         try await repository.appendFeedStories(fetched, for: feed, startingRank: loadedCount)
         return try await repository.fetchStories(feed: feed, limit: upperBound)
     }
-
-    func isNetworkPermitted(settings: DownloadSettings) async -> Bool {
-        let snapshot = await currentNetworkSnapshot()
-        guard snapshot.isSatisfied else { return false }
-        if settings.wifiOnly && snapshot.isExpensive { return false }
-        if settings.respectLowDataMode && snapshot.isConstrained { return false }
-        return true
-    }
-
-    private func currentNetworkSnapshot() async -> NetworkSnapshot {
-        await withCheckedContinuation { continuation in
-            let monitor = NWPathMonitor()
-            let queue = DispatchQueue(label: "Threadbare.NetworkPreflight")
-            final class ResumeGate: @unchecked Sendable {
-                private let lock = NSLock()
-                private var didResume = false
-                func claim() -> Bool {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !didResume else { return false }
-                    didResume = true
-                    return true
-                }
-            }
-            let gate = ResumeGate()
-            monitor.pathUpdateHandler = { path in
-                guard gate.claim() else { return }
-                monitor.cancel()
-                continuation.resume(returning: NetworkSnapshot(
-                    isSatisfied: path.status == .satisfied,
-                    isExpensive: path.isExpensive,
-                    isConstrained: path.isConstrained
-                ))
-            }
-            monitor.start(queue: queue)
-        }
-    }
-}
-
-private struct NetworkSnapshot: Sendable {
-    let isSatisfied: Bool
-    let isExpensive: Bool
-    let isConstrained: Bool
 }

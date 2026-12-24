@@ -10,6 +10,7 @@ settings:
   base:
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "7"
+    TARGETED_DEVICE_FAMILY: "1"
 
 configFiles:
   Debug: Config/Local.xcconfig
@@ -58,6 +59,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SUPPORTS_LIVE_ACTIVITIES: YES
+        TARGETED_DEVICE_FAMILY: "1"
     info:
       path: App/Resources/Info.plist
       properties:
@@ -73,11 +75,16 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
+        UIAppFonts:
+          - AtkinsonHyperlegible-Regular.ttf
+          - AtkinsonHyperlegible-Italic.ttf
+          - AtkinsonHyperlegible-Bold.ttf
+          - AtkinsonHyperlegible-BoldItalic.ttf
+          - Lexend-Variable.ttf
+          - OpenDyslexic-Regular.otf
+          - OpenDyslexic-Italic.otf
+          - OpenDyslexic-Bold.otf
+          - OpenDyslexic-BoldItalic.otf
         UIBackgroundModes:
           - fetch
           - processing
@@ -121,6 +128,7 @@ targets:
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
         PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER).ShareExtension
+        TARGETED_DEVICE_FAMILY: "1"
     info:
       path: Extensions/ShareExtension/Info.plist
       properties:
@@ -152,6 +160,7 @@ targets:
         SWIFT_VERSION: "6.0"
         CODE_SIGN_STYLE: Automatic
         PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER).WidgetExtension
+        TARGETED_DEVICE_FAMILY: "1"
     info:
       path: Extensions/WidgetExtension/Info.plist
       properties:

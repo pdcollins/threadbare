@@ -199,6 +199,50 @@ public extension AppContainer {
         )
     }
 
+    func runFlightPackDownload(
+        interactive: Bool = false,
+        storyCountOverride: Int? = nil,
+        downloadOnly: Bool = false,
+        managedBySystemBackgroundTask: Bool = false,
+        onSystemProgress: (@Sendable (SyncProgress) -> Void)?
+    ) async {
+        var effectiveSettings = downloadSettings
+        if let storyCountOverride { effectiveSettings.storiesPerSync = storyCountOverride }
+        if interactive {
+            effectiveSettings.feedsToSync = [activeFeed]
+            effectiveSettings.wifiOnly = false
+            effectiveSettings.respectLowDataMode = false
+            effectiveSettings.respectLowPowerMode = false
+        }
+
+        let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
+        let state = FlightPackRunFlags()
+        let shouldUseCustomLiveActivity = !managedBySystemBackgroundTask
+        let syncedCount = (try? await syncCoordinator.syncTopStories(
+            settings: effectiveSettings,
+            downloadOnly: downloadOnly,
+            canContinueProcessing: {
+                await MainActor.run { UIApplication.shared.applicationState == .active }
+            },
+            onProgress: { progress in
+                await self.handleFlightPackProgress(
+                    progress,
+                    usesAI: usesAI,
+                    useCustomActivity: shouldUseCustomLiveActivity,
+                    flags: state,
+                    onSystemProgress: onSystemProgress
+                )
+            }
+        )) ?? 0
+
+        await finalizeFlightPackRun(
+            syncedCount: syncedCount,
+            interactive: interactive,
+            usesAI: usesAI,
+            flags: state
+        )
+    }
+
     /// Finishes offline processing for any previously downloaded `raw_manifest.json` payloads on disk
     /// with live foreground progress (pausing cleanly again if the user backgrounds the app).
     func resumePendingOfflineProcessing() async {
@@ -209,409 +253,117 @@ public extension AppContainer {
         guard !stagedIDs.isEmpty else { return }
 
         let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
-        var pausedAwaitingForeground = false
-        var remainingCount = stagedIDs.count
+        let flags = FlightPackRunFlags(awaitingCount: stagedIDs.count)
 
         let processed = await syncCoordinator.processAllPendingStagedOffline(
             settings: downloadSettings,
             allowOnlineWebArchive: isOnline,
             canContinueProcessing: {
                 await MainActor.run { UIApplication.shared.applicationState == .active }
+            },
+            onProgress: { progress in
+                await self.handleResumeProgress(progress, usesAI: usesAI, flags: flags)
             }
-        ) { progress in
-            if progress.phase == .downloadedAwaitingForeground {
-                await MainActor.run {
-                    pausedAwaitingForeground = true
-                    remainingCount = max(1, progress.total - progress.completed)
-                }
-            }
-            if !progress.isStoryStageTickOnly && progress.phase != .complete && progress.total > 0 {
-                await MainActor.run {
-                    if self.activeFlightPackActivity == nil {
-                        self.startFlightPackActivity(totalStories: progress.total, usesAI: usesAI, initialPhase: .processing)
-                    }
-                }
-            }
-            await MainActor.run { self.applySyncProgress(progress) }
-            if !progress.isStoryStageTickOnly,
-               await MainActor.run(body: { self.activeFlightPackActivity != nil }) {
-                await self.updateFlightPackActivity(progress: progress)
-            }
-        }
+        )
 
         if activeFlightPackActivity != nil {
-            if pausedAwaitingForeground {
-                await finishFlightPackActivityAwaitingForeground(remainingCount: remainingCount, usesAI: usesAI)
+            if flags.pausedAwaitingForeground {
+                await finishFlightPackActivityAwaitingForeground(remainingCount: flags.awaitingCount, usesAI: usesAI)
             } else {
                 await finishFlightPackActivity(syncedCount: processed, usesAI: usesAI)
             }
         }
         activeSyncProgress = nil
-        if pausedAwaitingForeground {
-            stageAnimator.resetAll()
-        } else {
-            for storyID in stageAnimator.activeStoryIDs {
-                stageAnimator.reportCompleted(for: storyID)
-            }
-        }
-        if processed > 0 || pausedAwaitingForeground {
+        finishStageAnimator(paused: flags.pausedAwaitingForeground)
+        if processed > 0 || flags.pausedAwaitingForeground {
             notifyLibraryChanged()
             scheduleWidgetReload()
         }
     }
-
-    /// Two-way opt-in CloudKit Private DB merge (fetch remote -> merge locally -> push combined).
-    /// Respects timestamped local & remote tombstones so removing a bookmark, marking unread,
-    /// deleting a highlight, or unmuting a domain never snaps back on sync.
-    func syncWithPrivateCloud() async throws {
-        guard iCloudSyncEnabled else { return }
-        await cloudSync.setEnabled(true)
-        let localReset = localReadStateResetAt
-        var effectiveResetAt = localReset
-        let localTombstones = loadSyncTombstones()
-        var mergedTombstones = localTombstones
-
-        if let remote = try await cloudSync.fetchMetadataSnapshot() {
-            mergedTombstones = localTombstones.merged(with: remote.tombstones)
-            let localResetIsNewer = (localReset ?? .distantPast) > remote.updatedAt
-            let remoteResetIsNewer = (remote.readStateResetAt ?? .distantPast) > (lastCloudSyncDate ?? .distantPast)
-                && (remote.readStateResetAt ?? .distantPast) > (localReset ?? .distantPast)
-            if let remoteReset = remote.readStateResetAt, remoteReset > (effectiveResetAt ?? .distantPast) {
-                effectiveResetAt = remoteReset
-            }
-
-            // Filter remote additions against local removals so deleted bookmarks/reads/highlights don't resurrect
-            let filteredRemoteBookmarks = remote.bookmarkedIDs.filter { localTombstones.unbookmarkedIDs[$0] == nil }
-            let filteredRemoteReads = localResetIsNewer
-                ? []
-                : remote.readStoryIDs.filter { localTombstones.unreadIDs[$0] == nil }
-            let filteredRemoteHighlights = remote.highlights.filter { localTombstones.deletedHighlightIDs[$0.id.uuidString] == nil }
-            let filteredRemoteExternalLinks = remote.externalLinks.map { link in
-                if localTombstones.unbookmarkedIDs[link.storyID] != nil {
-                    return SyncedExternalLinkRecord(
-                        storyID: link.storyID, url: link.url, title: link.title,
-                        isBookmarked: false, isSavedExternal: link.isSavedExternal
-                    )
-                }
-                return link
-            }
-
-            try await repository.applyRestoredMetadata(
-                bookmarkedStoryIDs: filteredRemoteBookmarks,
-                readStoryIDs: filteredRemoteReads,
-                highlights: filteredRemoteHighlights,
-                externalLinks: filteredRemoteExternalLinks,
-                replaceReadState: remoteResetIsNewer
-            )
-
-            // Propagate remote removals made since our last sync onto this device
-            let syncCutoff = lastCloudSyncDate ?? .distantPast
-            let remoteUnbookmarked = remote.tombstones.unbookmarkedIDs.filter { $0.value > syncCutoff }.map(\.key)
-            if !remoteUnbookmarked.isEmpty {
-                try? await repository.setStoriesBookmarked(ids: remoteUnbookmarked, isBookmarked: false)
-            }
-            let remoteUnread = remote.tombstones.unreadIDs.filter { $0.value > syncCutoff }.map(\.key)
-            if !remoteUnread.isEmpty {
-                try? await repository.markStoriesRead(ids: remoteUnread, isRead: false)
-            }
-            let remoteDeletedHighlights = remote.tombstones.deletedHighlightIDs.filter { $0.value > syncCutoff }.compactMap { UUID(uuidString: $0.key) }
-            for hid in remoteDeletedHighlights {
-                try? await repository.deleteHighlight(id: hid)
-            }
-
-            if remoteResetIsNewer, let remoteReset = remote.readStateResetAt {
-                UserDefaults.standard.set(remoteReset.timeIntervalSince1970, forKey: "threadbare.readStateResetAt")
-            }
-
-            isApplyingCloudSync = true
-            defer { isApplyingCloudSync = false }
-            let remoteUnmuted = Set(remote.tombstones.unmutedDomains.filter { $0.value > syncCutoff }.map(\.key))
-            if !remoteUnmuted.isEmpty {
-                downloadSettings.mutedDomains.removeAll { remoteUnmuted.contains($0.lowercased()) }
-            }
-            for domain in remote.mutedDomains {
-                let lower = domain.lowercased()
-                if localTombstones.unmutedDomains[lower] == nil && !downloadSettings.mutedDomains.contains(domain) {
-                    downloadSettings.mutedDomains.append(domain)
-                }
-            }
-            if let remoteSettingsData = remote.syncedSettingsJSON,
-               let remoteUpdatedAt = remote.settingsUpdatedAt,
-               remoteUpdatedAt > localSyncedSettingsUpdatedAt,
-               let decoded = try? JSONDecoder().decode(SyncedAppSettings.self, from: remoteSettingsData) {
-                applySyncedSettings(decoded, updatedAt: remoteUpdatedAt)
-            }
-        }
-
-        saveSyncTombstones(mergedTombstones)
-        let currentSettingsData = encodeCurrentSyncedSettings()
-        let currentSettingsDate = localSyncedSettingsUpdatedAt == .distantPast ? Date.now : localSyncedSettingsUpdatedAt
-        let localBundle = try await repository.buildBackupBundle(
-            mutedDomains: downloadSettings.mutedDomains,
-            syncedSettingsJSON: currentSettingsData,
-            settingsUpdatedAt: currentSettingsDate
-        )
-        try await cloudSync.pushMetadata(
-            bookmarkedIDs: localBundle.bookmarkedStoryIDs,
-            readStoryIDs: localBundle.readStoryIDs,
-            highlights: localBundle.highlights,
-            mutedDomains: localBundle.mutedDomains,
-            externalLinks: localBundle.externalLinks ?? [],
-            tombstones: mergedTombstones,
-            syncedSettingsJSON: currentSettingsData,
-            settingsUpdatedAt: currentSettingsDate,
-            readStateResetAt: effectiveResetAt
-        )
-        lastCloudSyncDate = .now
-        notifyLibraryChanged()
-    }
-
-    func restoreJSONBackup(from url: URL) async throws {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        let data = try Data(contentsOf: url)
-        let bundle = try await cloudSync.importJSONBackup(from: data)
-        try await repository.applyRestoredMetadata(
-            bookmarkedStoryIDs: bundle.bookmarkedStoryIDs,
-            readStoryIDs: bundle.readStoryIDs,
-            highlights: bundle.highlights,
-            externalLinks: bundle.externalLinks ?? []
-        )
-        isApplyingCloudSync = true
-        defer { isApplyingCloudSync = false }
-        for domain in bundle.mutedDomains where !downloadSettings.mutedDomains.contains(domain) {
-            downloadSettings.mutedDomains.append(domain)
-        }
-        if let settingsData = bundle.syncedSettingsJSON,
-           let decoded = try? JSONDecoder().decode(SyncedAppSettings.self, from: settingsData) {
-            applySyncedSettings(decoded, updatedAt: bundle.settingsUpdatedAt ?? .now)
-        }
-        notifyLibraryChanged()
-    }
-
-    func encodeCurrentSyncedSettings() -> Data? {
-        let payload = SyncedAppSettings(
-            typography: typography,
-            hideReadStories: downloadSettings.hideReadStories,
-            searchLookbackWindow: downloadSettings.searchLookbackWindow,
-            openLinksInAppReader: downloadSettings.openLinksInAppReader,
-            stripTrackersBeforeArchive: downloadSettings.stripTrackersBeforeArchive,
-            feedsToSync: downloadSettings.feedsToSync,
-            archiveMode: downloadSettings.archiveMode,
-            includeComments: downloadSettings.includeComments,
-            maxCommentsPerStory: downloadSettings.maxCommentsPerStory,
-            enablePredictivePrefetch: downloadSettings.enablePredictivePrefetch,
-            enableOnDeviceIntelligenceCleaning: downloadSettings.enableOnDeviceIntelligenceCleaning,
-            enableIntelligenceImageFiltering: downloadSettings.enableIntelligenceImageFiltering,
-            playbackSpeedMultiplier: audioReader.playbackSpeedMultiplier,
-            selectedVoiceIdentifier: audioReader.selectedVoiceIdentifier
-        )
-        return try? JSONEncoder().encode(payload)
-    }
-
-    private func applySyncedSettings(_ settings: SyncedAppSettings, updatedAt: Date) {
-        typography = settings.typography
-        downloadSettings.hideReadStories = settings.hideReadStories
-        downloadSettings.searchLookbackWindow = settings.searchLookbackWindow
-        downloadSettings.openLinksInAppReader = settings.openLinksInAppReader
-        downloadSettings.stripTrackersBeforeArchive = settings.stripTrackersBeforeArchive
-        if !settings.feedsToSync.isEmpty {
-            downloadSettings.feedsToSync = settings.feedsToSync
-        }
-        downloadSettings.archiveMode = settings.archiveMode
-        downloadSettings.includeComments = settings.includeComments
-        downloadSettings.maxCommentsPerStory = settings.maxCommentsPerStory
-        downloadSettings.enablePredictivePrefetch = settings.enablePredictivePrefetch
-        downloadSettings.enableOnDeviceIntelligenceCleaning = settings.enableOnDeviceIntelligenceCleaning
-        downloadSettings.enableIntelligenceImageFiltering = settings.enableIntelligenceImageFiltering
-        audioReader.playbackSpeedMultiplier = settings.playbackSpeedMultiplier
-        if let voiceID = settings.selectedVoiceIdentifier {
-            audioReader.selectedVoiceIdentifier = voiceID
-        }
-        UserDefaults.standard.set(updatedAt.timeIntervalSince1970, forKey: "threadbare.syncedSettingsUpdatedAt")
-    }
 }
 
-public struct SyncedAppSettings: Codable, Sendable, Equatable {
-    public let typography: ReaderTypographySettings
-    public let hideReadStories: Bool
-    public let searchLookbackWindow: SearchLookbackWindow
-    public let openLinksInAppReader: Bool
-    public let stripTrackersBeforeArchive: Bool
-    public let feedsToSync: Set<FeedType>
-    public let archiveMode: ArchiveMode
-    public let includeComments: Bool
-    public let maxCommentsPerStory: Int
-    public let enablePredictivePrefetch: Bool
-    public let enableOnDeviceIntelligenceCleaning: Bool
-    public let enableIntelligenceImageFiltering: Bool
-    public let playbackSpeedMultiplier: Float
-    public let selectedVoiceIdentifier: String?
+@MainActor
+private final class FlightPackRunFlags {
+    var didDownloadAny = false
+    var pausedAwaitingForeground = false
+    var awaitingCount: Int
+
+    init(awaitingCount: Int = 0) {
+        self.awaitingCount = awaitingCount
+    }
 }
 
 extension AppContainer {
-    func startFlightPackActivity(
-        totalStories: Int,
+    private func handleFlightPackProgress(
+        _ progress: SyncProgress,
         usesAI: Bool,
-        initialPhase: FlightPackActivityPhase = .downloading
-    ) {
-        let initialTitle = initialPhase == .processing
-            ? "Formatting \(totalStories) downloaded posts..."
-            : "Downloading \(totalStories) posts..."
-        let initialState = FlightPackActivityAttributes.ContentState(
-            phase: initialPhase, completedStories: 0, totalStories: totalStories,
-            currentTitle: initialTitle, usesIntelligence: usesAI
-        )
-        lastActivityKey = ""
-        lastActivityPhaseRank = initialPhase == .processing ? 1 : 0
-        lastActivityCompleted = 0
-        lastActivityUpdateDate = .now
-        activeFlightPackActivity = try? Activity.request(
-            attributes: FlightPackActivityAttributes(),
-            content: .init(state: initialState, staleDate: nil)
-        )
-    }
-
-    func finishFlightPackActivityAwaitingForeground(remainingCount: Int, usesAI: Bool) async {
-        let summary = "\(remainingCount) \(remainingCount == 1 ? "post" : "posts") downloaded · Open Threadbare to format"
-        let state = FlightPackActivityAttributes.ContentState(
-            phase: .awaitingProcessing,
-            completedStories: remainingCount,
-            totalStories: max(1, remainingCount),
-            currentTitle: summary,
-            usesIntelligence: usesAI
-        )
-        await activeFlightPackActivity?.end(
-            .init(state: state, staleDate: nil),
-            dismissalPolicy: .after(.now.addingTimeInterval(30))
-        )
-        activeFlightPackActivity = nil
-        lastActivityPhaseRank = -1
-        lastActivityCompleted = 0
-    }
-
-    func finishFlightPackActivity(syncedCount: Int, usesAI: Bool) async {
-        let finalSummary = syncedCount > 0
-            ? "\(syncedCount) \(syncedCount == 1 ? "post" : "posts") & comments ready offline"
-            : "All posts are already saved offline"
-        let finalState = FlightPackActivityAttributes.ContentState(
-            phase: .complete, completedStories: max(1, syncedCount), totalStories: max(1, syncedCount),
-            currentTitle: finalSummary, usesIntelligence: usesAI
-        )
-        await activeFlightPackActivity?.end(
-            .init(state: finalState, staleDate: nil),
-            dismissalPolicy: .after(.now.addingTimeInterval(15))
-        )
-        activeFlightPackActivity = nil
-        lastActivityPhaseRank = -1
-        lastActivityCompleted = 0
-    }
-
-    private static func phaseRank(for phase: SyncPhase) -> Int {
-        switch phase {
-        case .downloading: 0
-        case .processing: 1
-        case .downloadedAwaitingForeground: 2
-        case .complete: 3
+        useCustomActivity: Bool,
+        flags: FlightPackRunFlags,
+        onSystemProgress: (@Sendable (SyncProgress) -> Void)?
+    ) async {
+        if !progress.isStoryStageTickOnly { onSystemProgress?(progress) }
+        if progress.phase == .downloadedAwaitingForeground {
+            flags.pausedAwaitingForeground = true
+            flags.awaitingCount = max(1, progress.total - (progress.completed < progress.total ? progress.completed : 0))
         }
-    }
-
-    func updateFlightPackActivity(progress: SyncProgress) async {
-        guard !progress.isStoryStageTickOnly else { return }
-        let incomingRank = Self.phaseRank(for: progress.phase)
-        if incomingRank < lastActivityPhaseRank { return }
-        if incomingRank == lastActivityPhaseRank && progress.completed < lastActivityCompleted { return }
-
-        let key = "\(progress.phase.rawValue):\(progress.completed):\(progress.total)"
-        guard key != lastActivityKey else { return }
-        let isPhaseChange = incomingRank != lastActivityPhaseRank
-        let isFinal = progress.phase == .complete || progress.phase == .downloadedAwaitingForeground || progress.completed >= progress.total
-        // Update Dynamic Island at meaningful milestones (>= 3s apart) plus every phase change to avoid
-        // frequent SpringBoard pill re-layout pulses during long batches.
-        if !isPhaseChange && !isFinal && Date.now.timeIntervalSince(lastActivityUpdateDate) < 3.0 {
-            return
-        }
-        lastActivityKey = key
-        lastActivityPhaseRank = incomingRank
-        lastActivityCompleted = isPhaseChange ? progress.completed : max(lastActivityCompleted, progress.completed)
-        lastActivityUpdateDate = .now
-
-        let activityPhase: FlightPackActivityPhase
-        let subtitle: String
-        switch progress.phase {
-        case .downloading:
-            activityPhase = .downloading
-            subtitle = progress.currentTitle
-        case .processing:
-            activityPhase = .processing
-            subtitle = progress.currentTitle
-        case .downloadedAwaitingForeground:
-            activityPhase = .awaitingProcessing
-            subtitle = progress.currentTitle
-        case .complete:
-            activityPhase = .complete
-            subtitle = progress.total > 0
-                ? "\(progress.total) \(progress.total == 1 ? "post" : "posts") & comments ready offline"
-                : "All posts are already saved offline"
-        }
-
-        let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
-        let updated = FlightPackActivityAttributes.ContentState(
-            phase: activityPhase,
-            completedStories: progress.completed,
-            totalStories: max(1, progress.total),
-            currentTitle: subtitle,
-            usesIntelligence: usesAI
-        )
-        await activeFlightPackActivity?.update(.init(state: updated, staleDate: nil))
-    }
-
-    func applySyncProgress(_ progress: SyncProgress) {
-        if progress.phase == .complete || progress.phase == .downloadedAwaitingForeground {
-            activeSyncProgress = nil
-            if progress.phase == .complete && progress.total > 0 {
-                for storyID in stageAnimator.activeStoryIDs {
-                    stageAnimator.reportCompleted(for: storyID)
-                }
-            } else if progress.phase == .downloadedAwaitingForeground {
-                stageAnimator.resetAll()
+        if !progress.isStoryStageTickOnly && progress.phase != .complete && progress.total > 0 {
+            flags.didDownloadAny = true
+            if useCustomActivity && activeFlightPackActivity == nil {
+                startFlightPackActivity(totalStories: progress.total, usesAI: usesAI)
             }
-            scheduleLibraryRefresh()
-            return
         }
-
-        if let queuedIDs = progress.queuedStoryIDs {
-            stageAnimator.transitionBulkCheckingToActiveDownload()
-            stageAnimator.reportStage(.downloading(progress: 0.12), for: StoryStageAnimator.bulkTrackID)
-            for storyID in queuedIDs where stageAnimator.currentStage(for: storyID) == nil {
-                stageAnimator.reportStage(.downloading(progress: 0.18), for: storyID)
-            }
-            return
+        applySyncProgress(progress)
+        if useCustomActivity && !progress.isStoryStageTickOnly && activeFlightPackActivity != nil {
+            await updateFlightPackActivity(progress: progress)
         }
+    }
 
-        if let sid = progress.storyID {
-            if let stage = progress.storyStage {
-                stageAnimator.reportStage(stage, for: sid)
+    private func handleResumeProgress(_ progress: SyncProgress, usesAI: Bool, flags: FlightPackRunFlags) async {
+        if progress.phase == .downloadedAwaitingForeground {
+            flags.pausedAwaitingForeground = true
+            flags.awaitingCount = max(1, progress.total - progress.completed)
+        }
+        if !progress.isStoryStageTickOnly && progress.phase != .complete && progress.total > 0,
+           activeFlightPackActivity == nil {
+            startFlightPackActivity(totalStories: progress.total, usesAI: usesAI, initialPhase: .processing)
+        }
+        applySyncProgress(progress)
+        if !progress.isStoryStageTickOnly && activeFlightPackActivity != nil {
+            await updateFlightPackActivity(progress: progress)
+        }
+    }
+
+    private func finalizeFlightPackRun(
+        syncedCount: Int,
+        interactive: Bool,
+        usesAI: Bool,
+        flags: FlightPackRunFlags
+    ) async {
+        try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
+        if activeFlightPackActivity != nil {
+            if flags.pausedAwaitingForeground {
+                await finishFlightPackActivityAwaitingForeground(remainingCount: flags.awaitingCount, usesAI: usesAI)
             } else {
-                stageAnimator.reportCompleted(for: sid)
-                scheduleLibraryRefresh()
+                await finishFlightPackActivity(syncedCount: syncedCount, usesAI: usesAI)
             }
         }
+        activeFlightPackTask = nil
+        activeSyncProgress = nil
+        if flags.didDownloadAny {
+            finishStageAnimator(paused: flags.pausedAwaitingForeground)
+        } else if interactive {
+            stageAnimator.finishBulkAlreadyUpToDate()
+        }
+        notifyLibraryChanged()
+        if syncedCount > 0 { scheduleWidgetReload() }
+    }
 
-        guard !progress.isStoryStageTickOnly else { return }
-
-        let currentRank = activeSyncProgress.map { Self.phaseRank(for: $0.phase) } ?? -1
-        let incomingRank = Self.phaseRank(for: progress.phase)
-        if incomingRank < currentRank { return }
-        let isNewPhase = incomingRank > currentRank
-        let isAdvancing = progress.completed >= (activeSyncProgress?.completed ?? 0)
-        if isNewPhase || isAdvancing {
-            activeSyncProgress = progress
-            let fraction = Double(progress.completed) / Double(max(1, progress.total))
-            if progress.phase == .processing {
-                stageAnimator.reportStage(.processing(progress: max(0.12, fraction)), for: StoryStageAnimator.bulkTrackID)
-            } else {
-                stageAnimator.reportStage(.downloading(progress: max(0.12, fraction)), for: StoryStageAnimator.bulkTrackID)
+    func finishStageAnimator(paused: Bool) {
+        if paused {
+            stageAnimator.resetAll()
+        } else {
+            for storyID in stageAnimator.activeStoryIDs {
+                stageAnimator.reportCompleted(for: storyID)
             }
         }
     }

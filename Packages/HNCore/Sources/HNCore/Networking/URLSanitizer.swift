@@ -39,9 +39,12 @@ public enum URLSanitizer {
 
     /// Extracts a Hacker News item ID from `news.ycombinator.com/item?id=<id>` or `threadbare://story/<id>`.
     public static func extractHackerNewsItemID(from url: URL) -> Int? {
-        if url.scheme?.lowercased() == "threadbare", url.host?.lowercased() == "story",
-           let id = Int(url.lastPathComponent), id > 0 {
-            return id
+        if url.scheme?.lowercased() == "threadbare", url.host?.lowercased() == "story" {
+            let segments = url.pathComponents.filter { $0 != "/" }
+            if segments.count == 1, let id = Int(segments[0]), id > 0 {
+                return id
+            }
+            return nil
         }
         guard let host = url.host?.lowercased(),
               host == "news.ycombinator.com" || host == "ycombinator.com" || host == "www.ycombinator.com",
@@ -114,7 +117,7 @@ public enum EmbeddedLinkExtractor {
     private static func extractBareURLs(from decoded: String) -> [URL] {
         // Strip `<a ...>...</a>` elements first so HN's truncated display text never becomes a bogus URL
         let withoutAnchors = decoded.replacingOccurrences(
-            of: #"<a\b[^>]*>.*?</a>"#,
+            of: #"(?s)<a\b[^>]*>.*?</a>"#,
             with: " ",
             options: [.regularExpression, .caseInsensitive]
         )

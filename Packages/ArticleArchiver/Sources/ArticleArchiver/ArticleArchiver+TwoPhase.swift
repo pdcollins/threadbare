@@ -57,6 +57,12 @@ extension ArticleArchiver {
         return try? JSONDecoder().decode(RawArticleManifest.self, from: data)
     }
 
+    public func discardStagedManifest(storyID: Int) async {
+        guard let dir = try? await fileStore.storyDirectory(for: storyID) else { return }
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.rawManifestFilename))
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.rawHTMLFilename))
+    }
+
     /// **Phase 1 (Network Only):** Downloads raw HTML (or PDF) + all full-resolution article images to disk
     /// with ZERO Readability.js, Apple Intelligence, or WebArchive blocking so all bytes are secured before signal drops.
     public func fetchRawURL(
@@ -67,6 +73,9 @@ extension ArticleArchiver {
     ) async throws -> RawFetchOutcome {
         await fileStore.beginProtecting(storyID: storyID)
         defer { Task { await fileStore.endProtecting(storyID: storyID) } }
+        guard let scheme = rawURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return .unavailable(.failed)
+        }
         let url = URLSanitizer.sanitize(rawURL)
         if let specialized = await resolveSpecializedPayload(url: url, fallbackTitle: fallbackTitle, settings: settings) {
             return try await stageStructuredHTMLPayload(specialized, originalURL: url, storyID: storyID, settings: settings)
@@ -97,98 +106,152 @@ extension ArticleArchiver {
 
     /// **Phase 2 (100% Offline Processing):** Runs Readability.js, HTML sanitization, image linking/filtering,
     /// and on-device Apple Intelligence entirely from disk with zero network required.
-    /// If cancelled mid-flight (e.g., app backgrounded), preserves all staged files on disk untouched so
-    /// processing resumes seamlessly when the app returns to the foreground.
+    /// Deduplicates concurrent calls per `storyID` so background-resume and user-tap never race on disk.
     public func processStagedArticleOffline(
         storyID: Int,
         settings: DownloadSettings,
         allowOnlineWebArchive: Bool = false
     ) async throws -> (ArchivedArticle?, OfflineStatus) {
+        if let existingTask = inFlightProcessing[storyID] {
+            return try await existingTask.value
+        }
+        let task = Task<(ArchivedArticle?, OfflineStatus), Error> {
+            try await self.performProcessStagedArticleOffline(
+                storyID: storyID,
+                settings: settings,
+                allowOnlineWebArchive: allowOnlineWebArchive
+            )
+        }
+        inFlightProcessing[storyID] = task
+        defer { inFlightProcessing.removeValue(forKey: storyID) }
+        return try await task.value
+    }
+
+    private func performProcessStagedArticleOffline(
+        storyID: Int,
+        settings: DownloadSettings,
+        allowOnlineWebArchive: Bool
+    ) async throws -> (ArchivedArticle?, OfflineStatus) {
         guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
         await fileStore.beginProtecting(storyID: storyID)
         defer { Task { await fileStore.endProtecting(storyID: storyID) } }
-        guard let manifest = await loadStagedManifest(storyID: storyID) else { return (nil, .failed) }
-        let dir = try await fileStore.storyDirectory(for: storyID)
-        guard let rawData = try? Data(contentsOf: dir.appendingPathComponent(manifest.rawHTMLFilename)) else {
+        guard let manifest = await loadStagedManifest(storyID: storyID) else {
+            await discardStagedManifest(storyID: storyID)
             return (nil, .failed)
         }
-        let html = String(bytes: rawData, encoding: .utf8) ?? String(bytes: rawData, encoding: .isoLatin1) ?? ""
-        let preserveVideos = settings.enableOfflineVideoDownloads || !(manifest.videoFilesByURL ?? [:]).isEmpty
-        let readabilityResult: ReadabilityExtraction? = manifest.skipReadability == true
+        let dir = try await fileStore.storyDirectory(for: storyID)
+        guard let rawData = try? Data(contentsOf: dir.appendingPathComponent(manifest.rawHTMLFilename)) else {
+            cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: [])
+            return (nil, .failed)
+        }
+        return try await finalizeStagedArticlePayload(
+            StagedArticleFinalizeInput(
+                rawData: rawData,
+                manifest: manifest,
+                storyID: storyID,
+                dir: dir,
+                settings: settings,
+                allowOnlineWebArchive: allowOnlineWebArchive
+            )
+        )
+    }
+
+    private func finalizeStagedArticlePayload(_ input: StagedArticleFinalizeInput) async throws -> (ArchivedArticle?, OfflineStatus) {
+        let html = String(bytes: input.rawData, encoding: .utf8) ?? String(bytes: input.rawData, encoding: .isoLatin1) ?? ""
+        let preserveVideos = input.settings.enableOfflineVideoDownloads || !(input.manifest.videoFilesByURL ?? [:]).isEmpty
+        let readabilityResult: ReadabilityExtraction? = input.manifest.skipReadability == true
             ? nil
-            : (try? await extractWithReadability(html: html, baseURL: manifest.sourceURL, preserveDirectVideos: preserveVideos))
+            : (try? await extractWithReadability(html: html, baseURL: input.manifest.sourceURL, preserveDirectVideos: preserveVideos))
         guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
 
-        let resolvedTitle = readabilityResult?.title?.isEmpty == false ? readabilityResult!.title! : manifest.fallbackTitle
-        let baseHTML = manifest.skipReadability == true
+        let resolvedTitle = readabilityResult?.title?.isEmpty == false ? readabilityResult!.title! : input.manifest.fallbackTitle
+        let baseHTML = input.manifest.skipReadability == true
             ? html
             : (readabilityResult?.contentHTML ?? ArticleHTMLPreprocessor.prepareForReadability(
-                html: html, baseURL: manifest.sourceURL, preserveDirectVideos: preserveVideos
+                html: html, baseURL: input.manifest.sourceURL, preserveDirectVideos: preserveVideos
             ))
 
         let finalized = try await Self.finalizeOfflineDOM(
-            contentHTML: baseHTML, manifest: manifest, articleTitle: resolvedTitle, directory: dir, settings: settings
+            contentHTML: baseHTML, manifest: input.manifest, articleTitle: resolvedTitle, directory: input.dir, settings: input.settings
         )
         guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
 
         let plainText = readabilityResult?.textContent.isEmpty == false ? readabilityResult!.textContent : finalized.bodyText
         let hasUsableReaderBody = finalized.bodyText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 20
             || finalized.cleanHTML.contains("<img") || finalized.cleanHTML.contains("<video")
-
-        let capture = allowOnlineWebArchive && manifest.skipReadability != true
-            ? await captureWebArchiveIfNeeded(url: manifest.sourceURL, storyID: storyID, plainText: plainText, settings: settings)
+        let capture = input.allowOnlineWebArchive && input.manifest.skipReadability != true
+            ? await captureWebArchiveIfNeeded(url: input.manifest.sourceURL, storyID: input.storyID, plainText: plainText, settings: input.settings)
             : WebArchiveCaptureResult(filename: nil, bytes: 0, status: .readerCached)
         guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
 
         guard hasUsableReaderBody || capture.filename != nil else {
-            cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: [])
+            cleanupUnusedStagedFiles(in: input.dir, manifest: input.manifest, keptFilenames: [])
             return (nil, .failed)
         }
+        return try await persistFinalizedStagedArchive(
+            StagedArchiveWriteInput(
+                rawData: input.rawData, manifest: input.manifest, storyID: input.storyID, dir: input.dir,
+                resolvedTitle: resolvedTitle, readability: readabilityResult, finalized: finalized,
+                plainText: plainText, hasUsableReaderBody: hasUsableReaderBody, capture: capture, settings: input.settings
+            )
+        )
+    }
 
-        let header = manifest.skipReadability == true
-            ? NormalizedEditorialHeader(title: resolvedTitle, subtitle: manifest.presetExcerpt, author: manifest.presetByline)
-            : await resolveFinalHeader(rawTitle: resolvedTitle, readability: readabilityResult, plainText: plainText, settings: settings)
+    private func persistFinalizedStagedArchive(_ input: StagedArchiveWriteInput) async throws -> (ArchivedArticle?, OfflineStatus) {
+        let header = input.manifest.skipReadability == true
+            ? NormalizedEditorialHeader(title: input.resolvedTitle, subtitle: input.manifest.presetExcerpt, author: input.manifest.presetByline)
+            : await resolveFinalHeader(rawTitle: input.resolvedTitle, readability: input.readability, plainText: input.plainText, settings: input.settings)
         guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
 
-        let readerData = Data(finalized.cleanHTML.utf8)
-        let readerFilename: String? = hasUsableReaderBody
-            ? (try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")).lastPathComponent : nil
+        let readerData = Data(input.finalized.cleanHTML.utf8)
+        let readerFilename: String? = input.hasUsableReaderBody
+            ? (try await fileStore.writeFile(readerData, storyID: input.storyID, filename: "reader.html")).lastPathComponent : nil
 
-        // When formatted offline (e.g. Airplane Mode) without a live `.webarchive` capture,
-        // preserve `raw.html` as `web_fallback.html` so both Reader and Web tabs remain usable offline.
-        var effectiveWebFilename = capture.filename
-        var effectiveWebBytes = capture.bytes
-        if effectiveWebFilename == nil, manifest.skipReadability != true, rawData.count >= 64 {
-            if let fallbackURL = try? await fileStore.writeFile(rawData, storyID: storyID, filename: "web_fallback.html") {
+        var effectiveWebFilename = input.capture.filename
+        var effectiveWebBytes = input.capture.bytes
+        let wantsWebFallback = input.settings.archiveMode == .fullWebArchive || !input.hasUsableReaderBody
+        if effectiveWebFilename == nil, wantsWebFallback, input.manifest.skipReadability != true, input.rawData.count >= 64 {
+            if let fallbackURL = try? await fileStore.writeFile(input.rawData, storyID: input.storyID, filename: "web_fallback.html") {
                 effectiveWebFilename = fallbackURL.lastPathComponent
-                effectiveWebBytes = Int64(rawData.count)
+                effectiveWebBytes = Int64(input.rawData.count)
             }
         }
 
-        cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: finalized.keptFilenames)
+        cleanupUnusedStagedFiles(in: input.dir, manifest: input.manifest, keptFilenames: input.finalized.keptFilenames)
         let archived = ArchivedArticle(
-            storyID: storyID, sourceURL: manifest.sourceURL, extractedTitle: header.title,
+            storyID: input.storyID, sourceURL: input.manifest.sourceURL, extractedTitle: header.title,
             byline: header.author, excerpt: header.subtitle, readerHTMLPath: readerFilename, webArchivePath: effectiveWebFilename,
-            plainText: plainText, estimatedReadingMinutes: max(1, plainText.split(whereSeparator: \.isWhitespace).count / 220),
-            byteSize: (readerFilename != nil ? Int64(readerData.count) : 0) + stagedKeptImageBytes(in: dir, filenames: finalized.keptFilenames) + effectiveWebBytes
+            plainText: input.plainText, estimatedReadingMinutes: max(1, input.plainText.split(whereSeparator: \.isWhitespace).count / 220),
+            byteSize: (readerFilename != nil ? Int64(readerData.count) : 0) + stagedKeptImageBytes(in: input.dir, filenames: input.finalized.keptFilenames) + effectiveWebBytes
         )
         let finalStatus: OfflineStatus = (readerFilename == nil && effectiveWebFilename != nil)
             ? .webArchiveOnly
-            : (capture.filename != nil ? .webArchiveCached : .readerCached)
+            : (input.capture.filename != nil ? .webArchiveCached : .readerCached)
         return (archived, finalStatus)
     }
 }
 
-private struct StagedImageDownloadResult: Sendable {
-    let heroFilename: String?; let filesByKey: [String: String]; let totalBytes: Int64
+private struct StagedArticleFinalizeInput: Sendable {
+    let rawData: Data
+    let manifest: RawArticleManifest
+    let storyID: Int
+    let dir: URL
+    let settings: DownloadSettings
+    let allowOnlineWebArchive: Bool
 }
 
-private struct FinalizedOfflineDOM: Sendable {
-    let cleanHTML: String; let bodyText: String; let keptFilenames: Set<String>
-}
-
-private struct StagedImageTask: Sendable {
-    let stem: String; let canonicalKey: String; let candidates: [URL]; let isHero: Bool
+private struct StagedArchiveWriteInput: Sendable {
+    let rawData: Data
+    let manifest: RawArticleManifest
+    let storyID: Int
+    let dir: URL
+    let resolvedTitle: String
+    let readability: ReadabilityExtraction?
+    let finalized: FinalizedOfflineDOM
+    let plainText: String
+    let hasUsableReaderBody: Bool
+    let capture: WebArchiveCaptureResult
+    let settings: DownloadSettings
 }
 
 private extension ArticleArchiver {
@@ -248,169 +311,37 @@ private extension ArticleArchiver {
         guard !tasks.isEmpty else { return StagedImageDownloadResult(heroFilename: nil, filesByKey: [:], totalBytes: 0) }
 
         var filesByKey: [String: String] = [:]
-        var seenHashes = Set<String>()
+        var filenameByHash: [String: String] = [:]
         var heroFilename: String?
         var totalBytes: Int64 = 0
 
         await withTaskGroup(of: (StagedImageTask, DownloadedImageAsset?).self) { group in
             var iterator = tasks.makeIterator()
             for _ in 0..<4 {
-                if let next = iterator.next() {
-                    group.addTask { (next, await self.downloadBestImage(candidates: next.candidates, storyID: storyID, stem: next.stem, settings: settings)) }
-                }
+                guard !Task.isCancelled, let next = iterator.next() else { break }
+                group.addTask { (next, await self.downloadBestImage(candidates: next.candidates, storyID: storyID, stem: next.stem, settings: settings)) }
             }
             while let (task, asset) = await group.next() {
                 if let asset {
-                    if seenHashes.insert(asset.contentHash).inserted {
+                    if let existingFilename = filenameByHash[asset.contentHash] {
+                        try? FileManager.default.removeItem(at: asset.fileURL)
+                        filesByKey[task.canonicalKey] = existingFilename
+                        filesByKey[Self.canonicalImageKey(for: asset.sourceURL)] = existingFilename
+                        if task.isHero && heroFilename == nil { heroFilename = existingFilename }
+                    } else {
                         let filename = asset.fileURL.lastPathComponent
+                        filenameByHash[asset.contentHash] = filename
                         filesByKey[task.canonicalKey] = filename
                         filesByKey[Self.canonicalImageKey(for: asset.sourceURL)] = filename
                         totalBytes += asset.bytes
                         if task.isHero { heroFilename = filename }
-                    } else {
-                        try? FileManager.default.removeItem(at: asset.fileURL)
                     }
                 }
-                if let next = iterator.next() {
+                if !Task.isCancelled, let next = iterator.next() {
                     group.addTask { (next, await self.downloadBestImage(candidates: next.candidates, storyID: storyID, stem: next.stem, settings: settings)) }
                 }
             }
         }
         return StagedImageDownloadResult(heroFilename: heroFilename, filesByKey: filesByKey, totalBytes: totalBytes)
-    }
-
-    static func extractImageDownloadTasks(from html: String, baseURL: URL) -> [StagedImageTask] {
-        guard let doc = try? SwiftSoup.parse(html, baseURL.absoluteString) else { return [] }
-        for selector in ["nav", "aside", "header", "footer", "[id*=sidebar]", "[role=complementary]"] {
-            _ = try? doc.select(selector).remove()
-        }
-        ArticleHTMLSanitizer.removeChromeByClassTokens(
-            in: doc,
-            keywords: ["sidebar", "widget", "related", "teaser-feed"]
-        )
-        let container: Element? = (try? doc.select("article, .mdx-content, #content, .entry-content, .post-content, [itemprop=articleBody], main, [role=main]").first())
-            ?? doc.body()
-        let imgElements = Array(((try? container?.select("img").array()) ?? []).prefix(120))
-        let resolved: [ObjectIdentifier: [URL]] = Dictionary(
-            uniqueKeysWithValues: imgElements.map { (ObjectIdentifier($0), resolveFullResImageCandidates(for: $0, baseURL: baseURL)) }
-        )
-        let repeatedKeys = detectRepeatedImageKeys(in: imgElements, resolved: resolved)
-
-        var seenKeys = Set<String>()
-        var tasks: [StagedImageTask] = []
-        if let heroURL = extractHeroImageURL(from: html, baseURL: baseURL) {
-            let heroKey = canonicalImageKey(for: heroURL)
-            if !repeatedKeys.contains(heroKey) && seenKeys.insert(heroKey).inserted {
-                tasks.append(StagedImageTask(stem: "hero", canonicalKey: heroKey, candidates: [heroURL], isHero: true))
-            }
-        }
-        for (index, img) in imgElements.enumerated() where tasks.count < 60 {
-            guard let primary = resolved[ObjectIdentifier(img)]?.first else { continue }
-            let key = canonicalImageKey(for: primary)
-            guard !repeatedKeys.contains(key), seenKeys.insert(key).inserted else { continue }
-            tasks.append(StagedImageTask(stem: "img_\(index)", canonicalKey: key, candidates: resolved[ObjectIdentifier(img)] ?? [], isHero: false))
-        }
-        return tasks
-    }
-
-    static func finalizeOfflineDOM(
-        contentHTML: String,
-        manifest: RawArticleManifest,
-        articleTitle: String,
-        directory: URL,
-        settings: DownloadSettings
-    ) async throws -> FinalizedOfflineDOM {
-        let doc = try SwiftSoup.parse(contentHTML, manifest.sourceURL.absoluteString)
-        let images = Array(try doc.select("img").array().prefix(60))
-        let resolved: [ObjectIdentifier: [URL]] = Dictionary(
-            uniqueKeysWithValues: images.map { (ObjectIdentifier($0), resolveFullResImageCandidates(for: $0, baseURL: manifest.sourceURL)) }
-        )
-        let repeatedKeys = detectRepeatedImageKeys(in: images, resolved: resolved)
-        for img in images {
-            if let first = resolved[ObjectIdentifier(img)]?.first, repeatedKeys.contains(canonicalImageKey(for: first)) {
-                try? img.remove()
-            }
-        }
-        try doc.select("picture source").remove()
-        try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: articleTitle)
-        if settings.enableOnDeviceIntelligenceCleaning {
-            await ArticleIntelligenceCleaner.pruneJunkBlocks(in: doc)
-        }
-        var keptFilenames = await linkOfflineImages(images, resolved: resolved, manifest: manifest, directory: directory, settings: settings)
-        let keptVideos = materializeLocalVideoSlots(
-            in: doc,
-            videoFilesByURL: manifest.videoFilesByURL ?? [:],
-            posterFilesByURL: manifest.videoPosterFilesByURL ?? [:],
-            directory: directory
-        )
-        keptFilenames.formUnion(keptVideos)
-        if let heroFile = manifest.heroImageFilename,
-           !keptFilenames.contains(heroFile),
-           FileManager.default.fileExists(atPath: directory.appendingPathComponent(heroFile).path) {
-            keptFilenames.insert(heroFile)
-            try doc.body()?.prepend("<figure class=\"tb-hero\"><img src=\"\(heroFile)\" alt=\"\" /></figure>")
-        }
-        return FinalizedOfflineDOM(
-            cleanHTML: try doc.body()?.html() ?? contentHTML,
-            bodyText: try doc.body()?.text() ?? "",
-            keptFilenames: keptFilenames
-        )
-    }
-
-    static func linkOfflineImages(
-        _ images: [Element],
-        resolved: [ObjectIdentifier: [URL]],
-        manifest: RawArticleManifest,
-        directory: URL,
-        settings: DownloadSettings
-    ) async -> Set<String> {
-        var keptFilenames = Set<String>()
-        var classifiedCount = 0
-        for img in images where img.parent() != nil {
-            let candidates = resolved[ObjectIdentifier(img)] ?? []
-            let matchedFile = candidates.compactMap { manifest.imageFilesByCanonicalKey[Self.canonicalImageKey(for: $0)] }.first
-            guard let filename = matchedFile, keptFilenames.insert(filename).inserted else {
-                try? img.remove()
-                continue
-            }
-            if settings.enableOnDeviceIntelligenceCleaning, settings.enableIntelligenceImageFiltering, classifiedCount < 8 {
-                classifiedCount += 1
-                let verdict = await ArticleIntelligenceCleaner.classifyAndDescribeImage(
-                    at: directory.appendingPathComponent(filename),
-                    existingAlt: try? img.attr("alt")
-                )
-                if !verdict.keepAsEditorialImage {
-                    keptFilenames.remove(filename)
-                    try? img.remove()
-                    continue
-                }
-                if let alt = verdict.altText, !alt.isEmpty { _ = try? img.attr("alt", alt) }
-            }
-            _ = try? img.attr("src", filename)
-            _ = try? img.removeAttr("srcset")
-            _ = try? img.removeAttr("sizes")
-            _ = try? img.removeAttr("loading")
-        }
-        return keptFilenames
-    }
-
-    func cleanupUnusedStagedFiles(in dir: URL, manifest: RawArticleManifest, keptFilenames: Set<String>) {
-        let fileManager = FileManager.default
-        try? fileManager.removeItem(at: dir.appendingPathComponent(manifest.rawHTMLFilename))
-        try? fileManager.removeItem(at: dir.appendingPathComponent(Self.rawManifestFilename))
-        var allStaged = Set(manifest.imageFilesByCanonicalKey.values)
-        if let videos = manifest.videoFilesByURL?.values { allStaged.formUnion(videos) }
-        if let posters = manifest.videoPosterFilesByURL?.values { allStaged.formUnion(posters) }
-        if let hero = manifest.heroImageFilename { allStaged.insert(hero) }
-        for unused in allStaged.subtracting(keptFilenames) {
-            try? fileManager.removeItem(at: dir.appendingPathComponent(unused))
-        }
-    }
-
-    func stagedKeptImageBytes(in dir: URL, filenames: Set<String>) -> Int64 {
-        filenames.reduce(Int64(0)) { partial, name in
-            let size = (try? dir.appendingPathComponent(name).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            return partial + Int64(size)
-        }
     }
 }

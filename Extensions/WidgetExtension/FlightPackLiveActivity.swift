@@ -103,7 +103,7 @@ private struct LockScreenFlightPackView: View {
                 .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("THREADBARE READER")
+                Text("THREADBARE")
                     .font(.system(size: 10, weight: .bold))
                     .tracking(0.8)
                     .foregroundStyle(.secondary)

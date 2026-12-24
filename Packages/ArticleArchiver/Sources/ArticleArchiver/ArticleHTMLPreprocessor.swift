@@ -268,14 +268,16 @@ private extension ArticleHTMLPreprocessor {
         let directVideoURL = extractDirectVideoSourceURL(from: video, baseURL: baseURL)
         let directSrc = (try? video.attr("src")) ?? ""
         let sourceSrc = (try? video.select("source[src]").first()?.attr("src")) ?? ""
-        let resolvedURL = directVideoURL ?? URL(string: !directSrc.isEmpty ? directSrc : sourceSrc, relativeTo: baseURL)?.absoluteURL ?? baseURL
+        let candidateURL = directVideoURL ?? URL(string: !directSrc.isEmpty ? directSrc : sourceSrc, relativeTo: baseURL)?.absoluteURL
+        let resolvedURL = safeHTTPURL(candidateURL) ?? baseURL
         let title = bestLabel(for: video, fallbackURL: resolvedURL, defaultLabel: "Embedded Video")
-        if preserveDirectVideo, let directVideoURL {
+        if preserveDirectVideo, let directVideoURL, let safeDirectVideo = safeHTTPURL(directVideoURL) {
             let rawPoster = ((try? video.attr("poster")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let poster = rawPoster.isEmpty ? "" : (URL(string: rawPoster, relativeTo: baseURL)?.absoluteURL.absoluteString ?? "")
+            let resolvedPoster = rawPoster.isEmpty ? nil : URL(string: rawPoster, relativeTo: baseURL)?.absoluteURL
+            let poster = safeHTTPURL(resolvedPoster)?.absoluteString ?? ""
             let slotHTML = """
             <figure class="tb-embed tb-embed-video tb-video-slot">
-              <a class="tb-embed-link" href="\(escapeHTML(directVideoURL.absoluteString))" title="\(escapeHTML(poster))">
+              <a class="tb-embed-link" href="\(escapeHTML(safeDirectVideo.absoluteString))" title="\(escapeHTML(poster))">
                 <span class="tb-embed-badge">▶ VIDEO</span><p class="tb-embed-title">\(escapeHTML(title))</p>
                 <span class="tb-embed-sub">Tap to watch online when connected</span>
               </a>
@@ -322,8 +324,15 @@ private extension ArticleHTMLPreprocessor {
         return words.prefix(1).uppercased() + words.dropFirst()
     }
 
+    static func safeHTTPURL(_ url: URL?) -> URL? {
+        guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        return url
+    }
+
     static func normalizedExternalLink(from url: URL?, fallback: URL) -> URL {
-        guard let url else { return fallback }
+        guard let url = safeHTTPURL(url) else { return fallback }
         let host = url.host?.lowercased() ?? ""
         if host.contains("youtube.com") || host.contains("youtube-nocookie.com"),
            url.path.hasPrefix("/embed/") {

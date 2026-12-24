@@ -30,6 +30,7 @@ struct ImageLightboxView: View {
     @State private var showChrome = true
     @State private var loadedImage: UIImage?
     @State private var dragOffsetY: CGFloat = 0
+    @State private var isZoomed = false
 
     private var dimensionsLabel: String? {
         guard let image = loadedImage else { return nil }
@@ -51,6 +52,10 @@ struct ImageLightboxView: View {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             showChrome.toggle()
                         }
+                    },
+                    onZoomChanged: { zoomed in
+                        isZoomed = zoomed
+                        if zoomed && dragOffsetY != 0 { dragOffsetY = 0 }
                     }
                 )
                 .ignoresSafeArea()
@@ -58,11 +63,16 @@ struct ImageLightboxView: View {
                 .gesture(
                     DragGesture(minimumDistance: 24)
                         .onChanged { value in
+                            guard !isZoomed else { return }
                             if value.translation.height > 0 {
                                 dragOffsetY = value.translation.height
                             }
                         }
                         .onEnded { value in
+                            guard !isZoomed else {
+                                dragOffsetY = 0
+                                return
+                            }
                             if value.translation.height > 120 {
                                 dismiss()
                             } else {
@@ -118,14 +128,16 @@ struct ImageLightboxView: View {
                     .background(.ultraThinMaterial, in: Capsule())
             }
 
-            ShareLink(item: item.fileURL) {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(.ultraThinMaterial, in: Circle())
+            if loadedImage != nil {
+                ShareLink(item: item.fileURL) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .accessibilityLabel("Share or save image")
             }
-            .accessibilityLabel("Share or save image")
         }
         .padding(.horizontal, 18)
         .padding(.top, 12)
@@ -147,9 +159,10 @@ struct ImageLightboxView: View {
 private struct ZoomableImageScrollView: UIViewRepresentable {
     let image: UIImage
     let onSingleTap: () -> Void
+    let onZoomChanged: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSingleTap: onSingleTap)
+        Coordinator(onSingleTap: onSingleTap, onZoomChanged: onZoomChanged)
     }
 
     func makeUIView(context: Context) -> UIScrollView {
@@ -192,9 +205,11 @@ private struct ZoomableImageScrollView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIScrollView, context: Context) {
         context.coordinator.onSingleTap = onSingleTap
+        context.coordinator.onZoomChanged = onZoomChanged
         if context.coordinator.imageView?.image !== image {
             context.coordinator.imageView?.image = image
             uiView.setZoomScale(1.0, animated: false)
+            onZoomChanged(false)
         }
     }
 
@@ -202,13 +217,19 @@ private struct ZoomableImageScrollView: UIViewRepresentable {
         weak var imageView: UIImageView?
         weak var scrollView: UIScrollView?
         var onSingleTap: () -> Void
+        var onZoomChanged: (Bool) -> Void
 
-        init(onSingleTap: @escaping () -> Void) {
+        init(onSingleTap: @escaping () -> Void, onZoomChanged: @escaping (Bool) -> Void) {
             self.onSingleTap = onSingleTap
+            self.onZoomChanged = onZoomChanged
         }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? {
             imageView
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            onZoomChanged(scrollView.zoomScale > 1.02)
         }
 
         @objc func handleSingleTap() {

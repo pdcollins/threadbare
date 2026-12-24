@@ -220,6 +220,7 @@ struct HighlightsListView: View {
         }
         highlights.removeAll { ids.contains($0.id) }
         container.recordHighlightsDeleted(ids: Array(ids))
+        container.notifyLibraryChanged()
         container.scheduleAutoCloudSync()
         Task { await rebuildExportMarkdown(storiesByID: nil) }
     }

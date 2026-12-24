@@ -1,29 +1,122 @@
-import AVFAudio
+import AVFoundation
 import Foundation
-import MediaPlayer
 import os
-import UIKit
+
+private final class TaggedSpeechUtterance: AVSpeechUtterance {
+    let token: UUID
+
+    init(string: String, token: UUID) {
+        self.token = token
+        super.init(string: string)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("TaggedSpeechUtterance does not support NSCoding")
+    }
+}
 
 /// Executes all blocking AVFoundation / MobileAsset / XPC audio calls on a dedicated
 /// background serial queue so `@MainActor` and the UI thread NEVER hang or trigger
 /// Xcode's "called on the main thread while audio session is active" runtime warning.
 internal final class SpeechAudioEngine: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
-    var onDidStart: (@Sendable (UUID) -> Void)?
-    var onWillSpeakRange: (@Sendable (UUID, NSRange) -> Void)?
-    var onDidFinish: (@Sendable (UUID) -> Void)?
+    private struct Callbacks: Sendable {
+        var onDidStart: (@Sendable (UUID) -> Void)?
+        var onWillSpeakRange: (@Sendable (UUID, NSRange) -> Void)?
+        var onDidFinish: (@Sendable (UUID) -> Void)?
+        var onDidCancel: (@Sendable (UUID) -> Void)?
+        var onAudioInterrupted: (@Sendable () -> Void)?
+    }
 
+    private let callbacksLock = OSAllocatedUnfairLock<Callbacks>(initialState: Callbacks())
     private let queue = DispatchQueue(label: "com.threadbare.audio.engine", qos: .userInitiated)
     private let latestTokenLock = OSAllocatedUnfairLock<UUID?>(initialState: nil)
+    private var notificationObservers: [NSObjectProtocol] = []
 
     // Accessed exclusively on `queue`
     private var synthesizer: AVSpeechSynthesizer?
     private var silentKeepAlivePlayer: AVAudioPlayer?
     private var isSessionConfigured = false
     private var isSessionActive = false
-    private var activeUtteranceID: ObjectIdentifier?
     private var activeToken: UUID?
     private var cachedDefaultVoiceID: String?
     private var cachedSilentWAVData: Data?
+
+    override init() {
+        super.init()
+        registerAudioSessionObservers()
+    }
+
+    deinit {
+        for observer in notificationObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func setCallbacks(
+        onDidStart: @escaping @Sendable (UUID) -> Void,
+        onWillSpeakRange: @escaping @Sendable (UUID, NSRange) -> Void,
+        onDidFinish: @escaping @Sendable (UUID) -> Void,
+        onDidCancel: @escaping @Sendable (UUID) -> Void,
+        onAudioInterrupted: @escaping @Sendable () -> Void
+    ) {
+        callbacksLock.withLock { state in
+            state.onDidStart = onDidStart
+            state.onWillSpeakRange = onWillSpeakRange
+            state.onDidFinish = onDidFinish
+            state.onDidCancel = onDidCancel
+            state.onAudioInterrupted = onAudioInterrupted
+        }
+    }
+
+    private func registerAudioSessionObservers() {
+        let center = NotificationCenter.default
+        notificationObservers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: nil
+        ) { [weak self] notification in
+            guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: rawType) == .began else { return }
+            self?.handleSystemAudioInterruption(resetSessionConfig: false)
+        })
+        notificationObservers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: nil
+        ) { [weak self] notification in
+            guard let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  AVAudioSession.RouteChangeReason(rawValue: rawReason) == .oldDeviceUnavailable else { return }
+            self?.handleSystemAudioInterruption(resetSessionConfig: false)
+        })
+        notificationObservers.append(center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: nil
+        ) { [weak self] _ in
+            self?.handleSystemAudioInterruption(resetSessionConfig: true)
+        })
+    }
+
+    private func handleSystemAudioInterruption(resetSessionConfig: Bool) {
+        latestTokenLock.withLock { $0 = nil }
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.activeToken = nil
+            if resetSessionConfig {
+                self.synthesizer?.delegate = nil
+                self.synthesizer = nil
+                self.isSessionConfigured = false
+            } else if let synth = self.synthesizer, synth.isSpeaking || synth.isPaused {
+                synth.stopSpeaking(at: .immediate)
+            }
+            self.silentKeepAlivePlayer?.stop()
+            self.silentKeepAlivePlayer = nil
+            self.isSessionActive = false
+            let handler = self.callbacksLock.withLock { $0.onAudioInterrupted }
+            handler?()
+        }
+    }
 
     /// Pre-warms `AVSpeechSynthesizer`, voice assets, and the silent keep-alive buffer
     /// completely off the main thread so the first audio menu open & Play tap are instant.
@@ -115,24 +208,21 @@ internal final class SpeechAudioEngine: NSObject, AVSpeechSynthesizerDelegate, @
 
         let synth = ensureSynthesizer()
         if synth.isSpeaking || synth.isPaused {
-            activeUtteranceID = nil
             activeToken = nil
             synth.stopSpeaking(at: .immediate)
         }
 
         guard latestTokenLock.withLock({ $0 == token }) else { return }
 
-        let utterance = AVSpeechUtterance(string: text)
+        let utterance = TaggedSpeechUtterance(string: text, token: token)
         utterance.rate = rate
         utterance.voice = resolveVoiceOnQueue(identifier: voiceIdentifier)
 
-        activeUtteranceID = ObjectIdentifier(utterance)
         activeToken = token
         synth.speak(utterance)
     }
 
     private func performStopOnQueue(deactivateSession: Bool) {
-        activeUtteranceID = nil
         activeToken = nil
         if let synth = synthesizer, synth.isSpeaking || synth.isPaused {
             synth.stopSpeaking(at: .immediate)
@@ -148,10 +238,11 @@ internal final class SpeechAudioEngine: NSObject, AVSpeechSynthesizerDelegate, @
     // MARK: - AVSpeechSynthesizerDelegate
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        let utteranceID = ObjectIdentifier(utterance)
+        guard let token = (utterance as? TaggedSpeechUtterance)?.token else { return }
         queue.async { [weak self] in
-            guard let self, utteranceID == self.activeUtteranceID, let token = self.activeToken else { return }
-            self.onDidStart?(token)
+            guard let self, token == self.activeToken else { return }
+            let handler = self.callbacksLock.withLock { $0.onDidStart }
+            handler?(token)
         }
     }
 
@@ -160,20 +251,31 @@ internal final class SpeechAudioEngine: NSObject, AVSpeechSynthesizerDelegate, @
         willSpeakRangeOfSpeechString characterRange: NSRange,
         utterance: AVSpeechUtterance
     ) {
-        let utteranceID = ObjectIdentifier(utterance)
+        guard let token = (utterance as? TaggedSpeechUtterance)?.token else { return }
         queue.async { [weak self] in
-            guard let self, utteranceID == self.activeUtteranceID, let token = self.activeToken else { return }
-            self.onWillSpeakRange?(token, characterRange)
+            guard let self, token == self.activeToken else { return }
+            let handler = self.callbacksLock.withLock { $0.onWillSpeakRange }
+            handler?(token, characterRange)
         }
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        let utteranceID = ObjectIdentifier(utterance)
+        guard let token = (utterance as? TaggedSpeechUtterance)?.token else { return }
         queue.async { [weak self] in
-            guard let self, utteranceID == self.activeUtteranceID, let token = self.activeToken else { return }
-            self.activeUtteranceID = nil
+            guard let self, token == self.activeToken else { return }
             self.activeToken = nil
-            self.onDidFinish?(token)
+            let handler = self.callbacksLock.withLock { $0.onDidFinish }
+            handler?(token)
+        }
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        guard let token = (utterance as? TaggedSpeechUtterance)?.token else { return }
+        queue.async { [weak self] in
+            guard let self, token == self.activeToken else { return }
+            self.activeToken = nil
+            let handler = self.callbacksLock.withLock { $0.onDidCancel }
+            handler?(token)
         }
     }
 
@@ -201,91 +303,5 @@ internal final class SpeechAudioEngine: NSObject, AVSpeechSynthesizerDelegate, @
         appendLE(dataSize)
         data.append(Data(count: Int(dataSize)))
         return data
-    }
-}
-
-/// Builds crisp 512x512 Lock Screen `MPMediaItemArtwork` off the main thread:
-/// 1. Cached hero image from the archived article's local `media/` folder (if present & large enough)
-/// 2. Crisp 512x512 vector render of the Threadbare Retro Unix Thread Tree app icon
-internal enum LockScreenArtworkBuilder {
-    static func buildArtworkBundle(artworkDirectory: URL?, sourceDomain: String?) -> (image: UIImage, artwork: MPMediaItemArtwork) {
-        let image = loadArticleHeroImage(from: artworkDirectory)
-            ?? renderBrandIconArtwork()
-        let size = image.size
-        let artwork = MPMediaItemArtwork(boundsSize: size) { _ in image }
-        return (image, artwork)
-    }
-
-    private static func loadArticleHeroImage(from directory: URL?) -> UIImage? {
-        guard let directory else { return nil }
-        let rasterExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "heic", "heif"]
-        let searchDirectories = [
-            directory,
-            directory.appendingPathComponent("media", isDirectory: true)
-        ]
-
-        for dir in searchDirectories {
-            guard let files = try? FileManager.default.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: [.fileSizeKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-
-            let candidates = files
-                .filter { rasterExtensions.contains($0.pathExtension.lowercased()) }
-                .sorted { lhs, rhs in
-                    let leftIsHero = lhs.deletingPathExtension().lastPathComponent.lowercased().hasPrefix("hero")
-                    let rightIsHero = rhs.deletingPathExtension().lastPathComponent.lowercased().hasPrefix("hero")
-                    if leftIsHero != rightIsHero { return leftIsHero }
-                    return lhs.lastPathComponent.localizedStandardCompare(rhs.lastPathComponent) == .orderedAscending
-                }
-
-            for fileURL in candidates.prefix(12) {
-                guard let data = try? Data(contentsOf: fileURL),
-                      let image = UIImage(data: data),
-                      image.size.width >= 120, image.size.height >= 100 else { continue }
-                return squareCropped(image, targetDimension: 512)
-            }
-        }
-        return nil
-    }
-
-    private static func squareCropped(_ image: UIImage, targetDimension: CGFloat) -> UIImage {
-        let targetSize = CGSize(width: targetDimension, height: targetDimension)
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
-        return renderer.image { _ in
-            let scale = max(targetDimension / max(1, image.size.width), targetDimension / max(1, image.size.height))
-            let drawWidth = image.size.width * scale
-            let drawHeight = image.size.height * scale
-            let origin = CGPoint(x: (targetDimension - drawWidth) / 2, y: (targetDimension - drawHeight) / 2)
-            image.draw(in: CGRect(origin: origin, size: CGSize(width: drawWidth, height: drawHeight)))
-        }
-    }
-
-    /// Renders a native 512x512 vector copy of the Threadbare Retro Unix Thread Tree app icon.
-    private static func renderBrandIconArtwork() -> UIImage {
-        let size = CGSize(width: 512, height: 512)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { ctx in
-            let cgCtx = ctx.cgContext
-            // Matte charcoal background matching AppIcon.icon
-            UIColor(red: 0.122, green: 0.125, blue: 0.137, alpha: 1).setFill()
-            cgCtx.fill(CGRect(origin: .zero, size: size))
-
-            let scale: CGFloat = 0.5 // 1024 -> 512 coordinate space
-            let radius: CGFloat = 43 * scale
-            let hnOrange = UIColor(red: 1.0, green: 0.4, blue: 0.0, alpha: 1)
-            let warmSilver = UIColor(red: 0.890, green: 0.878, blue: 0.851, alpha: 1)
-
-            // Left vertical thread stem & active middle reply bar
-            hnOrange.setFill()
-            UIBezierPath(roundedRect: CGRect(x: 250 * scale, y: 250 * scale, width: 86 * scale, height: 524 * scale), cornerRadius: radius).fill()
-            UIBezierPath(roundedRect: CGRect(x: 384 * scale, y: 469 * scale, width: 300 * scale, height: 86 * scale), cornerRadius: radius).fill()
-
-            // Top & nested warm-silver reply bars
-            warmSilver.setFill()
-            UIBezierPath(roundedRect: CGRect(x: 384 * scale, y: 294 * scale, width: 386 * scale, height: 86 * scale), cornerRadius: radius).fill()
-            UIBezierPath(roundedRect: CGRect(x: 384 * scale, y: 644 * scale, width: 214 * scale, height: 86 * scale), cornerRadius: radius).fill()
-        }
     }
 }

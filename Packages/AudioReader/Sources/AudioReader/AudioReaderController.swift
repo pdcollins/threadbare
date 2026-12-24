@@ -5,57 +5,6 @@ import MediaPlayer
 import Observation
 import UIKit
 
-public struct AudioQueueItem: Identifiable, Sendable, Equatable {
-    public let id: UUID
-    public let storyID: Int
-    public let storyTitle: String
-    public var plainText: String
-    public var segments: [SpokenSegment]?
-    public let unitLabel: String
-    public let sourceDomain: String?
-    public var artworkDirectory: URL?
-    public var isLoading: Bool
-    public var loadingStatus: String?
-    public var estimatedMinutes: Int
-
-    public init(
-        id: UUID = UUID(),
-        storyID: Int = 0,
-        storyTitle: String,
-        plainText: String,
-        segments: [SpokenSegment]? = nil,
-        unitLabel: String = "Paragraph",
-        sourceDomain: String? = nil,
-        artworkDirectory: URL? = nil,
-        isLoading: Bool = false,
-        loadingStatus: String? = nil
-    ) {
-        self.id = id
-        self.storyID = storyID
-        self.storyTitle = storyTitle
-        self.plainText = plainText
-        self.segments = segments
-        self.unitLabel = unitLabel
-        self.sourceDomain = sourceDomain
-        self.artworkDirectory = artworkDirectory
-        self.isLoading = isLoading
-        self.loadingStatus = loadingStatus
-        self.estimatedMinutes = Self.fastEstimatedMinutes(plainText: plainText, segments: segments, isLoading: isLoading)
-    }
-
-    public static func fastEstimatedMinutes(plainText: String, segments: [SpokenSegment]?, isLoading: Bool) -> Int {
-        guard !isLoading else { return 0 }
-        let charCount: Int
-        if let segments {
-            charCount = segments.reduce(0) { $0 + $1.text.count }
-        } else {
-            charCount = plainText.count
-        }
-        // ~5.5 characters per word, ~175 words per minute -> ~960 chars/min (O(1) with zero regex work in UI).
-        return max(1, Int(round(Double(charCount) / 960.0)))
-    }
-}
-
 /// 100% on-device offline audio reader using Apple's Enhanced/Premium/Personal voices
 /// with non-blocking off-main-thread AVFoundation execution, reorderable queue,
 /// saved reading position, comment-chain playback, speed presets, and Lock Screen + in-app artwork.
@@ -124,8 +73,10 @@ public final class AudioReaderController {
     @ObservationIgnored internal var artworkTask: Task<Void, Never>?
     @ObservationIgnored internal var savedPositions: [Int: Int] = [:]
     @ObservationIgnored internal var didConfigureRemoteCommands = false
+    @ObservationIgnored nonisolated(unsafe) internal var remoteCommandTokens: [(MPRemoteCommand, Any)] = []
     @ObservationIgnored internal var sleepTimerTask: Task<Void, Never>?
     @ObservationIgnored internal var noticeDismissTask: Task<Void, Never>?
+    @ObservationIgnored internal var restoreSessionTask: Task<Void, Never>?
     @ObservationIgnored internal let savedPositionsKey = "threadbare.audio.savedParagraphPositions.v1"
     @ObservationIgnored internal let savedQueueKey = "threadbare.audio.persistedQueue.v1"
     @ObservationIgnored internal let savedActiveItemKey = "threadbare.audio.persistedActiveItem.v1"
@@ -141,17 +92,31 @@ public final class AudioReaderController {
         }
         self.selectedVoiceIdentifier = UserDefaults.standard.string(forKey: savedVoiceKey)
 
-        engine.onDidStart = { [weak self] token in
-            Task { @MainActor in self?.handleDidStart(token: token) }
-        }
-        engine.onWillSpeakRange = { [weak self] token, range in
-            Task { @MainActor in self?.handleWillSpeakRange(token: token, range: range) }
-        }
-        engine.onDidFinish = { [weak self] token in
-            Task { @MainActor in self?.handleDidFinish(token: token) }
-        }
+        engine.setCallbacks(
+            onDidStart: { [weak self] token in
+                Task { @MainActor in self?.handleDidStart(token: token) }
+            },
+            onWillSpeakRange: { [weak self] token, range in
+                Task { @MainActor in self?.handleWillSpeakRange(token: token, range: range) }
+            },
+            onDidFinish: { [weak self] token in
+                Task { @MainActor in self?.handleDidFinish(token: token) }
+            },
+            onDidCancel: { [weak self] token in
+                Task { @MainActor in self?.handleDidCancel(token: token) }
+            },
+            onAudioInterrupted: { [weak self] in
+                Task { @MainActor in self?.handleSystemAudioInterruption() }
+            }
+        )
         loadSavedPositions()
-        restorePersistedSession()
+        restorePersistedSessionAsync()
+    }
+
+    deinit {
+        for (command, token) in remoteCommandTokens {
+            command.removeTarget(token)
+        }
     }
 
     /// Maps human-readable playback multipliers (0.75x–2.5x) onto AVSpeechUtterance's rate range.
@@ -207,32 +172,6 @@ public final class AudioReaderController {
         clearNowPlayingInfo()
     }
 
-    public func stop() {
-        dismissPlayer()
-        artworkTask?.cancel()
-        artworkTask = nil
-        currentArtwork = nil
-        currentArtworkImage = nil
-        currentItem = nil
-        currentStoryID = nil
-        currentStoryTitle = nil
-        currentSourceDomain = nil
-        segments = []
-        paragraphDurations = []
-        totalDurationSeconds = 0
-        currentParagraphIndex = 0
-        totalParagraphs = 0
-        currentUnitNumber = 1
-        totalUnits = 1
-        currentParagraphText = ""
-        spokenRange = nil
-        resumeCharacterOffset = 0
-        queue.removeAll()
-        persistActiveItem()
-        persistQueue()
-        cancelSleepTimer()
-    }
-
     internal func enqueueItem(_ item: AudioQueueItem) {
         if currentStoryTitle == nil && !item.isLoading {
             loadItem(item, autoplay: false, startFromBeginning: true)
@@ -253,6 +192,7 @@ internal extension AudioReaderController {
         restoredParagraphIndex: Int? = nil,
         restoredCharacterOffset: Int = 0
     ) {
+        activeLoadTask?.cancel()
         saveCurrentPosition()
         stopCurrentUtteranceOnly(deactivateSession: false)
 
@@ -284,9 +224,10 @@ internal extension AudioReaderController {
 
         let builtSegments: [SpokenSegment]
         if let customSegments = item.segments, !customSegments.isEmpty {
-            builtSegments = customSegments
+            builtSegments = customSegments.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         } else {
-            let parsed = [item.storyTitle] + ArticleTextPreprocessor.paragraphsForSpeech(from: item.plainText)
+            let trimmedTitle = item.storyTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsed = (trimmedTitle.isEmpty ? [] : [trimmedTitle]) + ArticleTextPreprocessor.paragraphsForSpeech(from: item.plainText)
             builtSegments = parsed.enumerated().map { SpokenSegment(text: $0.element, chainIndex: $0.offset) }
         }
         let durations = Self.estimateParagraphDurations(for: builtSegments.map(\.text))
@@ -318,13 +259,13 @@ internal extension AudioReaderController {
         preparingStatusText = "Preparing audio..."
         isPreparingPlayback = autoplay
         isPlaying = autoplay
-        let title = item.storyTitle
+        let title = item.storyTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = item.plainText
         let targetStoryID = item.storyID
         activeLoadTask?.cancel()
         activeLoadTask = Task { [weak self] in
             let (built, durations) = await Task.detached(priority: .userInitiated) {
-                let parsed = [title] + ArticleTextPreprocessor.paragraphsForSpeech(from: text)
+                let parsed = (title.isEmpty ? [] : [title]) + ArticleTextPreprocessor.paragraphsForSpeech(from: text)
                 let segs = parsed.enumerated().map { SpokenSegment(text: $0.element, chainIndex: $0.offset) }
                 return (segs, AudioReaderController.estimateParagraphDurations(for: parsed))
             }.value
@@ -367,7 +308,7 @@ internal extension AudioReaderController {
         spokenRange = clampedOffset > 0 ? NSRange(location: clampedOffset, length: 0) : nil
         persistActiveItem()
 
-        if autoplay {
+        if autoplay && !builtSegments.isEmpty {
             speakCurrentParagraph(fromUTF16Offset: clampedOffset, showPreparingIndicator: true)
         } else {
             isPreparingPlayback = false
@@ -389,6 +330,10 @@ internal extension AudioReaderController {
             return
         }
         let fullText = segments[currentParagraphIndex].text
+        guard !fullText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            playNextQueued()
+            return
+        }
         currentParagraphText = fullText
         syncUnitCounters()
         saveCurrentPosition()
@@ -427,13 +372,23 @@ internal extension AudioReaderController {
 
     private func sliceParagraph(_ fullText: String, fromUTF16Offset offset: Int) -> (String, Int) {
         let clampedOffset = min(max(0, offset), fullText.utf16.count)
-        guard clampedOffset > 0,
-              clampedOffset < fullText.utf16.count,
-              let utf16Index = fullText.utf16.index(fullText.utf16.startIndex, offsetBy: clampedOffset, limitedBy: fullText.utf16.endIndex),
-              let strIndex = utf16Index.samePosition(in: fullText) else {
+        guard clampedOffset > 0, clampedOffset < fullText.utf16.count else {
             return (fullText, 0)
         }
-        let remainder = String(fullText[strIndex...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        return remainder.isEmpty ? (fullText, 0) : (remainder, clampedOffset)
+        var utf16Index = fullText.utf16.index(fullText.utf16.startIndex, offsetBy: clampedOffset)
+        while utf16Index > fullText.utf16.startIndex && utf16Index.samePosition(in: fullText) == nil {
+            utf16Index = fullText.utf16.index(before: utf16Index)
+        }
+        guard var strIndex = utf16Index.samePosition(in: fullText) else {
+            return (fullText, 0)
+        }
+        while strIndex < fullText.endIndex && fullText[strIndex].isWhitespace {
+            strIndex = fullText.index(after: strIndex)
+        }
+        guard strIndex < fullText.endIndex else { return (fullText, 0) }
+        let remainder = String(fullText[strIndex...])
+        let adjustedUTF16 = strIndex.samePosition(in: fullText.utf16) ?? fullText.utf16.startIndex
+        let effectiveOffset = fullText.utf16.distance(from: fullText.utf16.startIndex, to: adjustedUTF16)
+        return (remainder, effectiveOffset)
     }
 }

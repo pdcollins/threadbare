@@ -124,11 +124,13 @@ struct AudioMiniPlayerBar: View {
                     } label: {
                         Label("Return to Post", systemImage: "doc.text")
                     }
-                    Button {
-                        collapseQueue()
-                        container.navigateToStory(id: sourceStoryID, openComments: true)
-                    } label: {
-                        Label("Return to Comments", systemImage: "bubble.left.and.bubble.right")
+                    if sourceStoryID < 100_000_000 {
+                        Button {
+                            collapseQueue()
+                            container.navigateToStory(id: sourceStoryID, openComments: true)
+                        } label: {
+                            Label("Return to Comments", systemImage: "bubble.left.and.bubble.right")
+                        }
                     }
                 } label: {
                     Image(systemName: "arrow.uturn.backward.circle.fill")
@@ -221,7 +223,10 @@ struct AudioMiniPlayerBar: View {
 private extension AudioMiniPlayerBar {
     var controlsRow: some View {
         HStack(spacing: 6) {
-            Button { audioReader.cyclePlaybackSpeed() } label: {
+            Button {
+                audioReader.cyclePlaybackSpeed()
+                container.markSyncedSettingsModified()
+            } label: {
                 Text(speedLabel)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.primary)

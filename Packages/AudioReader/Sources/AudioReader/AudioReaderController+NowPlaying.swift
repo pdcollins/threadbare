@@ -5,7 +5,7 @@ public extension AudioReaderController {
     func moveQueueItems(fromOffsets source: IndexSet, toOffset destination: Int) {
         var reordered = queue
         var moving: [AudioQueueItem] = []
-        for idx in source.sorted(by: >) {
+        for idx in source.sorted(by: >) where reordered.indices.contains(idx) {
             moving.insert(reordered.remove(at: idx), at: 0)
         }
         let adjustedDest = destination - source.filter { $0 < destination }.count
@@ -66,7 +66,13 @@ public extension AudioReaderController {
     }
 
     func resume() {
-        guard currentStoryTitle != nil, !segments.isEmpty else { return }
+        guard currentStoryTitle != nil else { return }
+        if segments.isEmpty {
+            if let item = currentItem, !item.isLoading {
+                loadItem(item, autoplay: true, startFromBeginning: false)
+            }
+            return
+        }
         if segments.count > 1,
            currentParagraphIndex >= segments.count - 1,
            resumeCharacterOffset >= max(0, currentParagraphText.utf16.count - 1) {
@@ -130,8 +136,13 @@ public extension AudioReaderController {
                 savedPositions.removeValue(forKey: storyID)
                 persistSavedPositions()
             }
-            stopCurrentUtteranceOnly(deactivateSession: false)
+            stopCurrentUtteranceOnly(deactivateSession: true)
+            currentParagraphIndex = 0
+            currentParagraphText = segments.first?.text ?? ""
+            syncUnitCounters()
+            spokenRange = nil
             resumeCharacterOffset = 0
+            persistActiveItem()
             updateNowPlayingInfo()
             return
         }
@@ -235,6 +246,28 @@ extension AudioReaderController {
         resumeCharacterOffset = absoluteLocation
     }
 
+    internal func handleDidCancel(token: UUID) {
+        guard token == activeToken else { return }
+        activeToken = nil
+        isPlaying = false
+        isPreparingPlayback = false
+        updateNowPlayingInfo()
+    }
+
+    internal func handleSystemAudioInterruption() {
+        guard isPlaying || isPreparingPlayback else { return }
+        activeLoadTask?.cancel()
+        if let range = spokenRange {
+            resumeCharacterOffset = range.location
+        }
+        activeToken = nil
+        isPlaying = false
+        isPreparingPlayback = false
+        saveCurrentPosition()
+        persistActiveItem()
+        updateNowPlayingInfo()
+    }
+
     internal func handleDidFinish(token: UUID) {
         guard token == activeToken, isPlaying else { return }
         activeToken = nil
@@ -293,38 +326,17 @@ extension AudioReaderController {
         guard !didConfigureRemoteCommands else { return }
         didConfigureRemoteCommands = true
         let center = MPRemoteCommandCenter.shared()
-        center.playCommand.isEnabled = true
-        center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.resume() }
-            return .success
+        let register: (MPRemoteCommand, @escaping (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus) -> Void = { command, handler in
+            command.isEnabled = true
+            self.remoteCommandTokens.append((command, command.addTarget(handler: handler)))
         }
-        center.pauseCommand.isEnabled = true
-        center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.pause() }
-            return .success
-        }
-        center.togglePlayPauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
-            return .success
-        }
-        center.skipForwardCommand.isEnabled = true
-        center.skipForwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipForwardParagraph() }
-            return .success
-        }
-        center.skipBackwardCommand.isEnabled = true
-        center.skipBackwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipBackwardParagraph() }
-            return .success
-        }
-        center.nextTrackCommand.isEnabled = true
-        center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.playNextQueued() }
-            return .success
-        }
-        center.changePlaybackPositionCommand.isEnabled = true
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        register(center.playCommand) { [weak self] _ in Task { @MainActor in self?.resume() }; return .success }
+        register(center.pauseCommand) { [weak self] _ in Task { @MainActor in self?.pause() }; return .success }
+        register(center.togglePlayPauseCommand) { [weak self] _ in Task { @MainActor in self?.togglePlayPause() }; return .success }
+        register(center.skipForwardCommand) { [weak self] _ in Task { @MainActor in self?.skipForwardParagraph() }; return .success }
+        register(center.skipBackwardCommand) { [weak self] _ in Task { @MainActor in self?.skipBackwardParagraph() }; return .success }
+        register(center.nextTrackCommand) { [weak self] _ in Task { @MainActor in self?.playNextQueued() }; return .success }
+        register(center.changePlaybackPositionCommand) { [weak self] event in
             guard let positionEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             Task { @MainActor in self?.seek(toElapsedSeconds: positionEvent.positionTime) }
             return .success
@@ -353,42 +365,21 @@ extension AudioReaderController {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
-    internal func saveCurrentPosition() {
-        guard let storyID = currentStoryID, storyID != 0 else { return }
-        savedPositions[storyID] = currentParagraphIndex
-        persistSavedPositions()
-    }
-
-    internal func loadSavedPositions() {
-        guard let raw = UserDefaults.standard.dictionary(forKey: savedPositionsKey) as? [String: Int] else { return }
-        var decoded: [Int: Int] = [:]
-        for (key, value) in raw {
-            if let storyID = Int(key) { decoded[storyID] = value }
-        }
-        savedPositions = decoded
-    }
-
-    internal func persistSavedPositions() {
-        let trimmed = savedPositions.count > 200
-            ? Dictionary(uniqueKeysWithValues: savedPositions.prefix(200).map { ($0.key, $0.value) })
-            : savedPositions
-        let encoded = Dictionary(uniqueKeysWithValues: trimmed.map { (String($0.key), $0.value) })
-        UserDefaults.standard.set(encoded, forKey: savedPositionsKey)
-    }
-
     private func snappedWordOffset(in text: String, fraction: Double) -> Int {
         guard fraction > 0.05, !text.isEmpty else { return 0 }
-        let approx = Int(Double(text.utf16.count) * fraction)
-        guard let utf16Idx = text.utf16.index(text.utf16.startIndex, offsetBy: approx, limitedBy: text.utf16.endIndex),
-              let strIdx = utf16Idx.samePosition(in: text) else {
-            return 0
-        }
-        if let spaceIdx = text[strIdx...].firstIndex(where: \.isWhitespace) {
-            let nextIdx = text.index(after: spaceIdx)
-            if nextIdx < text.endIndex {
-                return text.utf16.distance(from: text.utf16.startIndex, to: nextIdx.samePosition(in: text.utf16) ?? text.utf16.startIndex)
+        let targetUTF16 = Int(Double(text.utf16.count) * min(max(fraction, 0.0), 1.0))
+        var bestStart = 0
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .byWords) { _, range, _, stop in
+            let startUTF16 = text.utf16.distance(
+                from: text.utf16.startIndex,
+                to: range.lowerBound.samePosition(in: text.utf16) ?? text.utf16.startIndex
+            )
+            if startUTF16 <= targetUTF16 {
+                bestStart = startUTF16
+            } else {
+                stop = true
             }
         }
-        return 0
+        return bestStart
     }
 }

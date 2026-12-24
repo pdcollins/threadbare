@@ -11,6 +11,7 @@ import SwiftSoup
 public enum ArticleHTMLSanitizer {
     private static let chromeSelectors: [String] = [
         "script", "style", "noscript", "template", "iframe", "object", "embed",
+        "meta", "base", "link", "applet", "frame", "frameset", "audio", "track", "math",
         "nav", "footer", "aside", "form", "button", "input", "select", "textarea", "label", "dialog", "menu",
         "svg", "canvas",
         "[hidden]", "[aria-hidden=true]",
@@ -36,16 +37,14 @@ public enum ArticleHTMLSanitizer {
         "code": ["class"]
     ]
 
-    private static let ignoredImageKeywords = [
-        "logo", "icon", "avatar", "badge", "emoji", "spinner", "loader",
-        "pixel", "spacer", "1x1", "favicon", "headshot", "profile-pic", "author-photo"
-    ]
+    private static let ignoredImagePattern = #"(?:^|[/._-])(logo|icon|avatar|badge|emoji|spinner|loader|pixel|spacer|1x1|favicon|headshot|profile-pic|author-photo)(?:[/._-]|$)"#
 
     /// Pre-cleans raw HTML before Readability or cleans Readability output into pure semantic article HTML.
     public static func cleanDocument(_ doc: Document, articleTitle: String) throws {
         for selector in chromeSelectors {
             _ = try? doc.select(selector).remove()
         }
+        try stripExternalVideoElements(in: doc)
         _ = try? doc.select("[class*=avatar] img, [class*=byline] img").remove()
         removeChromeByClassTokens(in: doc, keywords: chromeClassTokenKeywords)
         try stripAllNoiseAttributes(in: doc)
@@ -102,7 +101,7 @@ public enum ArticleHTMLSanitizer {
         guard data.count >= 1_024, data.count <= 18_000_000 else { return false }
 
         let fullPath = url.path.lowercased()
-        if ignoredImageKeywords.contains(where: { fullPath.contains($0) }) {
+        if fullPath.range(of: ignoredImagePattern, options: .regularExpression) != nil {
             return false
         }
 
@@ -147,30 +146,89 @@ public enum ArticleHTMLSanitizer {
     private static func stripAllNoiseAttributes(in doc: Document) throws {
         guard let body = doc.body() else { return }
         let preserved = Set(ArticleHTMLPreprocessor.preservedClasses)
-        let allElements = try body.getAllElements()
-        for element in allElements.array() {
-            let tag = element.tagName().lowercased()
-            let allowed = allowedAttributesByTag[tag] ?? []
-            guard let attrs = element.getAttributes() else { continue }
-            for attr in attrs.asList() {
-                let key = attr.getKey().lowercased()
-                if key == "class" {
-                    let kept = attr.getValue()
-                        .split(whereSeparator: \.isWhitespace)
-                        .map(String.init)
-                        .filter { preserved.contains($0) || (tag == "code" && $0.hasPrefix("language-")) }
-                    if kept.isEmpty {
-                        try element.removeAttr(attr.getKey())
-                    } else {
-                        try element.attr("class", kept.joined(separator: " "))
-                    }
-                    continue
-                }
-                if !allowed.contains(key) {
-                    try element.removeAttr(attr.getKey())
+        for element in try body.getAllElements().array() {
+            try sanitizeAttributes(on: element, preservedClasses: preserved)
+        }
+    }
+
+    private static func sanitizeAttributes(on element: Element, preservedClasses: Set<String>) throws {
+        let tag = element.tagName().lowercased()
+        let allowed = allowedAttributesByTag[tag] ?? []
+        guard let attrs = element.getAttributes() else { return }
+        for attr in attrs.asList() {
+            let key = attr.getKey().lowercased()
+            if key == "class" {
+                let kept = attr.getValue()
+                    .split(whereSeparator: \.isWhitespace)
+                    .map(String.init)
+                    .filter { preservedClasses.contains($0) || (tag == "code" && $0.hasPrefix("language-")) }
+                if kept.isEmpty { try element.removeAttr(attr.getKey()) } else { try element.attr("class", kept.joined(separator: " ")) }
+                continue
+            }
+            let invalidURLAttr = (key == "href" && !isSafeHref(attr.getValue()))
+                || ((key == "src" || key == "poster") && !isSafeMediaURL(attr.getValue()))
+            if !allowed.contains(key) || invalidURLAttr {
+                try element.removeAttr(attr.getKey())
+            }
+        }
+    }
+
+    /// Removes raw `<video>` / `<source>` elements referencing external network URLs so Reader mode
+    /// never leaks live third-party media requests (verified local videos are injected after sanitization).
+    private static func stripExternalVideoElements(in doc: Document) throws {
+        guard let body = doc.body() else { return }
+        for video in try body.select("video").array() {
+            let src = ((try? video.attr("src")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let sourceSrcs = ((try? video.select("source[src]").array()) ?? [])
+                .compactMap { try? $0.attr("src") }
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let allSrcs = ([src] + sourceSrcs).filter { !$0.isEmpty }
+            let hasOnlySafeLocal = !allSrcs.isEmpty && allSrcs.allSatisfy(isSafeLocalFilename)
+            if !hasOnlySafeLocal {
+                try? video.remove()
+            } else {
+                let poster = ((try? video.attr("poster")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !poster.isEmpty && !isSafeLocalFilename(poster) {
+                    _ = try? video.removeAttr("poster")
                 }
             }
         }
+    }
+
+    public static func isSafeHref(_ raw: String) -> Bool {
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .filter { !$0.isNewline && $0 != "\t" }
+        guard !cleaned.isEmpty else { return false }
+        if cleaned.hasPrefix("#") { return true }
+        guard let url = URL(string: cleaned), let scheme = url.scheme?.lowercased() else {
+            return false
+        }
+        return scheme == "http" || scheme == "https" || scheme == "mailto"
+    }
+
+    public static func isSafeMediaURL(_ raw: String) -> Bool {
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .filter { !$0.isNewline && $0 != "\t" }
+        guard !cleaned.isEmpty else { return false }
+        if isSafeLocalFilename(cleaned) { return true }
+        guard let url = URL(string: cleaned), let scheme = url.scheme?.lowercased() else {
+            return false
+        }
+        return scheme == "http" || scheme == "https"
+    }
+
+    private static func isSafeLocalFilename(_ value: String) -> Bool {
+        guard !value.isEmpty,
+              !value.contains(":"),
+              !value.hasPrefix("/"),
+              !value.hasPrefix("//"),
+              !value.contains(".."),
+              !value.contains("\\") else {
+            return false
+        }
+        return true
     }
 
     private static func removeDuplicateTitleHeading(in doc: Document, articleTitle: String) throws {
