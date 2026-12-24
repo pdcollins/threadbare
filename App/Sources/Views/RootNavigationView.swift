@@ -17,6 +17,11 @@ struct RootNavigationView: View {
     @State private var compactPath: [Story] = []
     @State private var isShowingComments = false
     @State private var showSettings = false
+    @State private var hasSystemVerticalBar = VerticalBarEdgeObserver.initialHasVerticalBar()
+
+    private var isStandardCompactPhone: Bool {
+        horizontalSizeClass == .compact && !hasSystemVerticalBar
+    }
 
     var body: some View {
         Group {
@@ -52,6 +57,11 @@ struct RootNavigationView: View {
                     }
                 }
             }
+        }
+        .environment(\.isStandardCompactPhone, isStandardCompactPhone)
+        .background {
+            VerticalBarEdgeObserver(hasVerticalBar: $hasSystemVerticalBar)
+                .frame(width: 0, height: 0)
         }
         .onChange(of: compactPath) { _, newPath in
             if horizontalSizeClass == .compact {
@@ -131,7 +141,23 @@ struct RootNavigationView: View {
 
     @ToolbarContentBuilder
     private var primaryFeedToolbar: some ToolbarContent {
-        if #available(iOS 27.0, *) {
+        if isStandardCompactPhone {
+            ToolbarItem(placement: .topBarTrailing) {
+                settingsButton
+            }
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItemGroup(placement: .bottomBar) {
+                audioPlaybackToggleButton
+                BulkDownloadToolbarButton(
+                    bulkBox: container.stageAnimator.bulkBox,
+                    defaultCount: container.downloadSettings.storiesPerSync,
+                    processingSymbolName: container.processingSymbolName,
+                    onDownload: { container.triggerFlightPackDownload(count: $0) },
+                    onCancel: { container.cancelFlightPackDownload() }
+                )
+            }
+        } else if #available(iOS 27.0, *) {
             ToolbarItemGroup(placement: .primaryAction) {
                 settingsButton
                 audioPlaybackToggleButton

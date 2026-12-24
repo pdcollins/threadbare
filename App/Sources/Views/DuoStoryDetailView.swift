@@ -15,6 +15,7 @@ struct DuoStoryDetailView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.isStandardCompactPhone) private var isStandardCompactPhone
 
     @AppStorage("commentsPaneSide") private var commentsSideRaw: String = CommentsPaneSide.trailing.rawValue
     @State private var containerSize: CGSize = .zero
@@ -93,9 +94,13 @@ struct DuoStoryDetailView: View {
                 .opacity(story.url != nil ? 1 : 0)
                 .allowsHitTesting(story.url != nil)
             }
-            primaryArticleToolbarItems
-            ToolbarItemGroup(placement: .secondaryAction) {
-                secondaryArticleMenuItems
+            if isStandardCompactPhone {
+                standardPhoneArticleBottomToolbar
+            } else {
+                primaryArticleToolbarItems
+                ToolbarItemGroup(placement: .secondaryAction) {
+                    secondaryArticleMenuItems
+                }
             }
         }
         .userActivity("\(Bundle.main.bundleIdentifier ?? "com.example.threadbare").viewStory") { activity in
@@ -214,20 +219,29 @@ struct DuoStoryDetailView: View {
 
 private extension DuoStoryDetailView {
     @ToolbarContentBuilder
+    var standardPhoneArticleBottomToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .bottomBar) {
+            commentsToggleControl; Spacer(); listenToolbarButton; Spacer(); shareToolbarMenu; Spacer()
+            Menu {
+                if story.url != nil, readerMode != .pdf {
+                    Button { readerMode = readerMode == .reader ? .webArchive : .reader } label: {
+                        Label(readerMode == .reader ? "Switch to Web View" : "Switch to Reader View",
+                              systemImage: readerMode == .reader ? "globe" : "doc.plaintext")
+                    }.disabled(!effectiveHasWebArchive)
+                    Divider()
+                }
+                secondaryArticleMenuItems
+            } label: { Label("More", systemImage: "ellipsis.circle") }
+        }
+    }
+
+    @ToolbarContentBuilder
     var primaryArticleToolbarItems: some ToolbarContent {
         if #available(iOS 27.0, *) {
-            ToolbarItemGroup(placement: .primaryAction) {
-                commentsToggleControl
-                listenToolbarButton
-                shareToolbarMenu
-            }
-            .visibilityPriority(.high)
+            ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
+                .visibilityPriority(.high)
         } else {
-            ToolbarItemGroup(placement: .primaryAction) {
-                commentsToggleControl
-                listenToolbarButton
-                shareToolbarMenu
-            }
+            ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
         }
     }
 
@@ -278,31 +292,20 @@ private extension DuoStoryDetailView {
     var secondaryArticleMenuItems: some View {
         Button { showThemeSheet = true } label: { Label("Typography & Theme", systemImage: "textformat.size") }
         Button { showHighlightSheet = true } label: { Label("Highlight", systemImage: "highlighter") }
-
         Divider()
-
         if let articleURL = story.url {
             Button { openURL(articleURL) } label: { Label("Open Link in Browser", systemImage: "safari") }
         }
-        Button { openURL(story.hackerNewsWebURL) } label: {
-            Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square")
-        }
+        Button { openURL(story.hackerNewsWebURL) } label: { Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square") }
     }
 
     func exportAsBook() async {
         let activeArch = resolvedArchive
         let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
-        if let pdfPath = activeArch?.pdfPath {
-            sharePayload = ShareSheetPayload(items: [dir.appendingPathComponent(pdfPath)])
-            return
-        }
+        if let pdfPath = activeArch?.pdfPath { sharePayload = ShareSheetPayload(items: [dir.appendingPathComponent(pdfPath)]); return }
         let html = activeArch?.readerHTMLPath.flatMap { try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) }
-            ?? story.textHTML
-            ?? "<p>Offline article</p>"
-        if let epubURL = try? EPUBBuilder().buildEPUB(
-            story: story, articleHTML: html, comments: comments,
-            mediaDirectory: dir, outputDirectory: FileManager.default.temporaryDirectory
-        ) {
+            ?? story.textHTML ?? "<p>Offline article</p>"
+        if let epubURL = try? EPUBBuilder().buildEPUB(story: story, articleHTML: html, comments: comments, mediaDirectory: dir, outputDirectory: FileManager.default.temporaryDirectory) {
             sharePayload = ShareSheetPayload(items: [epubURL])
         }
     }
@@ -381,10 +384,7 @@ private extension DuoStoryDetailView {
         isRefreshingComments = true
         commentsRefreshTask = Task {
             defer { if story.id == targetStoryID { isRefreshingComments = false } }
-            if let fresh = try? await container.algolia.fetchCommentTree(
-                storyID: targetStoryID,
-                maxComments: container.downloadSettings.maxCommentsPerStory
-            ), !fresh.isEmpty {
+            if let fresh = try? await container.algolia.fetchCommentTree(storyID: targetStoryID, maxComments: container.downloadSettings.maxCommentsPerStory), !fresh.isEmpty {
                 guard !Task.isCancelled else { return }
                 if story.id == targetStoryID { comments = fresh }
                 try? await container.repository.ensureStoryExists(story)

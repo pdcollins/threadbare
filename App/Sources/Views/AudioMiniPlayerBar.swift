@@ -5,6 +5,7 @@ struct AudioMiniPlayerBar: View {
     @Environment(AppContainer.self) private var container
     @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isStandardCompactPhone) private var isStandardCompactPhone
     @State private var showVoicePicker = false
     @State private var isQueueExpanded = false
     @State private var queueEditMode: EditMode = .inactive
@@ -111,7 +112,7 @@ struct AudioMiniPlayerBar: View {
         .shadow(color: .black.opacity(0.24), radius: 16, x: 0, y: 6)
         .frame(maxWidth: 560)
         .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .padding(.bottom, isStandardCompactPhone ? 58 : 8)
         .frame(maxWidth: .infinity)
     }
 

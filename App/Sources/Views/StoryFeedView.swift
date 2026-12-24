@@ -20,6 +20,7 @@ struct StoryFeedView: View {
     @Environment(AppContainer.self) private var container
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isStandardCompactPhone) private var isStandardCompactPhone
     @State private var stories: [Story] = []
     @State private var readingMinutesByStoryID: [Int: Int] = [:]
     @State private var searchTask: Task<Void, Never>?
@@ -54,18 +55,11 @@ struct StoryFeedView: View {
                     if filterMode == .all && searchText.trimmingCharacters(in: .whitespaces).isEmpty && container.isOnline && hasMorePages && !displayedStories.isEmpty {
                         HStack {
                             Spacer()
-                            if isLoadingMore {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Color.clear.frame(height: 1)
-                            }
+                            if isLoadingMore { ProgressView().controlSize(.small) } else { Color.clear.frame(height: 1) }
                             Spacer()
                         }
                         .listRowSeparator(.hidden)
-                        .onAppear {
-                            Task { await loadNextPage() }
-                        }
+                        .onAppear { Task { await loadNextPage() } }
                     }
                 }
                 .listStyle(.plain)
@@ -83,17 +77,13 @@ struct StoryFeedView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .searchable(text: $searchText, prompt: "Search")
         .toolbar {
-            if !isSplitSidebar {
+            if isStandardCompactPhone {
+                ToolbarItem(placement: .topBarLeading) { feedTitleMenu(showChevron: true) }
+            } else if !isSplitSidebar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
-                        Picker("Feed", selection: $selectedFeed) {
-                            ForEach(FeedType.allCases) { feed in
-                                Text(feed.displayName).tag(feed)
-                            }
-                        }
-                    } label: {
-                        Label(selectedFeed.displayName, systemImage: "line.3.horizontal.decrease.circle")
-                    }
+                        Picker("Feed", selection: $selectedFeed) { ForEach(FeedType.allCases) { Text($0.displayName).tag($0) } }
+                    } label: { Label(selectedFeed.displayName, systemImage: "line.3.horizontal.decrease.circle") }
                 }
             }
         }
@@ -216,7 +206,11 @@ private extension StoryFeedView {
     @ViewBuilder
     func feedHeaderBar(scrollProxy: ScrollViewProxy) -> some View {
         let onRetapActive = { scrollToTop(using: scrollProxy) }
-        if isSplitSidebar {
+        if isStandardCompactPhone {
+            FeedFilterSegmentedControl(selection: $filterMode, namespace: filterPillNamespace, reduceMotion: reduceMotion, onRetapActive: onRetapActive)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+        } else if isSplitSidebar {
             VStack(alignment: .leading, spacing: 8) {
                 feedTitleMenu(showChevron: true)
                 FeedFilterSegmentedControl(selection: $filterMode, namespace: filterPillNamespace, reduceMotion: reduceMotion, onRetapActive: onRetapActive)
