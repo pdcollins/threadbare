@@ -173,12 +173,13 @@ extension OfflineHTMLWebView {
                   let baseDir = currentBaseDirectory else { return }
             let trimmed = src.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.hasPrefix("/"), !trimmed.contains(".."), !trimmed.contains(":") else { return }
-            let canonicalBase = baseDir.standardizedFileURL.path
-            let basePrefix = canonicalBase.hasSuffix("/") ? canonicalBase : canonicalBase + "/"
-            let fileURL = baseDir.appendingPathComponent(trimmed).standardizedFileURL
+            let resolvedBase = baseDir.resolvingSymlinksInPath().standardized
+            let basePrefix = resolvedBase.path.hasSuffix("/") ? resolvedBase.path : resolvedBase.path + "/"
+            let fileURL = resolvedBase.appendingPathComponent(trimmed).standardized
             guard fileURL.path.hasPrefix(basePrefix),
                   Self.allowedLightboxExtensions.contains(fileURL.pathExtension.lowercased()),
-                  FileManager.default.fileExists(atPath: fileURL.path) else { return }
+                  FileManager.default.fileExists(atPath: fileURL.path),
+                  fileURL.resolvingSymlinksInPath().standardized.path.hasPrefix(basePrefix) else { return }
             onImageTapped?(ExpandedImageItem(fileURL: fileURL, altText: dict["alt"], caption: dict["caption"]))
         }
     }
@@ -279,7 +280,7 @@ extension OfflineHTMLWebView.Coordinator: WKNavigationDelegate {
         // Allow same-document `#anchor` jumps inside local Reader HTML, block all other schemes (`javascript:`, `data:`, external `file://`).
         if scheme == "file",
            let currentRenderedFileURL,
-           url.standardizedFileURL.path == currentRenderedFileURL.standardizedFileURL.path,
+           url.resolvingSymlinksInPath().standardized.path == currentRenderedFileURL.resolvingSymlinksInPath().standardized.path,
            url.fragment != nil {
             return .allow
         }

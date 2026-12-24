@@ -200,6 +200,8 @@ struct DuoStoryDetailView: View {
             activeDetailStoryBox.currentID = newID
             commentsRefreshTask?.cancel(); isRefreshingComments = false; sharePayload = nil
             showFindBar = false; findController.clear()
+            isPortraitExpanded = false
+            targetCommentID = nil
             targetHighlightQuote = nil
             syncInitialReaderMode()
             applyPendingNavigationIfMatching()

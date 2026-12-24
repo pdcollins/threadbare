@@ -1,6 +1,9 @@
 import Foundation
 import HNCore
 import OfflineStorage
+import os
+
+private let syncLog = Logger(subsystem: "com.threadbare.archiver", category: "OfflineSync")
 
 struct StagedStoryItem: Sendable {
     let story: Story
@@ -30,7 +33,7 @@ extension OfflineSyncCoordinator {
                 mutedDomains: settings.mutedDomains,
                 limit: feedRefreshLimit
             )) ?? []
-            let localPending = local.filter { !$0.offlineStatus.isAvailableOffline }
+            let localPending = local.filter { !$0.offlineStatus.isAvailableOffline && $0.offlineStatus != .downloading }
             if localPending.count >= settings.storiesPerSync || local.count >= feedRefreshLimit {
                 targets.append(contentsOf: localPending)
             } else {
@@ -43,7 +46,10 @@ extension OfflineSyncCoordinator {
                 let mutedSet = Set(settings.mutedDomains.map { $0.lowercased() })
                 let filtered = fetched.filter { story in
                     let isMuted = story.domain.map { mutedSet.contains($0.lowercased()) } ?? false
-                    return !isMuted && (!settings.hideReadStories || !story.isRead) && !story.offlineStatus.isAvailableOffline
+                    return !isMuted
+                        && (!settings.hideReadStories || !story.isRead)
+                        && !story.offlineStatus.isAvailableOffline
+                        && story.offlineStatus != .downloading
                 }
                 targets.append(contentsOf: filtered)
             }
@@ -276,7 +282,6 @@ extension OfflineSyncCoordinator {
             let outcome = try await archiver.fetchRawURL(
                 articleURL, storyID: story.id, fallbackTitle: story.title, settings: settings
             )
-            guard !Task.isCancelled else { return (false, false) }
             switch outcome {
             case .stagedHTML:
                 try? await repository.updateOfflineStatus(storyID: story.id, status: .stagedPendingProcessing)
@@ -286,12 +291,14 @@ extension OfflineSyncCoordinator {
                 await onStoryArchived?(story, archive)
                 return (false, true)
             case .unavailable(let status):
-                try? await repository.updateOfflineStatus(storyID: story.id, status: status)
+                guard !Task.isCancelled else { return (false, false) }
+                _ = try? await repository.updateOfflineStatusIfUnarchived(storyID: story.id, status: status)
                 return (false, false)
             }
         } catch {
             if !Task.isCancelled {
-                try? await repository.updateOfflineStatus(storyID: story.id, status: .failed)
+                syncLog.error("Failed staging story \(story.id): \(error.localizedDescription, privacy: .public)")
+                _ = try? await repository.updateOfflineStatusIfUnarchived(storyID: story.id, status: .failed)
             }
             return (false, false)
         }
@@ -350,6 +357,11 @@ extension OfflineSyncCoordinator {
 
         if item.hasStagedPrimary {
             if Task.isCancelled { return .paused }
+            if !archiver.hasStagedRawPayload(storyID: item.story.id),
+               (try? await repository.fetchArchive(storyID: item.story.id)) != nil {
+                _ = try? await repository.updateOfflineStatusIfUnarchived(storyID: item.story.id, status: .failed)
+                return .succeeded
+            }
             await fileStore.beginProtecting(storyID: item.story.id)
             defer { Task { await fileStore.endProtecting(storyID: item.story.id) } }
             if let (archive, status) = try? await archiver.processStagedArticleOffline(
@@ -369,8 +381,8 @@ extension OfflineSyncCoordinator {
                 try? await repository.updateOfflineStatus(storyID: item.story.id, status: .stagedPendingProcessing)
                 return .paused
             }
-            try? await repository.updateOfflineStatus(storyID: item.story.id, status: .failed)
-            return .failed
+            let resolved = (try? await repository.updateOfflineStatusIfUnarchived(storyID: item.story.id, status: .failed)) ?? .failed
+            return resolved != .failed && resolved != .commentsOnlyPaywalled ? .succeeded : .failed
         }
 
         if item.story.url == nil {

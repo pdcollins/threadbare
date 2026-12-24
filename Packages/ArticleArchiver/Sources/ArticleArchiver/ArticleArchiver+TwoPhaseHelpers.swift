@@ -62,14 +62,15 @@ extension ArticleArchiver {
     }
 
     private func filterCachedImagesOffline(in doc: Document, directory: URL) async {
-        let canonicalDir = directory.standardizedFileURL.path
-        let dirPrefix = canonicalDir.hasSuffix("/") ? canonicalDir : canonicalDir + "/"
+        let resolvedDir = directory.resolvingSymlinksInPath().standardized
+        let dirPrefix = resolvedDir.path.hasSuffix("/") ? resolvedDir.path : resolvedDir.path + "/"
         let images = Array((try? doc.select("img").array().prefix(8)) ?? [])
         for img in images {
             guard let src = try? img.attr("src"), !src.isEmpty else { continue }
-            let fileURL = directory.appendingPathComponent(src).standardizedFileURL
+            let fileURL = resolvedDir.appendingPathComponent(src).standardized
             guard fileURL.path.hasPrefix(dirPrefix),
-                  FileManager.default.fileExists(atPath: fileURL.path) else { continue }
+                  FileManager.default.fileExists(atPath: fileURL.path),
+                  fileURL.resolvingSymlinksInPath().standardized.path.hasPrefix(dirPrefix) else { continue }
             let verdict = await ArticleIntelligenceCleaner.classifyAndDescribeImage(
                 at: fileURL,
                 existingAlt: try? img.attr("alt")

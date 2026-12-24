@@ -183,8 +183,8 @@ public struct EPUBBuilder: Sendable {
             return []
         }
 
-        let canonicalRoot = mediaDirectory.standardizedFileURL.path
-        let rootPrefix = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
+        let resolvedRoot = mediaDirectory.resolvingSymlinksInPath().standardized
+        let rootPrefix = resolvedRoot.path.hasSuffix("/") ? resolvedRoot.path : resolvedRoot.path + "/"
         var items: [BundledMediaItem] = []
         var seen = Set<String>()
         for (index, img) in images.array().enumerated() {
@@ -199,8 +199,10 @@ public struct EPUBBuilder: Sendable {
             let decodedPath = trimmed.removingPercentEncoding ?? trimmed
             guard !Self.reservedEPUBEntries.contains(decodedPath.lowercased()),
                   seen.insert(decodedPath).inserted else { continue }
-            let fileURL = mediaDirectory.appendingPathComponent(decodedPath).standardizedFileURL
+            let fileURL = resolvedRoot.appendingPathComponent(decodedPath).standardized
             guard fileURL.path.hasPrefix(rootPrefix),
+                  FileManager.default.fileExists(atPath: fileURL.path),
+                  fileURL.resolvingSymlinksInPath().standardized.path.hasPrefix(rootPrefix),
                   let data = try? Data(contentsOf: fileURL) else { continue }
             items.append(BundledMediaItem(
                 id: "img-\(index)",

@@ -63,13 +63,17 @@ extension ArticleReaderView {
             } else {
                 expectedStatus = .readerCached
             }
-            if !story.offlineStatus.isAvailableOffline || (story.offlineStatus == .webArchiveCached && expectedStatus == .webArchiveOnly) {
+            let persistedStatus = (try? await container.repository.fetchStory(id: targetStoryID))?.offlineStatus ?? story.offlineStatus
+            currentStatus = expectedStatus
+            let isActivelyRedownloading = persistedStatus == .downloading && container.inFlightStoryTasks[targetStoryID] != nil
+            if persistedStatus != expectedStatus && !isActivelyRedownloading {
                 try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: expectedStatus)
                 container.notifyLibraryChanged()
             }
         } else if story.url == nil {
             checkedStoryID = targetStoryID
-            if !story.offlineStatus.isAvailableOffline {
+            let persistedStatus = (try? await container.repository.fetchStory(id: targetStoryID))?.offlineStatus ?? story.offlineStatus
+            if !persistedStatus.isAvailableOffline {
                 try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: .readerCached)
                 container.notifyLibraryChanged()
             }
@@ -79,6 +83,17 @@ extension ArticleReaderView {
     }
 
     func resolveMissingArchive(targetStoryID: Int) async {
+        if archive == nil, let inFlight = container.inFlightStoryTasks[targetStoryID] {
+            await inFlight.value
+            guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
+            let fetched = try? await container.repository.fetchArchive(storyID: targetStoryID)
+            let dir = container.fileStore.storyDirectoryURL(for: targetStoryID)
+            if let fetched, Self.archiveHasLocalFile(fetched, in: dir, allowPlainTextFallback: !container.isOnline) {
+                archive = fetched
+                selectDefaultViewMode(for: fetched)
+                await syncLoadedStoryStatus(validArchive: fetched, targetStoryID: targetStoryID)
+            }
+        }
         var didAttemptStagedProcessing = false
         if archive == nil, container.archiver.hasStagedRawPayload(storyID: targetStoryID) {
             didAttemptStagedProcessing = true
@@ -121,6 +136,8 @@ extension ArticleReaderView {
               Self.archiveHasLocalFile(freshlyCached, in: dir, allowPlainTextFallback: !container.isOnline) else { return }
         guard archive?.storyID != story.id || archive?.archivedAt != freshlyCached.archivedAt else { return }
         archive = freshlyCached; storyDirectory = dir; selectDefaultViewMode(for: freshlyCached); checkedStoryID = story.id
+        let targetID = story.id
+        Task { await syncLoadedStoryStatus(validArchive: freshlyCached, targetStoryID: targetID) }
     }
 
     func refreshEmbeddedArchives() async {
@@ -175,13 +192,15 @@ extension ArticleReaderView {
         archive = Self.archiveHasLocalFile(fetchedArchive, in: dir) ? fetchedArchive : nil
         storyDirectory = dir
         selectDefaultViewMode(for: archive)
-        if archive == nil {
+        if let validArchive = archive {
+            await syncLoadedStoryStatus(validArchive: validArchive, targetStoryID: targetStoryID)
+        } else {
             if !container.isOnline { downloadFailedOffline = true }
             let isStillInProgress = currentStatus == .downloading || currentStatus == .stagedPendingProcessing
             if !isStillInProgress && currentStatus != .failed && currentStatus != .commentsOnlyPaywalled {
-                currentStatus = .failed
                 try? await container.repository.ensureStoryExists(story)
-                try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: .failed)
+                let resolved = (try? await container.repository.updateOfflineStatusIfUnarchived(storyID: targetStoryID, status: .failed)) ?? .failed
+                currentStatus = resolved
                 container.notifyLibraryChanged()
             }
         }

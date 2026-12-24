@@ -128,7 +128,8 @@ public actor OfflineSyncCoordinator {
         ) else {
             if !Task.isCancelled {
                 await archiver.discardStagedManifest(storyID: story.id)
-                try? await repository.updateOfflineStatus(storyID: story.id, status: .failed)
+                let resolved = (try? await repository.updateOfflineStatusIfUnarchived(storyID: story.id, status: .failed)) ?? .failed
+                return resolved == .failed ? nil : resolved
             }
             return nil
         }
@@ -137,7 +138,7 @@ public actor OfflineSyncCoordinator {
         }
         guard let archive else {
             if !Task.isCancelled {
-                try? await repository.updateOfflineStatus(storyID: story.id, status: .failed)
+                return (try? await repository.updateOfflineStatusIfUnarchived(storyID: story.id, status: .failed)) ?? .failed
             }
             return .failed
         }

@@ -34,6 +34,7 @@ struct CommentTreeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var collapsedIDs: Set<Int> = []
     @State private var threadFilter = ""
+    @FocusState private var isFilterFocused: Bool
     @State private var visibleRowIDs: Set<Int> = []
     @State private var topInViewRowIDs: Set<Int> = []
     @State private var listTopGlobalY: CGFloat = 0
@@ -91,6 +92,7 @@ struct CommentTreeView: View {
                     }
                 }
                 .listStyle(.plain)
+                .id(story.id)
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { listTopGlobalY = $0 }
                 .scrollContentBackground(.hidden)
                 .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92), value: collapsedIDs)
@@ -112,6 +114,13 @@ struct CommentTreeView: View {
             .task(id: highlightScrollKey) {
                 await scrollToHighlightedIfNeeded(using: scrollProxy)
             }
+        }
+        .onChange(of: story.id) { _, _ in
+            threadFilter = ""
+            isFilterFocused = false
+            visibleRowIDs.removeAll()
+            topInViewRowIDs.removeAll()
+            collapsedIDs.removeAll()
         }
         .task(id: story.id) {
             collapsedIDs = (try? await container.repository.fetchCollapsedCommentIDs(for: story.id)) ?? []
@@ -143,17 +152,20 @@ struct CommentTreeView: View {
             Label("\(comments.count) Comments", systemImage: "bubble.left.and.bubble.right")
                 .font(.headline)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
             Spacer(minLength: 4)
             if canSwapSide, let onSwapSide {
                 Button(action: onSwapSide) {
-                    Label(
-                        commentsSide == .leading ? "Right" : "Left",
-                        systemImage: commentsSide == .leading ? "sidebar.right" : "sidebar.left"
-                    )
-                    .font(.subheadline.weight(.medium))
+                    Image(systemName: commentsSide == .leading ? "sidebar.right" : "sidebar.left")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                        .background(Color(.tertiarySystemFill), in: Circle())
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .accessibilityLabel(commentsSide == .leading ? "Move comments to right side" : "Move comments to left side")
+                .help(commentsSide == .leading ? "Move comments to right side" : "Move comments to left side")
             }
             if !topLevelComments.isEmpty {
                 Button { toggleCollapseAllTopLevel() } label: {
@@ -219,6 +231,7 @@ struct CommentTreeView: View {
                 TextField("Filter \(comments.count) comments", text: $threadFilter)
                     .textFieldStyle(.plain)
                     .font(.subheadline)
+                    .focused($isFilterFocused)
                 if !threadFilter.isEmpty {
                     Button { threadFilter = "" } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)

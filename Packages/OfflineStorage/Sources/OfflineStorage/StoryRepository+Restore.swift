@@ -161,19 +161,46 @@ public extension StoryRepository {
 
     /// Clears any stale `.downloading` rows left behind after a crash or cancelled sync,
     /// promoting any row that already has a staged `raw_manifest.json` on disk to `.stagedPendingProcessing`
-    /// so completed Phase 1 downloads are never lost.
+    /// and healing any story that already has a valid row in `archives` back to its true archived status.
     func repairStaleDownloadingStatuses(fileStore: ArchiveFileStore) async throws {
         let stagedIDs = Set(await fileStore.listStagedStoryIDs())
         try await database.dbPool.write { dbConn in
+            let archivedRows = try Row.fetchAll(
+                dbConn,
+                sql: "SELECT storyID, readerHTMLPath, webArchivePath, pdfPath FROM archives"
+            )
+            var archivedStatusByID: [Int: OfflineStatus] = [:]
+            for row in archivedRows {
+                let id: Int = row["storyID"]
+                archivedStatusByID[id] = Self.resolvedArchiveStatus(
+                    pdfPath: row["pdfPath"],
+                    readerHTMLPath: row["readerHTMLPath"],
+                    webArchivePath: row["webArchivePath"]
+                )
+            }
+
             let staleIDs = try Int.fetchAll(dbConn, sql: "SELECT id FROM stories WHERE offlineStatus = 'downloading'")
             for id in staleIDs {
-                let nextStatus: OfflineStatus = stagedIDs.contains(id) ? .stagedPendingProcessing : .notDownloaded
+                let nextStatus: OfflineStatus = archivedStatusByID[id]
+                    ?? (stagedIDs.contains(id) ? .stagedPendingProcessing : .notDownloaded)
                 try dbConn.execute(sql: "UPDATE stories SET offlineStatus = ? WHERE id = ?", arguments: [nextStatus.rawValue, id])
             }
-            for id in stagedIDs {
+            for id in stagedIDs where archivedStatusByID[id] == nil {
                 try dbConn.execute(
                     sql: "UPDATE stories SET offlineStatus = 'stagedPendingProcessing' WHERE id = ? AND offlineStatus IN ('notDownloaded', 'failed')",
                     arguments: [id]
+                )
+            }
+            // Heal any story whose status drifted to failed/unarchived despite having a readable archive row.
+            for (id, expectedStatus) in archivedStatusByID where expectedStatus != .webArchiveOnly {
+                try dbConn.execute(
+                    sql: """
+                        UPDATE stories
+                        SET offlineStatus = ?
+                        WHERE id = ?
+                          AND offlineStatus IN ('notDownloaded', 'failed', 'commentsOnlyPaywalled', 'webArchiveOnly')
+                        """,
+                    arguments: [expectedStatus.rawValue, id]
                 )
             }
         }

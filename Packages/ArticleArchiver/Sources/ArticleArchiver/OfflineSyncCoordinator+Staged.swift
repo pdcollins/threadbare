@@ -178,8 +178,8 @@ private extension OfflineSyncCoordinator {
         let storyID = request.storyID
         guard let manifest = await archiver.loadStagedManifest(storyID: storyID) else {
             await archiver.discardStagedManifest(storyID: storyID)
-            try? await repository.updateOfflineStatus(storyID: storyID, status: .failed)
-            return .failed
+            let resolved = (try? await repository.updateOfflineStatusIfUnarchived(storyID: storyID, status: .failed)) ?? .failed
+            return resolved != .failed && resolved != .commentsOnlyPaywalled ? .succeeded : .failed
         }
         let story = try? await repository.fetchStory(id: storyID)
         let displayTitle = story?.title ?? manifest.fallbackTitle
@@ -236,8 +236,8 @@ private extension OfflineSyncCoordinator {
         }
         if Task.isCancelled { return .paused }
         await archiver.discardStagedManifest(storyID: storyID)
-        try? await repository.updateOfflineStatus(storyID: storyID, status: .failed)
-        return .failed
+        let resolved = (try? await repository.updateOfflineStatusIfUnarchived(storyID: storyID, status: .failed)) ?? .failed
+        return resolved != .failed && resolved != .commentsOnlyPaywalled ? .succeeded : .failed
     }
 
     func reportDownloadOnlyFinish(

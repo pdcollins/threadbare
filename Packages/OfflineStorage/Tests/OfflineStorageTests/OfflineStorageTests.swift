@@ -363,3 +363,67 @@ private func makeTempStore() throws -> TempStore {
     local.prune(olderThan: Date(timeIntervalSinceNow: -30 * 86_400))
     #expect(local.unbookmarkedIDs[999] == nil)
 }
+
+@Test func archiveFileStoreWritesUnderPrivateSymlinkedContainerAndRejectsTraversal() async throws {
+    // Physical iOS containers live under `/private/var/mobile/...` where `standardizedFileURL`
+    // strips `/private` on existing directories but keeps `/private` on non-existent target files.
+    let baseDir = URL(fileURLWithPath: "/private/tmp/ThreadbarePrivatePrefixTest-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: baseDir) }
+
+    let fileStore = try ArchiveFileStore(baseDirectory: baseDir)
+    let rawURL = try await fileStore.writeFile(Data("<html>hello</html>".utf8), storyID: 777, filename: "raw.html")
+    #expect(FileManager.default.fileExists(atPath: rawURL.path))
+
+    let nestedURL = try await fileStore.writeFile(Data("img".utf8), storyID: 777, filename: "media/img_0.png")
+    #expect(FileManager.default.fileExists(atPath: nestedURL.path))
+    #expect(await fileStore.totalDiskUsageBytes() > 0)
+
+    await #expect(throws: (any Error).self) {
+        _ = try await fileStore.writeFile(Data("nope".utf8), storyID: 777, filename: "../escape.txt")
+    }
+    await #expect(throws: (any Error).self) {
+        _ = try await fileStore.writeFile(Data("nope".utf8), storyID: 777, filename: "/etc/passwd")
+    }
+}
+
+@Test func updateOfflineStatusIfUnarchivedPreservesExistingArchiveAndRepairsDrift() async throws {
+    let store = try makeTempStore(); defer { try? FileManager.default.removeItem(at: store.directory) }
+    let (repo, fileStore) = (store.repository, store.fileStore)
+
+    let archivedStory = Story(id: 801, title: "GitHub Repo", url: URL(string: "https://github.com/org/repo"), author: "dev", score: 42, commentCount: 3, createdAt: .now)
+    let unarchivedStory = Story(id: 802, title: "Broken Link", url: URL(string: "https://example.invalid/404"), author: "dev", score: 5, commentCount: 0, createdAt: .now)
+    try await repo.upsertStories([archivedStory, unarchivedStory], for: .top)
+
+    try await repo.saveArchive(
+        ArchivedArticle(
+            storyID: 801,
+            sourceURL: archivedStory.url!,
+            extractedTitle: "org/repo",
+            readerHTMLPath: "reader.html",
+            plainText: "README body",
+            estimatedReadingMinutes: 2,
+            byteSize: 128
+        ),
+        status: .readerCached
+    )
+
+    // A stale/racing task reporting `.failed` or `.commentsOnlyPaywalled` must NOT overwrite the valid archive.
+    let preservedAfterFail = try await repo.updateOfflineStatusIfUnarchived(storyID: 801, status: .failed)
+    #expect(preservedAfterFail == .readerCached)
+    #expect(try await repo.fetchStory(id: 801)?.offlineStatus == .readerCached)
+
+    let preservedAfterPaywall = try await repo.updateOfflineStatusIfUnarchived(storyID: 801, status: .commentsOnlyPaywalled)
+    #expect(preservedAfterPaywall == .readerCached)
+    #expect(try await repo.fetchStory(id: 801)?.offlineStatus == .readerCached)
+
+    // Unarchived stories still transition to `.failed` as expected.
+    let unarchivedResult = try await repo.updateOfflineStatusIfUnarchived(storyID: 802, status: .failed)
+    #expect(unarchivedResult == .failed)
+    #expect(try await repo.fetchStory(id: 802)?.offlineStatus == .failed)
+
+    // `repairStaleDownloadingStatuses` heals a drifted `.failed` status back to `.readerCached` when an archive row exists.
+    try await repo.updateOfflineStatus(storyID: 801, status: .failed)
+    try await repo.repairStaleDownloadingStatuses(fileStore: fileStore)
+    #expect(try await repo.fetchStory(id: 801)?.offlineStatus == .readerCached)
+}

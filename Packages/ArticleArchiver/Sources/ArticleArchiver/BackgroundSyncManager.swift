@@ -35,6 +35,7 @@ public final class BackgroundSyncManager: Sendable {
     public let processingIdentifier: String
     public let flightPackIdentifier: String
     private let registrationLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+    private let flightPackRegistrationLock = OSAllocatedUnfairLock<Bool>(initialState: false)
 
     public init(bundleIdentifier: String) {
         self.refreshIdentifier = "\(bundleIdentifier).refresh"
@@ -73,6 +74,13 @@ public final class BackgroundSyncManager: Sendable {
     public func registerFlightPackTask(
         onFlightPack: @escaping @Sendable (BGContinuedProcessingTask) -> Void
     ) {
+        let shouldRegister = flightPackRegistrationLock.withLock { registered -> Bool in
+            guard !registered else { return false }
+            registered = true
+            return true
+        }
+        guard shouldRegister else { return }
+
         BGTaskScheduler.shared.register(forTaskWithIdentifier: flightPackIdentifier, using: nil) { task in
             guard let continuedTask = task as? BGContinuedProcessingTask else {
                 task.setTaskCompleted(success: false)

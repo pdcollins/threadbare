@@ -98,23 +98,35 @@ public extension AppContainer {
 
     private func downloadAndCompleteQueuedStory(_ story: Story, placeholderID: UUID, dir: URL) async {
         if story.url != nil {
-            var interactiveSettings = await MainActor.run { self.downloadSettings }
-            interactiveSettings.wifiOnly = false
-            interactiveSettings.respectLowDataMode = false
-            interactiveSettings.includeComments = true
-            _ = try? await syncCoordinator.archiveSingleStory(story, settings: interactiveSettings) { stage in
-                await MainActor.run {
-                    self.stageAnimator.reportStage(stage, for: story.id)
-                    let label = (stage == .downloadedPendingProcessing || { if case .processing = stage { return true }; return false }())
-                        ? "Processing..."
-                        : "Downloading..."
-                    self.audioReader.updateQueuedItemStatus(id: placeholderID, status: label)
+            let storyTask = await MainActor.run { () -> Task<Void, Never> in
+                if let existing = self.inFlightStoryTasks[story.id] {
+                    return existing
                 }
+                var interactiveSettings = self.downloadSettings
+                interactiveSettings.wifiOnly = false
+                interactiveSettings.respectLowDataMode = false
+                interactiveSettings.includeComments = true
+                let task = Task.detached(priority: .utility) { [weak self] in
+                    guard let self else { return }
+                    _ = try? await self.syncCoordinator.archiveSingleStory(story, settings: interactiveSettings) { stage in
+                        await MainActor.run {
+                            self.stageAnimator.reportStage(stage, for: story.id)
+                            let label = (stage == .downloadedPendingProcessing || { if case .processing = stage { return true }; return false }())
+                                ? "Processing..."
+                                : "Downloading..."
+                            self.audioReader.updateQueuedItemStatus(id: placeholderID, status: label)
+                        }
+                    }
+                    await MainActor.run {
+                        self.inFlightStoryTasks.removeValue(forKey: story.id)
+                        self.stageAnimator.reportCompleted(for: story.id)
+                        self.scheduleLibraryRefresh()
+                    }
+                }
+                self.inFlightStoryTasks[story.id] = task
+                return task
             }
-            await MainActor.run {
-                self.stageAnimator.reportCompleted(for: story.id)
-                self.scheduleLibraryRefresh()
-            }
+            await storyTask.value
         }
         let fetched = try? await repository.fetchArchive(storyID: story.id)
         let resolvedText = fetched?.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -151,24 +163,33 @@ public extension AppContainer {
                 in: feed,
                 settings: settings
             ) else { return }
-            let stillIdle = await MainActor.run {
-                self.activeSyncProgress == nil && self.stageAnimator.currentStage(for: nextStory.id) == nil
-            }
-            guard !Task.isCancelled, stillIdle else { return }
-
-            await MainActor.run {
+            let prefetchStoryTask: Task<Void, Never>? = await MainActor.run {
+                guard !Task.isCancelled,
+                      self.activeSyncProgress == nil,
+                      self.stageAnimator.currentStage(for: nextStory.id) == nil,
+                      self.inFlightStoryTasks[nextStory.id] == nil,
+                      !(self.activeFlightPackRunID != nil && self.activeBatchTrackedStoryIDs.contains(nextStory.id)) else {
+                    return nil
+                }
                 self.stageAnimator.reportStage(.downloading(progress: 0.25), for: nextStory.id)
-            }
-            defer {
-                Task { @MainActor in
-                    self.stageAnimator.reportCompleted(for: nextStory.id)
-                    self.scheduleLibraryRefresh()
+                let task = Task.detached(priority: .utility) { [weak self] in
+                    guard let self else { return }
+                    _ = try? await self.syncCoordinator.archiveSingleStory(nextStory, settings: settings) { stage in
+                        await MainActor.run {
+                            self.stageAnimator.reportStage(stage, for: nextStory.id)
+                        }
+                    }
+                    await MainActor.run {
+                        self.inFlightStoryTasks.removeValue(forKey: nextStory.id)
+                        self.stageAnimator.reportCompleted(for: nextStory.id)
+                        self.scheduleLibraryRefresh()
+                    }
                 }
+                self.inFlightStoryTasks[nextStory.id] = task
+                return task
             }
-            _ = try? await self.syncCoordinator.archiveSingleStory(nextStory, settings: settings) { stage in
-                await MainActor.run {
-                    self.stageAnimator.reportStage(stage, for: nextStory.id)
-                }
+            if let prefetchStoryTask {
+                await prefetchStoryTask.value
             }
         }
     }

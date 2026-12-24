@@ -34,14 +34,14 @@ public actor ArchiveFileStore {
             throw CocoaError(.fileWriteInvalidFileName)
         }
         let dir = try storyDirectory(for: storyID)
-        let canonicalDir = dir.standardizedFileURL.path
-        let dirPrefix = canonicalDir.hasSuffix("/") ? canonicalDir : canonicalDir + "/"
-        let target = dir.appendingPathComponent(trimmed).standardizedFileURL
+        let resolvedDir = dir.resolvingSymlinksInPath().standardized
+        let dirPrefix = resolvedDir.path.hasSuffix("/") ? resolvedDir.path : resolvedDir.path + "/"
+        let target = resolvedDir.appendingPathComponent(trimmed).standardized
         guard target.path.hasPrefix(dirPrefix) else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
-        let parentDir = target.deletingLastPathComponent()
-        if parentDir.standardizedFileURL != dir.standardizedFileURL {
+        let parentDir = target.deletingLastPathComponent().standardized
+        if parentDir.path != resolvedDir.path {
             try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
         }
         try data.write(to: target, options: .atomic)
