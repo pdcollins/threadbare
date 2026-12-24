@@ -158,6 +158,7 @@ private final class BlankPageLoadDelegate: NSObject, WKNavigationDelegate {
 
 /// Reuses a single offscreen `WKWebView` + precompiled content blocker rule list for WebArchive capture
 /// instead of cold-booting a new WebContent process on `@MainActor` for every article during bulk sync.
+/// Captures are strictly serialized so concurrent sync/prefetch tasks can never clobber each other's load.
 @MainActor
 internal final class WebArchiveCaptureHost {
     static let shared = WebArchiveCaptureHost()
@@ -166,8 +167,13 @@ internal final class WebArchiveCaptureHost {
     private var webViewPlain: WKWebView?
     private var cachedRuleList: WKContentRuleList?
     private var hasAttemptedRuleCompile = false
+    private var isCapturing = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
     func capture(url: URL, stripTrackers: Bool) async throws -> Data {
+        await acquireSlot()
+        defer { releaseSlot() }
+
         let webView = await ensureWebView(stripTrackers: stripTrackers)
         let delegate = NavigationCompletionDelegate()
         webView.navigationDelegate = delegate
@@ -177,10 +183,45 @@ internal final class WebArchiveCaptureHost {
             webView.navigationDelegate = nil
         }
         try await delegate.waitForLoad(timeoutSeconds: 15)
-        return try await withCheckedThrowingContinuation { continuation in
+
+        // Reject blank/failed navigations so we never persist an empty `.webarchive`.
+        guard let loadedURL = webView.url, loadedURL.absoluteString != "about:blank" else {
+            throw URLError(.cannotLoadFromNetwork)
+        }
+        let hasBody = (try? await webView.evaluateJavaScript(
+            "Boolean(document.body && (document.body.innerText.trim().length > 0 || document.querySelectorAll('img,video,svg,canvas').length > 0))"
+        ) as? Bool) ?? true
+        guard hasBody else {
+            throw URLError(.zeroByteResource)
+        }
+
+        let archiveData: Data = try await withCheckedThrowingContinuation { continuation in
             webView.createWebArchiveData { result in
                 continuation.resume(with: result)
             }
+        }
+        guard archiveData.count >= 512 else {
+            throw URLError(.zeroByteResource)
+        }
+        return archiveData
+    }
+
+    private func acquireSlot() async {
+        guard isCapturing else {
+            isCapturing = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    private func releaseSlot() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            isCapturing = false
         }
     }
 

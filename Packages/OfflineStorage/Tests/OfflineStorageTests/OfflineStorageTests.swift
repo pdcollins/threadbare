@@ -182,3 +182,29 @@ private func makeTempStore() throws -> TempStore {
     #expect(try await repo.fetchComments(for: 303).count == 1)
     #expect(await fileStore.totalDiskUsageBytes() <= 10_000)
 }
+
+@Test func protectedAndDownloadingFoldersSurviveBudgetEnforcement() async throws {
+    let store = try makeTempStore()
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let fileStore = store.fileStore
+    let repo = store.repository
+
+    let inFlightStory = Story(
+        id: 401, title: "Active Download", url: URL(string: "https://example.com/active"),
+        author: "a", score: 10, commentCount: 0, createdAt: .now, offlineStatus: .downloading
+    )
+    try await repo.upsertStories([inFlightStory], for: .top)
+    try await repo.updateOfflineStatus(storyID: 401, status: .downloading)
+
+    let payload = Data(repeating: 0x55, count: 4_096)
+    await fileStore.beginProtecting(storyID: 402)
+    let protectedURL = try await fileStore.writeFile(payload, storyID: 402, filename: "reader.html")
+    let downloadingURL = try await fileStore.writeFile(payload, storyID: 401, filename: "page.webarchive")
+
+    // Even with an aggressive 1 KB cap, neither the protected in-flight story nor the `.downloading` story is purged.
+    try await fileStore.enforceStorageBudget(maxBytes: 1_024, database: store.database)
+
+    #expect(FileManager.default.fileExists(atPath: protectedURL.path))
+    #expect(FileManager.default.fileExists(atPath: downloadingURL.path))
+    await fileStore.endProtecting(storyID: 402)
+}

@@ -65,6 +65,8 @@ extension ArticleArchiver {
         fallbackTitle: String,
         settings: DownloadSettings
     ) async throws -> RawFetchOutcome {
+        await fileStore.beginProtecting(storyID: storyID)
+        defer { Task { await fileStore.endProtecting(storyID: storyID) } }
         let url = URLSanitizer.sanitize(rawURL)
         if let specialized = await resolveSpecializedPayload(url: url, fallbackTitle: fallbackTitle, settings: settings) {
             return try await stageStructuredHTMLPayload(specialized, originalURL: url, storyID: storyID, settings: settings)
@@ -100,6 +102,8 @@ extension ArticleArchiver {
         settings: DownloadSettings,
         allowOnlineWebArchive: Bool = false
     ) async throws -> (ArchivedArticle?, OfflineStatus) {
+        await fileStore.beginProtecting(storyID: storyID)
+        defer { Task { await fileStore.endProtecting(storyID: storyID) } }
         guard let manifest = await loadStagedManifest(storyID: storyID) else { return (nil, .failed) }
         let dir = try await fileStore.storyDirectory(for: storyID)
         guard let rawData = try? Data(contentsOf: dir.appendingPathComponent(manifest.rawHTMLFilename)) else {
@@ -132,13 +136,13 @@ extension ArticleArchiver {
             return (nil, .failed)
         }
 
+        let header = manifest.skipReadability == true
+            ? NormalizedEditorialHeader(title: resolvedTitle, subtitle: manifest.presetExcerpt, author: manifest.presetByline)
+            : await resolveFinalHeader(rawTitle: resolvedTitle, readability: readabilityResult, plainText: plainText, settings: settings)
         let readerData = Data(finalized.cleanHTML.utf8)
         let readerFilename: String? = hasUsableReaderBody
             ? (try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")).lastPathComponent : nil
         cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: finalized.keptFilenames)
-        let header = manifest.skipReadability == true
-            ? NormalizedEditorialHeader(title: resolvedTitle, subtitle: manifest.presetExcerpt, author: manifest.presetByline)
-            : await resolveFinalHeader(rawTitle: resolvedTitle, readability: readabilityResult, plainText: plainText, settings: settings)
         let archived = ArchivedArticle(
             storyID: storyID, sourceURL: manifest.sourceURL, extractedTitle: header.title,
             byline: header.author, excerpt: header.subtitle, readerHTMLPath: readerFilename, webArchivePath: capture.filename,

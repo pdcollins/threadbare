@@ -2,104 +2,6 @@ import SwiftUI
 import UIKit
 import WebKit
 
-struct ReaderWebViewPoolKey: Hashable, Sendable {
-    let storyID: Int
-    let isWebArchive: Bool
-}
-
-/// Keeps a small LRU pool of warm `WKWebView` instances keyed by `(storyID, isWebArchive)` so:
-/// - Reader and Web views are 100% isolated (Web JS/archives can never bleed into or overwrite Reader).
-/// - Folding/unfolding iPhone Duo reparents the live rendered `WKWebView` on Frame 0 (zero black screen, preserves scroll).
-/// - Switching back and forth between recently read articles renders instantaneously with zero flash.
-@MainActor
-final class ReaderWebViewPool {
-    static let shared = ReaderWebViewPool()
-
-    final class Entry {
-        let webView: WKWebView
-        let coordinator: OfflineHTMLWebView.Coordinator
-
-        init(webView: WKWebView, coordinator: OfflineHTMLWebView.Coordinator) {
-            self.webView = webView
-            self.coordinator = coordinator
-        }
-    }
-
-    private var entries: [ReaderWebViewPoolKey: Entry] = [:]
-    private var accessOrder: [ReaderWebViewPoolKey] = []
-    private let maxEntries = 3
-    /// Tracks the currently visible `(storyID, mode)` across fold/unfold transitions so reparenting
-    /// the same open article stays instant, while cleared whenever switching stories or Reader/Web modes.
-    public var activeVisibleRenderKey: String?
-
-    func acquire(for key: ReaderWebViewPoolKey, makeEntry: () -> Entry) -> Entry {
-        if let existing = entries[key] { touch(key); return existing }
-        let created = makeEntry()
-        entries[key] = created; touch(key); evictIfNeeded()
-        return created
-    }
-
-    func invalidate(for storyID: Int) {
-        for isWebArchive in [false, true] {
-            let key = ReaderWebViewPoolKey(storyID: storyID, isWebArchive: isWebArchive)
-            if let removed = entries.removeValue(forKey: key) {
-                removed.webView.stopLoading()
-                removed.webView.removeFromSuperview()
-            }
-            accessOrder.removeAll { $0 == key }
-        }
-    }
-
-    private func touch(_ key: ReaderWebViewPoolKey) {
-        accessOrder.removeAll { $0 == key }
-        accessOrder.append(key)
-    }
-
-    private func evictIfNeeded() {
-        while accessOrder.count > maxEntries {
-            let oldest = accessOrder.removeFirst()
-            if let removed = entries.removeValue(forKey: oldest) {
-                removed.webView.removeFromSuperview()
-            }
-        }
-    }
-}
-
-/// Lightweight container that hosts and reparents a pooled `WKWebView` without tearing down WebContent.
-final class WebViewHostContainerView: UIView {
-    weak var hostedWebView: WKWebView?
-    var onReadyInWindow: (() -> Void)?
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window != nil && bounds.width > 0 { onReadyInWindow?() }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if window != nil && bounds.width > 0 { onReadyInWindow?() }
-    }
-
-    func attach(_ webView: WKWebView) {
-        guard hostedWebView !== webView || webView.superview !== self else { return }
-        for existing in subviews where existing !== webView {
-            existing.removeFromSuperview()
-        }
-        webView.removeFromSuperview()
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            webView.topAnchor.constraint(equalTo: topAnchor),
-            webView.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-        hostedWebView = webView
-        setNeedsLayout()
-        layoutIfNeeded()
-    }
-}
-
 /// Renders either:
 /// - Offline `.webarchive` files (full-page fidelity), OR
 /// - Local Reader Mode HTML via `loadFileURL(_:allowingReadAccessTo:)` so WebKit's sandboxed
@@ -109,7 +11,7 @@ final class WebViewHostContainerView: UIView {
 struct OfflineHTMLWebView: UIViewRepresentable {
     enum Content: Equatable {
         case readerHTML(html: String, baseDirectory: URL)
-        case webArchive(fileURL: URL, originalURL: URL)
+        case webArchive(fileURL: URL, originalURL: URL, revision: TimeInterval = 0)
     }
 
     let content: Content
@@ -202,10 +104,14 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         coordinator.lastContent = content
         coordinator.hasCompletedInitialPaint = false
         coordinator.fallbackHTML = nil
+        coordinator.didAttemptInlineFallback = false
+        coordinator.domReloadRetries = 0
 
         switch content {
         case let .readerHTML(html, baseDirectory):
             coordinator.currentBaseDirectory = baseDirectory
+            coordinator.currentWebArchiveURL = nil
+            coordinator.currentOriginalURL = nil
             coordinator.fallbackHTML = html
             let renderedURL = baseDirectory.appendingPathComponent("reader_rendered.html")
             coordinator.currentRenderedFileURL = renderedURL
@@ -214,18 +120,16 @@ struct OfflineHTMLWebView: UIViewRepresentable {
             if existing == data || (try? data.write(to: renderedURL, options: .atomic)) != nil {
                 webView.loadFileURL(renderedURL, allowingReadAccessTo: baseDirectory)
             } else {
+                coordinator.didAttemptInlineFallback = true
                 webView.loadHTMLString(html, baseURL: baseDirectory)
             }
-        case let .webArchive(fileURL, originalURL):
+        case let .webArchive(fileURL, originalURL, _):
             coordinator.currentBaseDirectory = nil
             coordinator.currentRenderedFileURL = nil
-            if let data = try? Data(contentsOf: fileURL) {
-                webView.load(
-                    data,
-                    mimeType: "application/x-webarchive",
-                    characterEncodingName: "utf-8",
-                    baseURL: originalURL
-                )
+            coordinator.currentWebArchiveURL = fileURL
+            coordinator.currentOriginalURL = originalURL
+            if let data = try? Data(contentsOf: fileURL), data.count >= 256 {
+                webView.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: originalURL)
             } else if let onFirstPaint = coordinator.onFirstPaint {
                 coordinator.hasCompletedInitialPaint = true
                 Task { @MainActor in onFirstPaint() }
@@ -235,16 +139,22 @@ struct OfflineHTMLWebView: UIViewRepresentable {
 
     /// Detects jetsamed / blank WebContent processes on pooled `WKWebView`s and reloads transparently.
     private static func verifyLiveDOMOrReload(_ content: Content, in webView: WKWebView, coordinator: Coordinator) {
-        guard !coordinator.isVerifyingDOM else { return }
+        guard !coordinator.isVerifyingDOM, coordinator.domReloadRetries < 2 else { return }
         coordinator.isVerifyingDOM = true
-        let probe = "Boolean(document.body && (document.body.innerText.trim().length > 0 || document.querySelectorAll('img,video').length > 0))"
+        let probe = "Boolean(document.body && (document.body.innerText.trim().length > 0 || document.querySelectorAll('img,video,svg,canvas').length > 0))"
         webView.evaluateJavaScript(probe) { result, error in
             Task { @MainActor in
                 coordinator.isVerifyingDOM = false
                 let hasContent = (result as? Bool) ?? false
                 if error != nil || !hasContent {
-                    coordinator.needsReloadOnAttach = true
-                    loadContentIfNeeded(content, into: webView, coordinator: coordinator)
+                    coordinator.domReloadRetries += 1
+                    if case let .readerHTML(html, baseDir) = content, !coordinator.didAttemptInlineFallback {
+                        coordinator.didAttemptInlineFallback = true
+                        webView.loadHTMLString(html, baseURL: baseDir)
+                    } else {
+                        coordinator.needsReloadOnAttach = true
+                        loadContentIfNeeded(content, into: webView, coordinator: coordinator)
+                    }
                 }
             }
         }
@@ -296,7 +206,9 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         webView.navigationDelegate = coordinator
         return webView
     }
+}
 
+extension OfflineHTMLWebView {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var lastContent: Content?
         var hasCompletedInitialPaint = false
@@ -304,8 +216,11 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         var isVerifyingDOM = false
         var currentBaseDirectory: URL?
         var currentRenderedFileURL: URL?
+        var currentWebArchiveURL: URL?
+        var currentOriginalURL: URL?
         var fallbackHTML: String?
         var didAttemptInlineFallback = false
+        var domReloadRetries = 0
         var processTerminateRetries = 0
         var unpooledEntry: ReaderWebViewPool.Entry?
         var onLinkTapped: ((URL) -> Void)?
@@ -331,7 +246,22 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        hasCompletedInitialPaint = true; didAttemptInlineFallback = false; processTerminateRetries = 0; onFirstPaint?()
+        if !didAttemptInlineFallback, let html = fallbackHTML {
+            let probe = "Boolean(document.body && (document.body.innerText.trim().length > 0 || document.querySelectorAll('img,video').length > 0))"
+            webView.evaluateJavaScript(probe) { [weak self, weak webView] result, _ in
+                Task { @MainActor in
+                    guard let self, let webView else { return }
+                    if (result as? Bool) == false, !self.didAttemptInlineFallback {
+                        self.didAttemptInlineFallback = true
+                        webView.loadHTMLString(html, baseURL: self.currentBaseDirectory)
+                        return
+                    }
+                    self.hasCompletedInitialPaint = true; self.processTerminateRetries = 0; self.onFirstPaint?()
+                }
+            }
+            return
+        }
+        hasCompletedInitialPaint = true; processTerminateRetries = 0; onFirstPaint?()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { recoverOrReveal(webView: webView, error: error) }
@@ -347,6 +277,9 @@ struct OfflineHTMLWebView: UIViewRepresentable {
                 webView.loadFileURL(fileURL, allowingReadAccessTo: baseDir)
             } else if let html = fallbackHTML {
                 webView.loadHTMLString(html, baseURL: currentBaseDirectory)
+            } else if let waURL = currentWebArchiveURL, let originalURL = currentOriginalURL,
+                      let data = try? Data(contentsOf: waURL), data.count >= 256 {
+                webView.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: originalURL)
             }
         }
 

@@ -6,6 +6,7 @@ import GRDB
 public actor ArchiveFileStore {
     private let rootURL: URL
     private let fileManager = FileManager.default
+    private var protectedStoryCounts: [Int: Int] = [:]
 
     public init(baseDirectory: URL) throws {
         self.rootURL = baseDirectory.appendingPathComponent("OfflineArchive", isDirectory: true)
@@ -31,6 +32,19 @@ public actor ArchiveFileStore {
         let target = dir.appendingPathComponent(filename)
         try data.write(to: target, options: .atomic)
         return target
+    }
+
+    public func beginProtecting(storyID: Int) {
+        protectedStoryCounts[storyID, default: 0] += 1
+    }
+
+    public func endProtecting(storyID: Int) {
+        guard let current = protectedStoryCounts[storyID] else { return }
+        if current <= 1 {
+            protectedStoryCounts.removeValue(forKey: storyID)
+        } else {
+            protectedStoryCounts[storyID] = current - 1
+        }
     }
 
     public func removeArchive(for storyID: Int) throws {
@@ -152,6 +166,7 @@ public actor ArchiveFileStore {
 
         for storyID in candidateIDs {
             guard currentBytes > maxBytes else { break }
+            guard protectedStoryCounts[storyID] == nil else { continue }
             let reclaimedBytes = directorySizeBytes(for: storyID)
             try removeArchive(for: storyID)
             try await database.dbPool.write { dbConn in
@@ -173,13 +188,17 @@ public actor ArchiveFileStore {
             options: [.skipsHiddenFiles]
         ) else { return }
 
-        let archivedIDs: Set<Int> = try await database.dbPool.read { dbConn in
-            Set(try Int.fetchAll(dbConn, sql: "SELECT storyID FROM archives"))
+        let activeOrArchivedIDs: Set<Int> = try await database.dbPool.read { dbConn in
+            let archived = try Int.fetchAll(dbConn, sql: "SELECT storyID FROM archives")
+            let downloading = try Int.fetchAll(dbConn, sql: "SELECT id FROM stories WHERE offlineStatus = 'downloading'")
+            return Set(archived).union(downloading)
         }
 
         let staleCutoff = Date(timeIntervalSinceNow: -3_600)
         for folder in folders {
-            guard let storyID = Int(folder.lastPathComponent), !archivedIDs.contains(storyID) else { continue }
+            guard let storyID = Int(folder.lastPathComponent),
+                  !activeOrArchivedIDs.contains(storyID),
+                  protectedStoryCounts[storyID] == nil else { continue }
             let manifestURL = folder.appendingPathComponent("raw_manifest.json")
             if fileManager.fileExists(atPath: manifestURL.path) {
                 let modified = (try? manifestURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)

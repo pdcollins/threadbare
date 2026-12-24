@@ -138,6 +138,8 @@ public actor ArticleArchiver {
         fallbackTitle: String,
         settings: DownloadSettings
     ) async throws -> (ArchivedArticle?, OfflineStatus) {
+        await fileStore.beginProtecting(storyID: storyID)
+        defer { Task { await fileStore.endProtecting(storyID: storyID) } }
         let url = URLSanitizer.sanitize(rawURL)
 
         if let specialized = await resolveSpecializedPayload(url: url, fallbackTitle: fallbackTitle, settings: settings) {

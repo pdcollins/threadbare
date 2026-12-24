@@ -176,7 +176,10 @@ struct StoryFeedView: View {
     @ViewBuilder
     private func storyContextMenu(for story: Story) -> some View {
         let shareURL = story.url ?? story.hackerNewsWebURL
-        Button { Task { await container.archiveStoryImmediately(story, force: true) } } label: {
+        Button {
+            ReaderWebViewPool.shared.invalidate(for: story.id)
+            Task { await container.archiveStoryImmediately(story, force: true) }
+        } label: {
             Label(story.offlineStatus.isAvailableOffline ? "Re-download Offline" : "Download for Offline", systemImage: "arrow.down.circle")
         }
         Button { Task { await toggleBookmark(story) } } label: {

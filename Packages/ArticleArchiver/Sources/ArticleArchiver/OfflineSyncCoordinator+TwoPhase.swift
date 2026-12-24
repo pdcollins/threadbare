@@ -271,6 +271,8 @@ extension OfflineSyncCoordinator {
         }
 
         if item.hasStagedPrimary {
+            await fileStore.beginProtecting(storyID: item.story.id)
+            defer { Task { await fileStore.endProtecting(storyID: item.story.id) } }
             if let (archive, status) = try? await archiver.processStagedArticleOffline(
                 storyID: item.story.id, settings: settings, allowOnlineWebArchive: allowWebArchive
             ), let archive {

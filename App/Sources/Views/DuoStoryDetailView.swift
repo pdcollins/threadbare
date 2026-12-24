@@ -36,7 +36,9 @@ struct DuoStoryDetailView: View {
     @State private var sharePayload: ShareSheetPayload?
 
     private var isLandscapeWide: Bool { containerSize.width > containerSize.height && containerSize.width >= 640 }
-    private var effectiveHasWebArchive: Bool { hasWebArchive || resolvedArchive?.webArchivePath != nil }
+    private var effectiveHasWebArchive: Bool {
+        hasWebArchive || ArticleReaderView.existingWebArchiveURL(for: resolvedArchive, in: storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)) != nil
+    }
 
     private var commentsSide: CommentsPaneSide {
         get { CommentsPaneSide(rawValue: commentsSideRaw) ?? .trailing }
@@ -118,14 +120,13 @@ struct DuoStoryDetailView: View {
         .onChange(of: archive?.storyID) { _, _ in reloadCachedCommentsIfNewer() }
         .onChange(of: container.pendingNavigationTarget) { _, _ in applyPendingNavigationIfMatching() }
         .onChange(of: story.id) { _, _ in
-            commentsRefreshTask?.cancel()
-            isRefreshingComments = false
-            sharePayload = nil
+            commentsRefreshTask?.cancel(); isRefreshingComments = false; sharePayload = nil
+            let dir = container.fileStore.storyDirectoryURL(for: story.id)
             let cached = container.repository.fetchArchiveSync(storyID: story.id)
-            archive = cached
-            storyDirectory = container.fileStore.storyDirectoryURL(for: story.id)
-            hasWebArchive = cached?.webArchivePath != nil
-            readerMode = cached?.pdfPath != nil ? .pdf : ((cached?.readerHTMLPath == nil && cached?.webArchivePath != nil) ? .webArchive : .reader)
+            archive = cached; storyDirectory = dir
+            let hasValidWeb = ArticleReaderView.existingWebArchiveURL(for: cached, in: dir) != nil
+            hasWebArchive = hasValidWeb
+            readerMode = cached?.pdfPath != nil ? .pdf : ((cached?.readerHTMLPath == nil && hasValidWeb) ? .webArchive : .reader)
             comments = container.repository.fetchCommentsSync(for: story.id)
         }
     }
