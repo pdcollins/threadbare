@@ -12,6 +12,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     enum Content: Equatable {
         case readerHTML(html: String, baseDirectory: URL)
         case webArchive(fileURL: URL, originalURL: URL, revision: TimeInterval = 0)
+        case liveURL(url: URL)
     }
 
     let content: Content
@@ -109,36 +110,41 @@ struct OfflineHTMLWebView: UIViewRepresentable {
 
         switch content {
         case let .readerHTML(html, baseDirectory):
-            coordinator.currentBaseDirectory = baseDirectory
-            coordinator.currentWebArchiveURL = nil
-            coordinator.currentOriginalURL = nil
-            coordinator.fallbackHTML = html
-            let renderedURL = baseDirectory.appendingPathComponent("reader_rendered.html")
-            coordinator.currentRenderedFileURL = renderedURL
-            let data = Data(html.utf8)
-            let existing = try? Data(contentsOf: renderedURL)
-            if existing == data || (try? data.write(to: renderedURL, options: .atomic)) != nil {
-                webView.loadFileURL(renderedURL, allowingReadAccessTo: baseDirectory)
-            } else {
-                coordinator.didAttemptInlineFallback = true
-                webView.loadHTMLString(html, baseURL: baseDirectory)
-            }
+            loadReaderHTML(html, baseDirectory: baseDirectory, into: webView, coordinator: coordinator)
         case let .webArchive(fileURL, originalURL, _):
-            coordinator.currentBaseDirectory = nil
-            coordinator.currentRenderedFileURL = nil
-            coordinator.currentWebArchiveURL = fileURL
-            coordinator.currentOriginalURL = originalURL
+            coordinator.currentBaseDirectory = nil; coordinator.currentRenderedFileURL = nil
+            coordinator.currentWebArchiveURL = fileURL; coordinator.currentOriginalURL = originalURL; coordinator.currentLiveURL = nil
             if let data = try? Data(contentsOf: fileURL), data.count >= 256 {
                 webView.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: originalURL)
             } else if let onFirstPaint = coordinator.onFirstPaint {
                 coordinator.hasCompletedInitialPaint = true
                 Task { @MainActor in onFirstPaint() }
             }
+        case let .liveURL(url):
+            coordinator.currentBaseDirectory = nil; coordinator.currentRenderedFileURL = nil
+            coordinator.currentWebArchiveURL = nil; coordinator.currentOriginalURL = nil; coordinator.currentLiveURL = url
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    private static func loadReaderHTML(_ html: String, baseDirectory: URL, into webView: WKWebView, coordinator: Coordinator) {
+        coordinator.currentBaseDirectory = baseDirectory; coordinator.currentWebArchiveURL = nil
+        coordinator.currentOriginalURL = nil; coordinator.currentLiveURL = nil; coordinator.fallbackHTML = html
+        let renderedURL = baseDirectory.appendingPathComponent("reader_rendered.html")
+        coordinator.currentRenderedFileURL = renderedURL
+        let data = Data(html.utf8)
+        let existing = try? Data(contentsOf: renderedURL)
+        if existing == data || (try? data.write(to: renderedURL, options: .atomic)) != nil {
+            webView.loadFileURL(renderedURL, allowingReadAccessTo: baseDirectory)
+        } else {
+            coordinator.didAttemptInlineFallback = true
+            webView.loadHTMLString(html, baseURL: baseDirectory)
         }
     }
 
     /// Detects jetsamed / blank WebContent processes on pooled `WKWebView`s and reloads transparently.
     private static func verifyLiveDOMOrReload(_ content: Content, in webView: WKWebView, coordinator: Coordinator) {
+        if case .liveURL = content { return }
         guard !coordinator.isVerifyingDOM, coordinator.domReloadRetries < 2 else { return }
         coordinator.isVerifyingDOM = true
         let probe = "Boolean(document.body && (document.body.innerText.trim().length > 0 || document.querySelectorAll('img,video,svg,canvas').length > 0))"
@@ -161,19 +167,23 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     }
 
     private func resolveEntry(fallbackCoordinator: Coordinator) -> ReaderWebViewPool.Entry {
-        let isWebArchive: Bool
-        if case .webArchive = content { isWebArchive = true } else { isWebArchive = false }
+        let slot: ReaderWebViewSlot
+        switch content {
+        case .readerHTML: slot = .reader
+        case .webArchive: slot = .webArchive
+        case .liveURL: slot = .liveWeb
+        }
         if let poolKey {
             return ReaderWebViewPool.shared.acquire(for: poolKey) {
                 let coordinator = Coordinator(onLinkTapped: onLinkTapped, onImageTapped: onImageTapped)
-                let webView = Self.makeWebView(coordinator: coordinator, isWebArchive: isWebArchive)
+                let webView = Self.makeWebView(coordinator: coordinator, slot: slot)
                 return ReaderWebViewPool.Entry(webView: webView, coordinator: coordinator)
             }
         }
         if let unpooled = fallbackCoordinator.unpooledEntry {
             return unpooled
         }
-        let webView = Self.makeWebView(coordinator: fallbackCoordinator, isWebArchive: isWebArchive)
+        let webView = Self.makeWebView(coordinator: fallbackCoordinator, slot: slot)
         let entry = ReaderWebViewPool.Entry(webView: webView, coordinator: fallbackCoordinator)
         fallbackCoordinator.unpooledEntry = entry
         return entry
@@ -184,24 +194,27 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         webView.scrollView.backgroundColor = color
     }
 
-    private static func makeWebView(coordinator: Coordinator, isWebArchive: Bool) -> WKWebView {
+    private static func makeWebView(coordinator: Coordinator, slot: ReaderWebViewSlot) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = .all
-        if isWebArchive {
+        switch slot {
+        case .webArchive:
             // Keep offline WebArchives static so archived anti-adblock overlays/redirects cannot hijack the page.
             config.defaultWebpagePreferences.allowsContentJavaScript = false
-        } else {
+        case .reader:
             config.userContentController.add(WeakMessageHandler(delegate: coordinator), name: imageTapHandlerName)
             config.userContentController.addUserScript(
                 WKUserScript(source: imageTapScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
             )
+        case .liveWeb:
+            config.defaultWebpagePreferences.allowsContentJavaScript = true
         }
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
+        webView.isOpaque = slot == .liveWeb
+        webView.backgroundColor = slot == .liveWeb ? .systemBackground : .clear
+        webView.scrollView.backgroundColor = slot == .liveWeb ? .systemBackground : .clear
         webView.allowsBackForwardNavigationGestures = false
         webView.navigationDelegate = coordinator
         return webView
@@ -218,6 +231,7 @@ extension OfflineHTMLWebView {
         var currentRenderedFileURL: URL?
         var currentWebArchiveURL: URL?
         var currentOriginalURL: URL?
+        var currentLiveURL: URL?
         var fallbackHTML: String?
         var didAttemptInlineFallback = false
         var domReloadRetries = 0
@@ -243,6 +257,12 @@ extension OfflineHTMLWebView {
             guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         let item = ExpandedImageItem(fileURL: fileURL, altText: dict["alt"], caption: dict["caption"])
         onImageTapped?(item)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if currentLiveURL != nil {
+            onFirstPaint?()
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -280,6 +300,8 @@ extension OfflineHTMLWebView {
             } else if let waURL = currentWebArchiveURL, let originalURL = currentOriginalURL,
                       let data = try? Data(contentsOf: waURL), data.count >= 256 {
                 webView.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: originalURL)
+            } else if let liveURL = currentLiveURL {
+                webView.load(URLRequest(url: liveURL))
             }
         }
 

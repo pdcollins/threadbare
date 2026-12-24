@@ -1,9 +1,15 @@
 import UIKit
 import WebKit
 
+enum ReaderWebViewSlot: Hashable, Sendable, CaseIterable {
+    case reader
+    case webArchive
+    case liveWeb
+}
+
 struct ReaderWebViewPoolKey: Hashable, Sendable {
     let storyID: Int
-    let isWebArchive: Bool
+    let slot: ReaderWebViewSlot
 }
 
 /// Keeps a small LRU pool of warm `WKWebView` instances keyed by `(storyID, isWebArchive)` so:
@@ -38,9 +44,10 @@ final class ReaderWebViewPool {
         return created
     }
 
-    func invalidate(for storyID: Int) {
-        for isWebArchive in [false, true] {
-            let key = ReaderWebViewPoolKey(storyID: storyID, isWebArchive: isWebArchive)
+    func invalidate(for storyID: Int, includeLiveWeb: Bool = false) {
+        let slots: [ReaderWebViewSlot] = includeLiveWeb ? ReaderWebViewSlot.allCases : [.reader, .webArchive]
+        for slot in slots {
+            let key = ReaderWebViewPoolKey(storyID: storyID, slot: slot)
             if let removed = entries.removeValue(forKey: key) {
                 removed.webView.stopLoading()
                 removed.webView.removeFromSuperview()

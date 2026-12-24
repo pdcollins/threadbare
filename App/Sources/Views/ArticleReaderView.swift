@@ -33,6 +33,8 @@ struct ArticleReaderView: View {
     @State private var expandedImage: ExpandedImageItem?
     @State private var embeddedLinks: [URL] = []
     @State private var embeddedArchives: [URL: ArchivedArticle] = [:]
+    @State private var liveWebStoryID: Int?
+    @State private var dismissedReadyPillStoryID: Int?
 
     init(
         story: Story, viewMode: Binding<ReaderDisplayMode>, hasWebArchive: Binding<Bool>,
@@ -43,13 +45,6 @@ struct ArticleReaderView: View {
         let initialKey = "\(story.id)-\(viewMode.wrappedValue.rawValue)"
         let isSameUnfold = ReaderWebViewPool.shared.activeVisibleRenderKey == initialKey
         self._visibleRenderKey = State(initialValue: isSameUnfold ? initialKey : nil)
-    }
-
-    static func existingWebArchiveURL(for archive: ArchivedArticle?, in dir: URL) -> URL? {
-        guard let waPath = archive?.webArchivePath else { return nil }
-        let fileURL = dir.appendingPathComponent(waPath)
-        guard let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size >= 256 else { return nil }
-        return fileURL
     }
 
     private var activeArchive: ArchivedArticle? {
@@ -70,7 +65,11 @@ struct ArticleReaderView: View {
     private var stageBox: StoryStageBox { container.stageAnimator.box(for: story.id) }
     private var currentRenderKey: String { "\(story.id)-\(viewMode.rawValue)" }
     private var isAwaitingFadeIn: Bool { visibleRenderKey != currentRenderKey && viewMode != .pdf }
-    private var fadeInWatchdogKey: String { "\(currentRenderKey)-\(activeArchive?.archivedAt.timeIntervalSince1970 ?? 0)" }
+    private var isShowingLiveWeb: Bool {
+        viewMode == .webArchive && story.url != nil && activeArchive?.pdfPath == nil
+            && (liveWebStoryID == story.id || (activeArchive == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline)))
+    }
+    private var fadeInWatchdogKey: String { "\(currentRenderKey)-\(activeArchive?.archivedAt.timeIntervalSince1970 ?? 0)-\(isShowingLiveWeb)" }
     private var isOversizedPDF: Bool { story.url?.pathExtension.lowercased() == "pdf" && currentStatus == .commentsOnlyPaywalled && activeArchive == nil }
 
     var body: some View {
@@ -94,14 +93,20 @@ struct ArticleReaderView: View {
         .fullScreenCover(item: $expandedImage) { ImageLightboxView(item: $0) }
         .task(id: story.id) { await loadOrDownloadOnTheFly() }
         .task(id: fadeInWatchdogKey) {
-            guard activeArchive != nil || story.url == nil else { return }
+            guard activeArchive != nil || story.url == nil || isShowingLiveWeb else { return }
             let targetKey = currentRenderKey
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, visibleRenderKey != targetKey, currentRenderKey == targetKey else { return }
             visibleRenderKey = targetKey; ReaderWebViewPool.shared.activeVisibleRenderKey = targetKey
         }
-        .onChange(of: story.id) { _, _ in if visibleRenderKey != currentRenderKey { visibleRenderKey = nil } }
-        .onChange(of: viewMode) { _, _ in if visibleRenderKey != currentRenderKey { visibleRenderKey = nil } }
+        .onChange(of: story.id) { _, _ in
+            if visibleRenderKey != currentRenderKey { visibleRenderKey = nil }
+            if liveWebStoryID != story.id { liveWebStoryID = nil }
+        }
+        .onChange(of: viewMode) { _, newMode in
+            if visibleRenderKey != currentRenderKey { visibleRenderKey = nil }
+            if newMode == .reader && activeArchive != nil { liveWebStoryID = nil }
+        }
         .onChange(of: container.libraryRevision) { _, _ in reloadCachedArchiveIfAvailable() }
         .onChange(of: stageBox.stage) { _, newStage in if newStage == nil { reloadCachedArchiveIfAvailable() } }
     }
@@ -109,11 +114,23 @@ struct ArticleReaderView: View {
     @ViewBuilder
     private var readerBody: some View {
         let resolvedArchive = activeArchive
-        let isStillLoading = resolvedArchive == nil
+        let showLiveWeb = isShowingLiveWeb
+        let isStillLoading = !showLiveWeb && resolvedArchive == nil
             && (isDownloading || stageBox.stage != nil || (checkedStoryID != story.id && story.url != nil))
 
-        ZStack {
-            if let resolvedArchive {
+        ZStack(alignment: .bottom) {
+            if showLiveWeb, let articleURL = story.url {
+                OfflineHTMLWebView(
+                    content: .liveURL(url: articleURL), poolKey: ReaderWebViewPoolKey(storyID: story.id, slot: .liveWeb),
+                    backgroundColor: themeBackgroundUIColor, onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted(for: currentRenderKey) }
+                ).opacity(isAwaitingFadeIn ? 0 : 1)
+                if dismissedReadyPillStoryID != story.id, resolvedArchive != nil || isDownloading || stageBox.stage != nil {
+                    LiveWebPreviewPill(
+                        isReaderReady: resolvedArchive != nil, statusText: loadingStatusText,
+                        onSwitchToReader: { liveWebStoryID = nil; viewMode = .reader }, onDismiss: { dismissedReadyPillStoryID = story.id }
+                    ).padding(.bottom, 16).transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            } else if let resolvedArchive {
                 renderedArchiveView(resolvedArchive)
                     .opacity(isAwaitingFadeIn ? 0 : 1)
             } else if let selfText = story.textHTML, !selfText.isEmpty {
@@ -168,7 +185,7 @@ struct ArticleReaderView: View {
             if let waURL = Self.existingWebArchiveURL(for: resolvedArchive, in: dir) {
                 OfflineHTMLWebView(
                     content: .webArchive(fileURL: waURL, originalURL: resolvedArchive.sourceURL, revision: resolvedArchive.archivedAt.timeIntervalSince1970),
-                    poolKey: ReaderWebViewPoolKey(storyID: story.id, isWebArchive: true), backgroundColor: themeBackgroundUIColor,
+                    poolKey: ReaderWebViewPoolKey(storyID: story.id, slot: .webArchive), backgroundColor: themeBackgroundUIColor,
                     onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted(for: currentRenderKey) }
                 )
             } else { renderedReaderArchive(resolvedArchive, dir: dir) }
@@ -193,7 +210,7 @@ private extension ArticleReaderView {
         } else if let waURL = Self.existingWebArchiveURL(for: resolvedArchive, in: dir) {
             OfflineHTMLWebView(
                 content: .webArchive(fileURL: waURL, originalURL: resolvedArchive.sourceURL, revision: resolvedArchive.archivedAt.timeIntervalSince1970),
-                poolKey: ReaderWebViewPoolKey(storyID: story.id, isWebArchive: true), backgroundColor: themeBackgroundUIColor,
+                poolKey: ReaderWebViewPoolKey(storyID: story.id, slot: .webArchive), backgroundColor: themeBackgroundUIColor,
                 onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted(for: currentRenderKey) }
             )
         } else {
@@ -215,7 +232,7 @@ private extension ArticleReaderView {
             bodyHTML: bodyHTML
         )
         return OfflineHTMLWebView(
-            content: .readerHTML(html: styled, baseDirectory: dir), poolKey: ReaderWebViewPoolKey(storyID: story.id, isWebArchive: false),
+            content: .readerHTML(html: styled, baseDirectory: dir), poolKey: ReaderWebViewPoolKey(storyID: story.id, slot: .reader),
             backgroundColor: themeBackgroundUIColor, onLinkTapped: { handleReaderLinkTap($0) },
             onImageTapped: { expandedImage = $0 }, onFirstPaint: { markPainted(for: currentRenderKey) }
         )
@@ -227,7 +244,7 @@ private extension ArticleReaderView {
             bodyHTML: selfText
         )
         return OfflineHTMLWebView(
-            content: .readerHTML(html: styled, baseDirectory: activeDirectory), poolKey: ReaderWebViewPoolKey(storyID: story.id, isWebArchive: false),
+            content: .readerHTML(html: styled, baseDirectory: activeDirectory), poolKey: ReaderWebViewPoolKey(storyID: story.id, slot: .reader),
             backgroundColor: themeBackgroundUIColor, onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted(for: currentRenderKey) }
         )
     }
@@ -252,7 +269,14 @@ private extension ArticleReaderView {
         let validArchive = Self.archiveHasLocalFile(syncArchive, in: dir, allowPlainTextFallback: !container.isOnline) ? syncArchive : nil
         archive = validArchive
         storyDirectory = dir
-        selectDefaultViewMode(for: validArchive)
+        if validArchive == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline) {
+            liveWebStoryID = targetStoryID
+            hasWebArchive = true
+            viewMode = .webArchive
+        } else {
+            liveWebStoryID = nil
+            selectDefaultViewMode(for: validArchive)
+        }
         await syncLoadedStoryStatus(validArchive: validArchive, targetStoryID: targetStoryID)
 
         await refreshEmbeddedArchives()
@@ -285,27 +309,18 @@ private extension ArticleReaderView {
     }
 
     func resolveMissingArchive(targetStoryID: Int) async {
-        if archive == nil,
-           let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(story, settings: container.downloadSettings) {
+        if archive == nil, let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(story, settings: container.downloadSettings) {
             guard !Task.isCancelled, story.id == targetStoryID else { return }
-            currentStatus = offlineStatus
-            archive = try? await container.repository.fetchArchive(storyID: targetStoryID)
-            selectDefaultViewMode(for: archive)
-            container.notifyLibraryChanged()
+            currentStatus = offlineStatus; archive = try? await container.repository.fetchArchive(storyID: targetStoryID)
+            selectDefaultViewMode(for: archive); container.notifyLibraryChanged()
         }
         if archive == nil, let freshlyCached = try? await container.repository.fetchArchive(storyID: targetStoryID) {
             guard !Task.isCancelled, story.id == targetStoryID else { return }
-            let dir = container.fileStore.storyDirectoryURL(for: targetStoryID)
-            if Self.archiveHasLocalFile(freshlyCached, in: dir, allowPlainTextFallback: !container.isOnline) {
-                archive = freshlyCached
-                selectDefaultViewMode(for: freshlyCached)
+            if Self.archiveHasLocalFile(freshlyCached, in: container.fileStore.storyDirectoryURL(for: targetStoryID), allowPlainTextFallback: !container.isOnline) {
+                archive = freshlyCached; selectDefaultViewMode(for: freshlyCached)
             }
         }
-        if archive == nil, story.url != nil {
-            await downloadOnDemand()
-        } else if !embeddedLinks.isEmpty {
-            await prefetchMissingEmbeddedLinks()
-        }
+        if archive == nil, story.url != nil { await downloadOnDemand() } else if !embeddedLinks.isEmpty { await prefetchMissingEmbeddedLinks() }
     }
 
     func reloadCachedArchiveIfAvailable() {
@@ -313,16 +328,13 @@ private extension ArticleReaderView {
         guard let freshlyCached = container.repository.fetchArchiveSync(storyID: story.id),
               Self.archiveHasLocalFile(freshlyCached, in: dir, allowPlainTextFallback: !container.isOnline) else { return }
         guard archive?.storyID != story.id || archive?.archivedAt != freshlyCached.archivedAt else { return }
-        archive = freshlyCached; storyDirectory = dir
-        selectDefaultViewMode(for: freshlyCached); checkedStoryID = story.id
+        archive = freshlyCached; storyDirectory = dir; selectDefaultViewMode(for: freshlyCached); checkedStoryID = story.id
     }
 
     func refreshEmbeddedArchives() async {
         var found: [URL: ArchivedArticle] = [:]
         for link in embeddedLinks {
-            if let cached = try? await container.repository.fetchArchive(storyID: URLSanitizer.stableSyntheticID(for: link)) {
-                found[link] = cached
-            }
+            if let cached = try? await container.repository.fetchArchive(storyID: URLSanitizer.stableSyntheticID(for: link)) { found[link] = cached }
         }
         embeddedArchives = found
     }
@@ -331,8 +343,7 @@ private extension ArticleReaderView {
         guard embeddedArchives.count < embeddedLinks.count else { return }
         var settings = container.downloadSettings
         settings.wifiOnly = false; settings.respectLowDataMode = false; settings.includeComments = true
-        await container.syncCoordinator.archiveEmbeddedLinks(in: story, settings: settings)
-        await refreshEmbeddedArchives()
+        await container.syncCoordinator.archiveEmbeddedLinks(in: story, settings: settings); await refreshEmbeddedArchives()
     }
 
     func downloadOnDemand() async {
@@ -375,22 +386,12 @@ private extension ArticleReaderView {
         if let hnItemID = URLSanitizer.extractHackerNewsItemID(from: url) { container.navigateToStory(id: hnItemID, openComments: false) } else { openURL(url) }
     }
 
-    static func hasVisibleReaderContent(_ raw: String) -> Bool {
-        raw.contains("<img") || raw.contains("<video")
-            || raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines).count >= 15
-    }
-
-    static func archiveHasLocalFile(_ archive: ArchivedArticle?, in dir: URL, allowPlainTextFallback: Bool = false) -> Bool {
-        guard let archive else { return false }
-        let fileManager = FileManager.default
-        if let pdf = archive.pdfPath, fileManager.fileExists(atPath: dir.appendingPathComponent(pdf).path) { return true }
-        if existingWebArchiveURL(for: archive, in: dir) != nil { return true }
-        if let reader = archive.readerHTMLPath, let html = try? String(contentsOf: dir.appendingPathComponent(reader), encoding: .utf8), hasVisibleReaderContent(html) { return true }
-        return allowPlainTextFallback && !archive.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     func selectDefaultViewMode(for resolved: ArchivedArticle?) {
         let hasValidWeb = Self.existingWebArchiveURL(for: resolved, in: activeDirectory) != nil
+        if liveWebStoryID == story.id && viewMode == .webArchive && resolved?.pdfPath == nil {
+            hasWebArchive = hasValidWeb || Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline)
+            return
+        }
         hasWebArchive = hasValidWeb
         if resolved?.pdfPath != nil { viewMode = .pdf } else if resolved?.readerHTMLPath != nil { viewMode = .reader } else { viewMode = hasValidWeb ? .webArchive : .reader }
     }

@@ -37,7 +37,10 @@ struct DuoStoryDetailView: View {
 
     private var isLandscapeWide: Bool { containerSize.width > containerSize.height && containerSize.width >= 640 }
     private var effectiveHasWebArchive: Bool {
-        hasWebArchive || ArticleReaderView.existingWebArchiveURL(for: resolvedArchive, in: storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)) != nil
+        let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
+        if hasWebArchive || ArticleReaderView.existingWebArchiveURL(for: resolvedArchive, in: dir) != nil { return true }
+        return !ArticleReaderView.archiveHasLocalFile(resolvedArchive, in: dir)
+            && ArticleReaderView.canShowLiveWebPreview(for: story, isOnline: container.isOnline)
     }
 
     private var commentsSide: CommentsPaneSide {
@@ -119,16 +122,25 @@ struct DuoStoryDetailView: View {
         .onChange(of: container.libraryRevision) { _, _ in reloadCachedCommentsIfNewer() }
         .onChange(of: archive?.storyID) { _, _ in reloadCachedCommentsIfNewer() }
         .onChange(of: container.pendingNavigationTarget) { _, _ in applyPendingNavigationIfMatching() }
+        .onAppear { syncInitialReaderMode() }
         .onChange(of: story.id) { _, _ in
             commentsRefreshTask?.cancel(); isRefreshingComments = false; sharePayload = nil
-            let dir = container.fileStore.storyDirectoryURL(for: story.id)
-            let cached = container.repository.fetchArchiveSync(storyID: story.id)
-            archive = cached; storyDirectory = dir
-            let hasValidWeb = ArticleReaderView.existingWebArchiveURL(for: cached, in: dir) != nil
-            hasWebArchive = hasValidWeb
-            readerMode = cached?.pdfPath != nil ? .pdf : ((cached?.readerHTMLPath == nil && hasValidWeb) ? .webArchive : .reader)
+            syncInitialReaderMode()
             comments = container.repository.fetchCommentsSync(for: story.id)
         }
+    }
+
+    private func syncInitialReaderMode() {
+        let dir = container.fileStore.storyDirectoryURL(for: story.id)
+        let cached = container.repository.fetchArchiveSync(storyID: story.id)
+        archive = cached; storyDirectory = dir
+        let hasValidWeb = ArticleReaderView.existingWebArchiveURL(for: cached, in: dir) != nil
+        if ArticleReaderView.archiveHasLocalFile(cached, in: dir) {
+            hasWebArchive = hasValidWeb
+            readerMode = cached?.pdfPath != nil ? .pdf : ((cached?.readerHTMLPath == nil && hasValidWeb) ? .webArchive : .reader)
+        } else if ArticleReaderView.canShowLiveWebPreview(for: story, isOnline: container.isOnline) {
+            hasWebArchive = true; readerMode = .webArchive
+        } else { hasWebArchive = false; readerMode = .reader }
     }
 
     private func landscapeFloatingDrawer(width: CGFloat, containerWidth: CGFloat) -> some View {
@@ -145,8 +157,7 @@ struct DuoStoryDetailView: View {
             onAddToQueue: { enqueueCommentsForListening() }, onSwapSide: { swapCommentsSide() },
             onClose: { dismissComments() }, headerDragGesture: AnyGesture(headerSwipeDismissGesture.map { _ in () })
         )
-        .frame(width: effectiveWidth)
-        .background(Color(.secondarySystemBackground))
+        .frame(width: effectiveWidth).background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
         .shadow(color: .black.opacity(isShowingComments ? 0.38 : 0), radius: 22, x: 0, y: 8)
@@ -154,8 +165,7 @@ struct DuoStoryDetailView: View {
         .padding(.leading, commentsSide == .leading ? leadingClearance : 0)
         .padding(.trailing, commentsSide == .trailing ? trailingClearance : 0)
         .offset(x: isShowingComments ? headerDragOffset : hiddenOffset)
-        .allowsHitTesting(isShowingComments)
-        .accessibilityHidden(!isShowingComments)
+        .allowsHitTesting(isShowingComments).accessibilityHidden(!isShowingComments)
         .animation(reduceMotion ? nil : drawerAnim, value: isShowingComments)
         .animation(reduceMotion ? nil : .interactiveSpring(), value: headerDragOffset)
     }
@@ -180,8 +190,7 @@ struct DuoStoryDetailView: View {
         .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
         .shadow(color: .black.opacity(isShowingComments ? 0.36 : 0), radius: 20, x: 0, y: -4)
         .offset(y: isShowingComments ? max(-40, portraitDragOffset) : targetHeight + 120)
-        .allowsHitTesting(isShowingComments)
-        .accessibilityHidden(!isShowingComments)
+        .allowsHitTesting(isShowingComments).accessibilityHidden(!isShowingComments)
         .animation(reduceMotion ? nil : drawerAnim, value: isShowingComments)
         .animation(reduceMotion ? nil : openDrawerAnim, value: isPortraitExpanded)
         .animation(reduceMotion ? nil : .interactiveSpring(), value: portraitDragOffset)
@@ -200,20 +209,12 @@ struct DuoStoryDetailView: View {
         DragGesture(minimumDistance: 12)
             .updating($headerDragOffset) { value, state, _ in
                 let delta = value.translation.width
-                if commentsSide == .leading && delta < 0 {
-                    state = delta
-                } else if commentsSide == .trailing && delta > 0 {
-                    state = delta
-                }
+                if (commentsSide == .leading && delta < 0) || (commentsSide == .trailing && delta > 0) { state = delta }
             }
             .onEnded { value in
-                let delta = value.translation.width
-                let predicted = value.predictedEndTranslation.width
-                let shouldDismiss = (commentsSide == .leading && (delta < -80 || predicted < -140))
-                    || (commentsSide == .trailing && (delta > 80 || predicted > 140))
-                if shouldDismiss {
-                    dismissComments()
-                }
+                let delta = value.translation.width; let predicted = value.predictedEndTranslation.width
+                let shouldDismiss = (commentsSide == .leading && (delta < -80 || predicted < -140)) || (commentsSide == .trailing && (delta > 80 || predicted > 140))
+                if shouldDismiss { dismissComments() }
             }
     }
 }
