@@ -138,12 +138,19 @@ private struct StorySyncBadgeView: View {
         }
     }
 
+    private var isExtractionFailed: Bool {
+        offlineStatus == .failed || (offlineStatus == .commentsOnlyPaywalled && hasExternalURL && !isUnsupportedSource)
+    }
+
     private var transitionKey: Int {
         switch stageBox.stage {
-        case .downloading: 1
-        case .downloadedPendingProcessing: 2
-        case .processing: 3
-        case nil: hasReadableOfflineArticle ? 4 : (offlineStatus == .commentsOnlyPaywalled ? 5 : 0)
+        case .downloading: return 1
+        case .downloadedPendingProcessing: return 2
+        case .processing: return 3
+        case nil:
+            if hasReadableOfflineArticle { return 4 }
+            if offlineStatus == .commentsOnlyPaywalled && isUnsupportedSource { return 5 }
+            return isExtractionFailed ? 6 : 0
         }
     }
 
@@ -175,6 +182,17 @@ private struct StorySyncBadgeView: View {
                         .foregroundStyle(.secondary)
                         .transition(.scale(scale: 0.55).combined(with: .opacity))
                         .accessibilityLabel("Source not supported offline; comments saved")
+                } else if isExtractionFailed {
+                    Button(action: onQuickDownload) {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.system(size: 19))
+                            .foregroundStyle(.yellow)
+                            .frame(width: 30, height: 30)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .transition(.scale(scale: 0.55).combined(with: .opacity))
+                    .accessibilityLabel("Offline extraction failed, tap to retry")
                 } else {
                     Button(action: onQuickDownload) {
                         Image(systemName: "arrow.down.circle")

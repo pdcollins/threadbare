@@ -160,13 +160,14 @@ struct StoryFeedView: View {
 
     @ViewBuilder
     private func rowButton(for story: Story) -> some View {
+        let shouldForceRetry = story.offlineStatus == .failed || story.offlineStatus == .commentsOnlyPaywalled
         if isSplitSidebar {
             StoryRowView(
                 story: story,
                 readingMinutes: readingMinutesByStoryID[story.id],
                 stageBox: container.stageAnimator.box(for: story.id),
                 processingSymbolName: container.processingSymbolName,
-                onQuickDownload: { Task { await container.archiveStoryImmediately(story) } },
+                onQuickDownload: { Task { await container.archiveStoryImmediately(story, force: shouldForceRetry) } },
                 onSelectStory: { selectedStory = story }
             )
         } else {
@@ -176,7 +177,7 @@ struct StoryFeedView: View {
                     readingMinutes: readingMinutesByStoryID[story.id],
                     stageBox: container.stageAnimator.box(for: story.id),
                     processingSymbolName: container.processingSymbolName,
-                    onQuickDownload: { Task { await container.archiveStoryImmediately(story) } }
+                    onQuickDownload: { Task { await container.archiveStoryImmediately(story, force: shouldForceRetry) } }
                 )
             }
         }
