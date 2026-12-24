@@ -283,9 +283,13 @@ private struct BulkDownloadToolbarButton: View {
 
     var body: some View {
         Menu {
-            if bulkBox.stage != nil {
-                Button(role: .destructive, action: onCancel) {
-                    Label("Cancel Download", systemImage: "xmark.circle")
+            if let stage = bulkBox.stage {
+                if case .downloading = stage {
+                    Button(role: .destructive, action: onCancel) {
+                        Label("Cancel Download", systemImage: "xmark.circle")
+                    }
+                } else {
+                    Text("Processing Offline...")
                 }
             } else if case .checking = bulkBox.bulkFeedback {
                 Text("Checking Offline Posts...")

@@ -44,7 +44,9 @@ struct FlightPackProgressBannerView: View {
         return min(1, max(0, Double(progress.completed) / Double(progress.total)))
     }
 
-    private var isProcessing: Bool { progress.phase == .processing }
+    private var isProcessing: Bool {
+        progress.phase == .processing || progress.phase == .downloadedAwaitingForeground
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -60,14 +62,16 @@ struct FlightPackProgressBannerView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Button(action: onCancel) {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.subheadline)
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.secondary)
+                if !isProcessing {
+                    Button(action: onCancel) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel download")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Cancel download")
             }
             ProgressView(value: progressFraction)
                 .tint(isProcessing ? .blue : .orange)
