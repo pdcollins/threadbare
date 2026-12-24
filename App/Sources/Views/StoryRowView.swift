@@ -9,6 +9,12 @@ struct StoryRowView: View {
     var processingSymbolName: String = "sparkles"
     let onQuickDownload: () -> Void
     var onSelectStory: (() -> Void)?
+    var onSelectComments: (() -> Void)?
+
+    private var newCommentCount: Int {
+        guard story.lastKnownCommentCount > 0, story.commentCount > story.lastKnownCommentCount else { return 0 }
+        return story.commentCount - story.lastKnownCommentCount
+    }
 
     private var compactAge: String {
         let seconds = max(0, Int(Date.now.timeIntervalSince(story.createdAt)))
@@ -94,16 +100,7 @@ struct StoryRowView: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
 
-                HStack(spacing: 3) {
-                    Image(systemName: "bubble.right")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text("\(story.commentCount)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                commentCountBadge
 
                 if let readingMinutes {
                     Text("\(readingMinutes)m read")
@@ -115,6 +112,38 @@ struct StoryRowView: View {
 
                 Spacer(minLength: 0)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var commentCountBadge: some View {
+        let label = HStack(spacing: 3) {
+            Image(systemName: "bubble.right")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Text("\(story.commentCount)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            if newCommentCount > 0 {
+                Text("+\(newCommentCount)")
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.orange)
+            }
+        }
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+
+        if let onSelectComments {
+            Button(action: onSelectComments) {
+                label
+                    .padding(.vertical, 2)
+                    .padding(.horizontal, 4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Open \(story.commentCount) comments")
+        } else {
+            label
         }
     }
 

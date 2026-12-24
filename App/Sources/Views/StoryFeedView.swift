@@ -18,6 +18,7 @@ struct StoryFeedView: View {
     var isSplitSidebar: Bool = false
 
     @Environment(AppContainer.self) private var container
+    @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isStandardCompactPhone) private var isStandardCompactPhone
@@ -26,6 +27,7 @@ struct StoryFeedView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var filterMode: FeedFilter = .all
     @State private var isRefreshing = false
+    @State private var didAttemptOfflineRefresh = false
     @State private var isLoadingMore = false
     @State private var hasMorePages = true
     @State private var sharePayload: ShareSheetPayload?
@@ -42,7 +44,35 @@ struct StoryFeedView: View {
     var body: some View {
         ScrollViewReader { scrollProxy in
             VStack(spacing: 0) {
-                feedHeaderBar(scrollProxy: scrollProxy)
+                StoryFeedHeaderBar(
+                    selectedFeed: $selectedFeed,
+                    filterMode: $filterMode,
+                    isStandardCompactPhone: isStandardCompactPhone,
+                    isSplitSidebar: isSplitSidebar,
+                    namespace: filterPillNamespace,
+                    reduceMotion: reduceMotion,
+                    onRetapActive: { scrollToTop(using: scrollProxy) }
+                )
+
+                if !container.isOnline {
+                    OfflineStatusBannerView(
+                        isShowingOfflineFilter: filterMode == .offlineOnly,
+                        didAttemptOfflineRefresh: didAttemptOfflineRefresh,
+                        onSwitchToOffline: {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
+                                filterMode = .offlineOnly
+                            }
+                        }
+                    )
+                }
+
+                if let syncProgress = container.activeSyncProgress, syncProgress.phase != .complete {
+                    FlightPackProgressBannerView(
+                        progress: syncProgress,
+                        processingSymbolName: container.processingSymbolName,
+                        onCancel: { container.cancelFlightPackDownload() }
+                    )
+                }
 
                 List {
                     ForEach(displayedStories) { story in
@@ -63,6 +93,20 @@ struct StoryFeedView: View {
                     }
                 }
                 .listStyle(.plain)
+                .contentMargins(.bottom, audioReader.isPlayerVisible ? 156 : 0, for: .scrollContent)
+                .overlay {
+                    if displayedStories.isEmpty && !isRefreshing {
+                        StoryFeedEmptyStateView(
+                            filterMode: filterMode,
+                            searchText: searchText,
+                            isOnline: container.isOnline,
+                            hideReadStories: container.downloadSettings.hideReadStories,
+                            onDownloadPack: { container.triggerFlightPackDownload() },
+                            onShowReadStories: { container.downloadSettings.hideReadStories = false },
+                            onClearSearch: { searchText = "" }
+                        )
+                    }
+                }
                 .refreshable { await refreshFromNetwork(animated: true) }
             }
             .onChange(of: selectedFeed) { _, _ in
@@ -78,7 +122,7 @@ struct StoryFeedView: View {
         .searchable(text: $searchText, prompt: "Search")
         .toolbar {
             if isStandardCompactPhone {
-                ToolbarItem(placement: .topBarLeading) { feedTitleMenu(showChevron: true) }
+                ToolbarItem(placement: .topBarLeading) { FeedTitleMenuButton(selectedFeed: $selectedFeed, showChevron: true) }
             } else if !isSplitSidebar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
@@ -151,6 +195,7 @@ struct StoryFeedView: View {
     @ViewBuilder
     private func rowButton(for story: Story) -> some View {
         let shouldForceRetry = story.offlineStatus == .failed || story.offlineStatus == .commentsOnlyPaywalled
+        let openCommentsDirect = { container.navigateToStory(id: story.id, openComments: true) }
         if isSplitSidebar {
             StoryRowView(
                 story: story,
@@ -158,7 +203,8 @@ struct StoryFeedView: View {
                 stageBox: container.stageAnimator.box(for: story.id),
                 processingSymbolName: container.processingSymbolName,
                 onQuickDownload: { Task { await container.archiveStoryImmediately(story, force: shouldForceRetry) } },
-                onSelectStory: { selectedStory = story }
+                onSelectStory: { selectedStory = story },
+                onSelectComments: openCommentsDirect
             )
         } else {
             NavigationLink(value: story) {
@@ -167,7 +213,8 @@ struct StoryFeedView: View {
                     readingMinutes: readingMinutesByStoryID[story.id],
                     stageBox: container.stageAnimator.box(for: story.id),
                     processingSymbolName: container.processingSymbolName,
-                    onQuickDownload: { Task { await container.archiveStoryImmediately(story, force: shouldForceRetry) } }
+                    onQuickDownload: { Task { await container.archiveStoryImmediately(story, force: shouldForceRetry) } },
+                    onSelectComments: openCommentsDirect
                 )
             }
         }
@@ -175,86 +222,23 @@ struct StoryFeedView: View {
 
     @ViewBuilder
     private func storyContextMenu(for story: Story) -> some View {
-        let shareURL = story.url ?? story.hackerNewsWebURL
-        Button {
-            ReaderWebViewPool.shared.invalidate(for: story.id)
-            Task { await container.archiveStoryImmediately(story, force: true) }
-        } label: {
-            Label(story.offlineStatus.isAvailableOffline ? "Re-download Offline" : "Download for Offline", systemImage: "arrow.down.circle")
-        }
-        Button { Task { await toggleBookmark(story) } } label: {
-            Label(story.isBookmarked ? "Remove Bookmark" : "Bookmark", systemImage: story.isBookmarked ? "bookmark.slash" : "bookmark")
-        }
-        Menu {
-            Button { container.startListening(to: story) } label: { Label("Listen Now", systemImage: "play.circle") }
-            Button { container.enqueueForListening(story) } label: { Label("Add to Queue", systemImage: "text.badge.plus") }
-        } label: {
-            Label("Listen", systemImage: "headphones")
-        }
-        Divider()
-        Button { sharePayload = ShareSheetPayload(items: [shareURL]) } label: { Label("Share Link", systemImage: "square.and.arrow.up") }
-        Button { UIPasteboard.general.url = shareURL } label: { Label("Copy Link", systemImage: "doc.on.doc") }
-        if let articleURL = story.url {
-            Button { openURL(articleURL) } label: { Label("Open Link in Browser", systemImage: "safari") }
-        }
-        Button { openURL(story.hackerNewsWebURL) } label: { Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square") }
-        if let domain = story.domain, !domain.isEmpty {
-            Divider()
-            Button(role: .destructive) { muteDomain(domain) } label: { Label("Mute \(domain)", systemImage: "eye.slash") }
-        }
+        StoryRowContextMenuContent(
+            story: story,
+            onRedownload: {
+                ReaderWebViewPool.shared.invalidate(for: story.id)
+                Task { await container.archiveStoryImmediately(story, force: true) }
+            },
+            onToggleBookmark: { Task { await toggleBookmark(story) } },
+            onListenNow: { container.startListening(to: story) },
+            onQueueAudio: { container.enqueueForListening(story) },
+            onShareURL: { sharePayload = ShareSheetPayload(items: [$0]) },
+            onOpenURL: { openURL($0) },
+            onMuteDomain: { muteDomain($0) }
+        )
     }
 }
 
 private extension StoryFeedView {
-    @ViewBuilder
-    func feedHeaderBar(scrollProxy: ScrollViewProxy) -> some View {
-        let onRetapActive = { scrollToTop(using: scrollProxy) }
-        if isStandardCompactPhone {
-            FeedFilterSegmentedControl(selection: $filterMode, namespace: filterPillNamespace, reduceMotion: reduceMotion, onRetapActive: onRetapActive)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-        } else if isSplitSidebar {
-            VStack(alignment: .leading, spacing: 8) {
-                feedTitleMenu(showChevron: true)
-                FeedFilterSegmentedControl(selection: $filterMode, namespace: filterPillNamespace, reduceMotion: reduceMotion, onRetapActive: onRetapActive)
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
-        } else {
-            HStack(spacing: 10) {
-                feedTitleMenu(showChevron: false)
-                Rectangle().fill(Color.primary.opacity(0.18)).frame(width: 1, height: 20)
-                FeedFilterSegmentedControl(selection: $filterMode, namespace: filterPillNamespace, reduceMotion: reduceMotion, onRetapActive: onRetapActive)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-        }
-    }
-
-    func feedTitleMenu(showChevron: Bool) -> some View {
-        Menu {
-            Picker("Feed", selection: $selectedFeed) {
-                ForEach(FeedType.allCases) { Text($0.displayName).tag($0) }
-            }
-        } label: {
-            if showChevron {
-                HStack(spacing: 5) {
-                    Text(selectedFeed.displayName).font(.system(.title2, weight: .bold)).foregroundStyle(.primary)
-                    Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(.secondary)
-                }
-            } else {
-                Text(selectedFeed.displayName)
-                    .font(.system(.title3, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(width: 56, alignment: .leading)
-            }
-        }
-        .accessibilityLabel("Current feed: \(selectedFeed.displayName)")
-    }
-
     func scrollToTop(using scrollProxy: ScrollViewProxy) {
         guard let topID = displayedStories.first?.id else { return }
         if reduceMotion { scrollProxy.scrollTo(topID, anchor: .top) } else {
@@ -267,6 +251,7 @@ private extension StoryFeedView {
         if !container.downloadSettings.mutedDomains.contains(clean) {
             container.downloadSettings.mutedDomains.append(clean)
             container.notifyLibraryChanged()
+            container.scheduleAutoCloudSync()
         }
     }
 
@@ -275,13 +260,19 @@ private extension StoryFeedView {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { Task { await reloadLocal(preserveOrder: false, animated: true) }; return }
 
+        let currentFilter = filterMode
         searchTask = Task {
-            let cutoff = container.downloadSettings.searchLookbackWindow.cutoffDate()
-            let offlineMatches = (try? await container.repository.searchOfflineStories(query: trimmed, since: cutoff)) ?? []
+            let cutoff = currentFilter == .all ? container.downloadSettings.searchLookbackWindow.cutoffDate() : nil
+            let offlineMatches = (try? await container.repository.searchOfflineStories(
+                query: trimmed,
+                since: cutoff,
+                onlyOfflineReady: currentFilter == .offlineOnly,
+                onlyBookmarked: currentFilter == .bookmarked
+            )) ?? []
             guard !Task.isCancelled else { return }
             stories = offlineMatches
             await loadReadingMinutes(for: offlineMatches)
-            guard filterMode != .offlineOnly else { return }
+            guard currentFilter == .all else { return }
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
             if let onlineMatches = try? await container.algolia.searchStories(query: trimmed, since: cutoff) {
@@ -305,11 +296,13 @@ private extension StoryFeedView {
 
     func toggleBookmark(_ story: Story) async {
         _ = try? await container.repository.toggleBookmark(storyID: story.id)
+        container.scheduleAutoCloudSync()
         await reloadLocal(preserveOrder: filterMode == .all, animated: filterMode != .all)
     }
 
     func toggleReadState(_ story: Story) async {
         try? await container.repository.markRead(storyID: story.id, isRead: !story.isRead)
+        container.scheduleAutoCloudSync()
         await reloadLocal(preserveOrder: filterMode == .all, animated: false)
     }
 
@@ -382,6 +375,11 @@ private extension StoryFeedView {
     }
 
     func refreshFromNetwork(animated: Bool = true) async {
+        guard container.isOnline else {
+            didAttemptOfflineRefresh = true
+            return
+        }
+        didAttemptOfflineRefresh = false
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }

@@ -12,12 +12,12 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var diskUsageBytes: Int64 = 0
-    @State private var newMutedDomain = ""
     @State private var backupDocument: JSONBackupDocument?
     @State private var showExporter = false
     @State private var showImporter = false
     @State private var showClearArticlesConfirm = false
     @State private var showVoicePicker = false
+    @State private var showThemeSheet = false
     @State private var statusBanner: String?
     @State private var isSyncingCloud = false
     @State private var cloudSyncMessage: String?
@@ -35,6 +35,7 @@ struct SettingsView: View {
                     }
                 }
 
+                readingAndLibrarySection(bindable: $bindable)
                 feedAndSearchSection(bindable: $bindable)
                 backgroundDownloadsSection(bindable: $bindable)
                 audioReaderSection
@@ -42,14 +43,14 @@ struct SettingsView: View {
                 feedsToPrefetchSection
                 storageAndPrivacySection(bindable: $bindable)
                 iCloudAndBackupsSection(bindable: $bindable)
-                mutedDomainsSection(bindable: $bindable)
+                SettingsMutedDomainsSection()
 
                 Section("Privacy Guarantee") {
                     LabeledContent("Third-Party Trackers & Ads", value: "0")
                     LabeledContent("App Store Privacy Label", value: "Data Not Collected")
                 }
 
-                aboutSection
+                SettingsAboutSection()
             }
             .navigationTitle("Settings")
             .toolbar {
@@ -63,6 +64,7 @@ struct SettingsView: View {
                         try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: true)
                         diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
                         container.notifyLibraryChanged()
+                        container.scheduleWidgetReload()
                         statusBanner = "Cleared non-bookmarked offline articles."
                     }
                 }
@@ -71,6 +73,7 @@ struct SettingsView: View {
                         try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: false)
                         diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
                         container.notifyLibraryChanged()
+                        container.scheduleWidgetReload()
                         statusBanner = "Cleared all offline articles."
                     }
                 }
@@ -99,6 +102,9 @@ struct SettingsView: View {
             .sheet(isPresented: $showVoicePicker) {
                 VoicePickerSheet()
             }
+            .sheet(isPresented: $showThemeSheet) {
+                ReaderThemeSheet()
+            }
             .task {
                 container.refreshIntelligenceAvailabilityIfNeeded()
                 diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
@@ -108,6 +114,27 @@ struct SettingsView: View {
 }
 
 private extension SettingsView {
+    func readingAndLibrarySection(bindable: Bindable<AppContainer>) -> some View {
+        Section("Reading & Library") {
+            NavigationLink {
+                HighlightsListView { storyID in
+                    container.navigateToStory(id: storyID, openComments: false)
+                    dismiss()
+                }
+            } label: {
+                Label("Highlights & Notes", systemImage: "highlighter")
+            }
+            Button { showThemeSheet = true } label: {
+                LabeledContent {
+                    Text("\(container.typography.theme.label) · \(Int(container.typography.baseFontSizePt))pt")
+                } label: {
+                    Label("Reader Typography & Theme", systemImage: "textformat.size").foregroundStyle(.primary)
+                }
+            }
+            Toggle("Open Links in Threadbare Reader", isOn: bindable.downloadSettings.openLinksInAppReader)
+        }
+    }
+
     func feedAndSearchSection(bindable: Bindable<AppContainer>) -> some View {
         Section {
             Toggle("Hide Read Articles", isOn: bindable.downloadSettings.hideReadStories)
@@ -136,6 +163,11 @@ private extension SettingsView {
                 in: 10...100,
                 step: 10
             )
+            Picker("Archive Mode", selection: bindable.downloadSettings.archiveMode) {
+                ForEach(ArchiveMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
             Toggle("Include Comment Threads", isOn: bindable.downloadSettings.includeComments)
             if container.downloadSettings.includeComments {
                 Picker("Comment Limit", selection: bindable.downloadSettings.maxCommentsPerStory) {
@@ -319,79 +351,5 @@ private extension SettingsView {
                 cloudSyncMessage = error.localizedDescription
             }
         }
-    }
-
-    var appVersionLabel: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-        return "\(version) (\(build))"
-    }
-
-    var aboutSection: some View {
-        Section("About Threadbare Reader") {
-            LabeledContent("Version", value: appVersionLabel)
-            LabeledContent("License", value: "MPL-2.0 (Open Source)")
-            if let privacyURL = URL(string: "https://github.com/pdcollins/threadbare/blob/main/docs/PRIVACY_POLICY.md") {
-                Link("Privacy Policy", destination: privacyURL)
-            }
-            if let repoURL = URL(string: "https://github.com/pdcollins/threadbare") {
-                Link("Source Code on GitHub", destination: repoURL)
-            }
-            if let noticesURL = URL(string: "https://github.com/pdcollins/threadbare/blob/main/THIRD_PARTY_NOTICES.md") {
-                Link("Third-Party Licenses", destination: noticesURL)
-            }
-        }
-    }
-
-    func mutedDomainsSection(bindable: Bindable<AppContainer>) -> some View {
-        Section("Muted Domains") {
-            HStack {
-                TextField("example.com", text: $newMutedDomain)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("Add") {
-                    let clean = newMutedDomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if !clean.isEmpty && !container.downloadSettings.mutedDomains.contains(clean) {
-                        container.downloadSettings.mutedDomains.append(clean)
-                        newMutedDomain = ""
-                        container.notifyLibraryChanged()
-                    }
-                }
-            }
-            ForEach(container.downloadSettings.mutedDomains, id: \.self) { domain in
-                HStack {
-                    Text(domain)
-                    Spacer()
-                    Button(role: .destructive) {
-                        withAnimation {
-                            container.downloadSettings.mutedDomains.removeAll { $0 == domain }
-                        }
-                        container.notifyLibraryChanged()
-                    } label: {
-                        Image(systemName: "minus.circle.fill")
-                            .foregroundStyle(.red)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Remove \(domain)")
-                }
-            }
-            .onDelete { offsets in
-                container.downloadSettings.mutedDomains.remove(atOffsets: offsets)
-                container.notifyLibraryChanged()
-            }
-        }
-    }
-}
-
-private struct JSONBackupDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.json] }
-    var data: Data
-
-    init(data: Data) { self.data = data }
-    init(configuration: ReadConfiguration) throws {
-        self.data = configuration.file.regularFileContents ?? Data()
-    }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }
