@@ -80,6 +80,9 @@ public final class AudioReaderController {
     public internal(set) var currentParagraphText: String = ""
     public internal(set) var spokenRange: NSRange?
     public internal(set) var queue: [AudioQueueItem] = []
+    public internal(set) var sleepTimerOption: SleepTimerOption = .off
+    public internal(set) var sleepTimerRemainingSeconds: TimeInterval?
+    public internal(set) var playbackNotice: String?
 
     public var hasLoadedContent: Bool {
         currentStoryTitle != nil || !queue.isEmpty
@@ -119,7 +122,10 @@ public final class AudioReaderController {
     @ObservationIgnored internal var artworkTask: Task<Void, Never>?
     @ObservationIgnored internal var savedPositions: [Int: Int] = [:]
     @ObservationIgnored internal var didConfigureRemoteCommands = false
+    @ObservationIgnored internal var sleepTimerTask: Task<Void, Never>?
+    @ObservationIgnored internal var noticeDismissTask: Task<Void, Never>?
     @ObservationIgnored internal let savedPositionsKey = "threadbare.audio.savedParagraphPositions.v1"
+    @ObservationIgnored internal let savedQueueKey = "threadbare.audio.persistedQueue.v1"
     @ObservationIgnored internal let savedVoiceKey = "threadbare.audio.selectedVoiceIdentifier.v1"
     @ObservationIgnored internal let savedSpeedKey = "threadbare.audio.playbackSpeedMultiplier.v1"
     nonisolated private static let voiceLookupQueue = DispatchQueue(label: "com.threadbare.audio.voices", qos: .utility)
@@ -142,6 +148,7 @@ public final class AudioReaderController {
             Task { @MainActor in self?.handleDidFinish(token: token) }
         }
         loadSavedPositions()
+        restorePersistedQueue()
     }
 
     /// Maps human-readable playback multipliers (0.75x–2.5x) onto AVSpeechUtterance's rate range.
@@ -182,6 +189,7 @@ public final class AudioReaderController {
         guard hasLoadedContent else { return }
         if !isPlayerVisible, currentStoryTitle == nil, let first = queue.first {
             queue.removeFirst()
+            persistQueue()
             loadItem(first, autoplay: false)
         }
         isPlayerVisible.toggle()
@@ -214,6 +222,8 @@ public final class AudioReaderController {
         spokenRange = nil
         resumeCharacterOffset = 0
         queue.removeAll()
+        persistQueue()
+        cancelSleepTimer()
     }
 
     internal func enqueueItem(_ item: AudioQueueItem) {
@@ -222,6 +232,7 @@ public final class AudioReaderController {
             isPlayerVisible = true
         } else {
             queue.append(item)
+            persistQueue()
             if !isPlayerVisible { isPlayerVisible = true }
         }
     }

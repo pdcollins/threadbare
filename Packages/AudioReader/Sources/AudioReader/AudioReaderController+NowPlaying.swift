@@ -12,26 +12,31 @@ public extension AudioReaderController {
         let clampedDest = min(max(0, adjustedDest), reordered.count)
         reordered.insert(contentsOf: moving, at: clampedDest)
         queue = reordered
+        persistQueue()
     }
 
     func removeQueueItems(atOffsets offsets: IndexSet) {
         for idx in offsets.sorted(by: >) where queue.indices.contains(idx) {
             queue.remove(at: idx)
         }
+        persistQueue()
     }
 
     func removeQueueItem(id: UUID) {
         queue.removeAll { $0.id == id }
+        persistQueue()
     }
 
     func clearQueue() {
         queue.removeAll()
+        persistQueue()
     }
 
     func selectQueuedItem(id: UUID) {
         guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
         guard !queue[index].isLoading else { return }
         let item = queue.remove(at: index)
+        persistQueue()
         loadItem(item, autoplay: isPlaying)
     }
 
@@ -130,6 +135,7 @@ public extension AudioReaderController {
             return
         }
         let next = queue.remove(at: readyIndex)
+        persistQueue()
         loadItem(next, autoplay: true)
     }
 
@@ -233,6 +239,15 @@ extension AudioReaderController {
         if currentParagraphIndex + 1 < segments.count {
             currentParagraphIndex += 1
             speakCurrentParagraph(fromUTF16Offset: 0, showPreparingIndicator: false)
+        } else if sleepTimerOption == .endOfArticle {
+            cancelSleepTimer()
+            if let storyID = currentStoryID {
+                savedPositions.removeValue(forKey: storyID)
+                persistSavedPositions()
+            }
+            stopCurrentUtteranceOnly(deactivateSession: true)
+            updateNowPlayingInfo()
+            showPlaybackNotice("Sleep timer paused playback at end of article.")
         } else if !queue.isEmpty {
             playNextQueued()
         } else {

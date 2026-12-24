@@ -162,3 +162,42 @@ import Testing
         controller.stop()
     }
 }
+
+@Test func persistsQueueSupportsSleepTimerAndStartsFromChosenComment() async {
+    let queueKey = "threadbare.audio.persistedQueue.v1"
+    let previousQueue = UserDefaults.standard.data(forKey: queueKey)
+    defer {
+        if let previousQueue {
+            UserDefaults.standard.set(previousQueue, forKey: queueKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: queueKey)
+        }
+    }
+
+    await MainActor.run {
+        let controller = AudioReaderController()
+        controller.stop()
+        controller.openOrToggle(storyID: 901, storyTitle: "Current", plainText: "Body.")
+        controller.enqueue(storyID: 902, storyTitle: "Persisted Story", plainText: "Queued text.")
+        #expect(controller.queue.count == 1)
+
+        let restored = AudioReaderController()
+        #expect(restored.queue.map(\.storyTitle) == ["Persisted Story"])
+
+        restored.setSleepTimer(.minutes(15))
+        #expect(restored.sleepTimerOption == .minutes(15))
+        #expect((restored.sleepTimerRemainingSeconds ?? 0) > 800)
+        restored.cancelSleepTimer()
+        #expect(restored.sleepTimerOption == .off)
+        #expect(restored.sleepTimerRemainingSeconds == nil)
+
+        let comments = [
+            Comment(id: 10, storyID: 903, parentID: 903, author: "alice", textHTML: "<p>First.</p>", createdAt: .now, depth: 0, sortOrder: 0),
+            Comment(id: 20, storyID: 903, parentID: 903, author: "bob", textHTML: "<p>Second.</p>", createdAt: .now, depth: 0, sortOrder: 1)
+        ]
+        restored.playCommentsFrom(commentID: 20, storyID: 903, storyTitle: "Thread", storyAuthor: "op", comments: comments)
+        restored.pause()
+        #expect(restored.currentParagraphText.contains("bob"))
+        restored.stop()
+    }
+}

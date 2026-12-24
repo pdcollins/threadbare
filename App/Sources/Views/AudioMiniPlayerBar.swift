@@ -8,8 +8,8 @@ struct AudioMiniPlayerBar: View {
     @Environment(\.isStandardCompactPhone) private var isStandardCompactPhone
     @State private var showVoicePicker = false
     @State private var isQueueExpanded = false
+    @State private var isTranscriptExpanded = false
     @State private var queueEditMode: EditMode = .inactive
-    @State private var scrubFraction: Double?
 
     private var speedLabel: String {
         let rate = audioReader.playbackSpeedMultiplier
@@ -17,34 +17,6 @@ struct AudioMiniPlayerBar: View {
             return "\(Int(rate))×"
         }
         return String(format: "%.2g×", rate)
-    }
-
-    private var liveProgressFraction: Double {
-        let total = audioReader.totalDurationSeconds
-        if total > 0 {
-            return min(1, max(0, audioReader.elapsedDurationSeconds / total))
-        }
-        guard audioReader.totalParagraphs > 0 else { return 0 }
-        return min(1, max(0, Double(audioReader.currentParagraphIndex + 1) / Double(audioReader.totalParagraphs)))
-    }
-
-    private var displayedProgressFraction: Double {
-        scrubFraction ?? liveProgressFraction
-    }
-
-    private var displayedElapsedSeconds: TimeInterval {
-        let total = audioReader.totalDurationSeconds
-        if let scrubFraction, total > 0 {
-            return total * scrubFraction
-        }
-        return audioReader.elapsedDurationSeconds
-    }
-
-    private func formattedTime(_ seconds: TimeInterval) -> String {
-        let clamped = max(0, Int(seconds.rounded()))
-        let mins = clamped / 60
-        let secs = clamped % 60
-        return String(format: "%d:%02d", mins, secs)
     }
 
     private var glideAnimation: Animation {
@@ -60,18 +32,32 @@ struct AudioMiniPlayerBar: View {
                     .transition(.opacity)
             }
 
-            if audioReader.isPlayerVisible, let title = audioReader.currentStoryTitle {
-                playerCard(title: title)
+            VStack(spacing: 8) {
+                if let notice = audioReader.playbackNotice {
+                    AudioPlaybackNoticePill(message: notice) {
+                        audioReader.dismissPlaybackNotice()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, audioReader.isPlayerVisible ? 0 : (isStandardCompactPhone ? 64 : 16))
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if audioReader.isPlayerVisible, let title = audioReader.currentStoryTitle {
+                    playerCard(title: title)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .allowsHitTesting(audioReader.isPlayerVisible)
+        .allowsHitTesting(audioReader.isPlayerVisible || audioReader.playbackNotice != nil)
         .animation(reduceMotion ? nil : glideAnimation, value: audioReader.isPlayerVisible)
         .animation(reduceMotion ? nil : glideAnimation, value: isQueueExpanded)
+        .animation(reduceMotion ? nil : glideAnimation, value: isTranscriptExpanded)
+        .animation(reduceMotion ? nil : glideAnimation, value: audioReader.playbackNotice)
         .onChange(of: audioReader.isPlayerVisible) { _, visible in
             if !visible {
                 isQueueExpanded = false
+                isTranscriptExpanded = false
                 queueEditMode = .inactive
             }
         }
@@ -94,10 +80,16 @@ struct AudioMiniPlayerBar: View {
                     onCollapse: { collapseQueue() }
                 )
                 Divider()
+            } else if isTranscriptExpanded, !audioReader.currentParagraphText.isEmpty {
+                AudioLiveTranscriptSection(
+                    text: audioReader.currentParagraphText,
+                    spokenRange: audioReader.spokenRange
+                )
+                Divider()
             }
             VStack(spacing: 10) {
                 headerRow(title: title)
-                scrubbableTimeline
+                AudioScrubbableTimeline()
                 controlsRow
             }
             .padding(.horizontal, 14)
@@ -227,92 +219,47 @@ struct AudioMiniPlayerBar: View {
 }
 
 private extension AudioMiniPlayerBar {
-    var scrubbableTimeline: some View {
-        let total = audioReader.totalDurationSeconds
-        let elapsed = displayedElapsedSeconds
-        let remaining = max(0, total - elapsed)
-        let isDragging = scrubFraction != nil
-
-        return VStack(spacing: 4) {
-            GeometryReader { proxy in
-                let width = max(1, proxy.size.width)
-                let fillWidth = width * displayedProgressFraction
-                let thumbSize: CGFloat = isDragging ? 14 : 10
-
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.14))
-                        .frame(height: isDragging ? 6 : 4)
-                    Capsule()
-                        .fill(Color.orange)
-                        .frame(width: max(4, fillWidth), height: isDragging ? 6 : 4)
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: thumbSize, height: thumbSize)
-                        .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
-                        .offset(x: min(max(0, fillWidth - thumbSize / 2), width - thumbSize))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            guard total > 0, !audioReader.isPreparingPlayback else { return }
-                            scrubFraction = min(1, max(0, value.location.x / width))
-                        }
-                        .onEnded { value in
-                            defer { scrubFraction = nil }
-                            guard total > 0, !audioReader.isPreparingPlayback else { return }
-                            let fraction = min(1, max(0, value.location.x / width))
-                            audioReader.seek(toElapsedSeconds: total * fraction)
-                        }
-                )
-            }
-            .frame(height: 24)
-
-            HStack {
-                Text(formattedTime(elapsed))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(isDragging ? .orange : .secondary)
-                Spacer()
-                Text("-\(formattedTime(remaining))")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Playback position")
-        .accessibilityValue("\(formattedTime(elapsed)) of \(formattedTime(total))")
-        .accessibilityAdjustableAction { direction in
-            guard total > 0 else { return }
-            let delta: TimeInterval = direction == .increment ? 15 : -15
-            audioReader.seek(toElapsedSeconds: elapsed + delta)
-        }
-    }
-
     var controlsRow: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             Button { audioReader.cyclePlaybackSpeed() } label: {
                 Text(speedLabel)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.primary)
-                    .frame(minWidth: 52, minHeight: 38)
-                    .padding(.horizontal, 10)
+                    .frame(minWidth: 46, minHeight: 36)
+                    .padding(.horizontal, 8)
                     .background(Color.primary.opacity(0.10), in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Playback speed \(speedLabel)")
 
-            Spacer()
+            AudioSleepTimerButton()
+
+            Spacer(minLength: 4)
             transportButtons
-            Spacer()
+            Spacer(minLength: 4)
+
+            Button {
+                withAnimation(reduceMotion ? nil : glideAnimation) {
+                    isQueueExpanded = false
+                    isTranscriptExpanded.toggle()
+                }
+            } label: {
+                Image(systemName: isTranscriptExpanded ? "text.quote" : "quote.bubble")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(isTranscriptExpanded ? .orange : .primary)
+                    .frame(width: 36, height: 36)
+                    .background(isTranscriptExpanded ? Color.orange.opacity(0.16) : Color.primary.opacity(0.10), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isTranscriptExpanded ? "Hide live transcript" : "Show live transcript")
 
             Button { showVoicePicker = true } label: {
                 Image(systemName: "person.wave.2")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 44, height: 38)
+                    .frame(width: 38, height: 36)
                     .background(Color.primary.opacity(0.10), in: Capsule())
                     .contentShape(Capsule())
             }

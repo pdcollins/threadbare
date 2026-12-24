@@ -1,13 +1,15 @@
 import Foundation
 import HNCore
 
-public struct SpokenSegment: Sendable, Equatable {
+public struct SpokenSegment: Codable, Sendable, Equatable {
     public let text: String
     public let chainIndex: Int
+    public let commentID: Int?
 
-    public init(text: String, chainIndex: Int) {
+    public init(text: String, chainIndex: Int, commentID: Int? = nil) {
         self.text = text
         self.chainIndex = chainIndex
+        self.commentID = commentID
     }
 }
 
@@ -54,7 +56,7 @@ public enum CommentSpeechFormatter {
             let spokenChunks = ArticleTextPreprocessor.paragraphsForSpeech(from: cleanedBody)
             for (idx, chunk) in spokenChunks.enumerated() {
                 let text = idx == 0 ? prefix + chunk : chunk
-                result.append(SpokenSegment(text: text, chainIndex: effectiveChain))
+                result.append(SpokenSegment(text: text, chainIndex: effectiveChain, commentID: comment.id))
             }
 
             previousDepth = comment.depth
@@ -157,7 +159,14 @@ public extension AudioReaderController {
         activeLoadTask = Task { [weak self] in
             let resolved = await resolveText()
             guard let self, !Task.isCancelled, self.currentStoryID == storyID, self.isPlayerVisible else { return }
-            let finalText = (resolved?.isEmpty == false ? resolved! : storyTitle)
+            guard let finalText = resolved, !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                self.stopCurrentUtteranceOnly(deactivateSession: true)
+                self.currentStoryID = nil
+                self.currentStoryTitle = nil
+                self.isPlayerVisible = false
+                self.showPlaybackNotice("Couldn't download article for audio playback.")
+                return
+            }
             let item = AudioQueueItem(
                 storyID: storyID,
                 storyTitle: storyTitle,
@@ -282,6 +291,7 @@ public extension AudioReaderController {
             let ready = queue.remove(at: idx)
             loadItem(ready, autoplay: false)
         }
+        persistQueue()
     }
 
     func enqueue(
