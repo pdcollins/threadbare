@@ -50,9 +50,9 @@ struct RootNavigationView: View {
                         )
                     } else {
                         ContentUnavailableView(
-                            "Select a Story",
+                            "Select a Post",
                             systemImage: "newspaper",
-                            description: Text("Choose a Hacker News story to read offline or explore its discussion.")
+                            description: Text("Choose a Hacker News post to read offline or explore its discussion.")
                         )
                     }
                 }
