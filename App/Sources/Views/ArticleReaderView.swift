@@ -66,6 +66,7 @@ struct ArticleReaderView: View {
 
     @State var currentStatus: OfflineStatus = .notDownloaded
     @State var isDownloading = false
+    @State var isProcessingStaged = false
     @State var downloadFailedOffline = false
     @State var checkedStoryID: Int?
     @State var visibleRenderKey: String?
@@ -117,8 +118,10 @@ struct ArticleReaderView: View {
     private var currentRenderKey: String { "\(story.id)-\(viewMode.rawValue)" }
     private var isAwaitingFadeIn: Bool { visibleRenderKey != currentRenderKey && viewMode != .pdf }
     private var isShowingLiveWeb: Bool {
-        viewMode == .webArchive && story.url != nil && activeArchive?.pdfPath == nil
-            && (liveWebStoryID == story.id || (activeArchive == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline)))
+        let dir = activeDirectory
+        return viewMode == .webArchive && story.url != nil && activeArchive?.pdfPath == nil
+            && (liveWebStoryID == story.id
+                || (activeArchive == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir)))
     }
     private var fadeInWatchdogKey: String { "\(currentRenderKey)-\(activeArchive?.archivedAt.timeIntervalSince1970 ?? 0)-\(isShowingLiveWeb)" }
     private var isOversizedPDF: Bool { story.url?.pathExtension.lowercased() == "pdf" && currentStatus == .commentsOnlyPaywalled && activeArchive == nil }
@@ -174,19 +177,53 @@ struct ArticleReaderView: View {
     private var readerBody: some View {
         let resolvedArchive = activeArchive
         let showLiveWeb = isShowingLiveWeb
+        let dir = activeDirectory
+        let stagedRawURL = Self.existingStagedRawHTMLURL(in: dir)
         let isStillLoading = !showLiveWeb && resolvedArchive == nil
-            && (isDownloading || stageBox.stage != nil || (checkedStoryID != story.id && story.url != nil))
+            && (isDownloading || isProcessingStaged || stageBox.stage != nil || (checkedStoryID != story.id && story.url != nil))
 
         ZStack(alignment: .bottom) {
             if showLiveWeb, let articleURL = story.url {
-                OfflineHTMLWebView(
-                    content: .liveURL(url: articleURL), poolKey: ReaderWebViewPoolKey(storyID: story.id, slot: .liveWeb),
-                    backgroundColor: themeBackgroundUIColor, extraBottomInset: readerExtraBottomInset, findController: findController,
-                    onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted(for: currentRenderKey) }
-                ).opacity(isAwaitingFadeIn ? 0 : 1)
-                if dismissedReadyPillStoryID != story.id, resolvedArchive != nil || isDownloading || stageBox.stage != nil {
+                let offlineWebContent: OfflineHTMLWebView.Content? = {
+                    guard !container.isOnline else { return nil }
+                    if let stagedRawURL {
+                        return .stagedRawHTML(fileURL: stagedRawURL, originalURL: articleURL)
+                    }
+                    if let resolvedArchive, let waURL = Self.existingWebArchiveURL(for: resolvedArchive, in: dir) {
+                        return .webArchive(
+                            fileURL: waURL,
+                            originalURL: resolvedArchive.sourceURL,
+                            revision: resolvedArchive.archivedAt.timeIntervalSince1970
+                        )
+                    }
+                    return nil
+                }()
+                if let offlineWebContent {
+                    OfflineHTMLWebView(
+                        content: offlineWebContent,
+                        poolKey: ReaderWebViewPoolKey(storyID: story.id, slot: .webArchive),
+                        backgroundColor: themeBackgroundUIColor,
+                        extraBottomInset: readerExtraBottomInset,
+                        findController: findController,
+                        onLinkTapped: { handleReaderLinkTap($0) },
+                        onFirstPaint: { markPainted(for: currentRenderKey) }
+                    ).opacity(isAwaitingFadeIn ? 0 : 1)
+                } else {
+                    OfflineHTMLWebView(
+                        content: .liveURL(url: articleURL),
+                        poolKey: ReaderWebViewPoolKey(storyID: story.id, slot: .liveWeb),
+                        backgroundColor: themeBackgroundUIColor,
+                        extraBottomInset: readerExtraBottomInset,
+                        findController: findController,
+                        onLinkTapped: { handleReaderLinkTap($0) },
+                        onFirstPaint: { markPainted(for: currentRenderKey) }
+                    ).opacity(isAwaitingFadeIn ? 0 : 1)
+                }
+                let hasReadyReader = resolvedArchive?.readerHTMLPath != nil
+                let isActivelyProcessing = resolvedArchive == nil && (isDownloading || isProcessingStaged || stageBox.stage != nil || stagedRawURL != nil)
+                if dismissedReadyPillStoryID != story.id, hasReadyReader || isActivelyProcessing {
                     LiveWebPreviewPill(
-                        isReaderReady: resolvedArchive != nil, statusText: loadingStatusText,
+                        isReaderReady: hasReadyReader, statusText: loadingStatusText,
                         onSwitchToReader: { liveWebStoryID = nil; viewMode = .reader }, onDismiss: { dismissedReadyPillStoryID = story.id }
                     ).padding(.bottom, audioReader.isPlayerVisible ? 172 : 16).transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -227,9 +264,12 @@ struct ArticleReaderView: View {
     }
 
     private var loadingStatusText: String {
+        if isProcessingStaged || currentStatus == .stagedPendingProcessing {
+            return "Processing..."
+        }
         switch stageBox.stage {
-        case .downloadedPendingProcessing, .processing: "Processing..."
-        case .downloading, nil: "Downloading..."
+        case .downloadedPendingProcessing, .processing: return "Processing..."
+        case .downloading, nil: return "Downloading..."
         }
     }
 

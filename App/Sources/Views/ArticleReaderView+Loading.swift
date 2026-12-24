@@ -20,7 +20,7 @@ extension ArticleReaderView {
         let validArchive = Self.archiveHasLocalFile(syncArchive, in: dir, allowPlainTextFallback: !container.isOnline) ? syncArchive : nil
         archive = validArchive
         storyDirectory = dir
-        if validArchive == nil && story.offlineStatus != .stagedPendingProcessing && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline) {
+        if validArchive == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir) {
             liveWebStoryID = targetStoryID
             hasWebArchive = true
             viewMode = .webArchive
@@ -68,10 +68,16 @@ extension ArticleReaderView {
     }
 
     func resolveMissingArchive(targetStoryID: Int) async {
-        if archive == nil, let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(story, settings: container.downloadSettings) {
-            guard !Task.isCancelled, story.id == targetStoryID else { return }
-            currentStatus = offlineStatus; archive = try? await container.repository.fetchArchive(storyID: targetStoryID)
-            selectDefaultViewMode(for: archive); container.notifyLibraryChanged()
+        if archive == nil, await container.archiver.hasStagedRawPayload(storyID: targetStoryID) {
+            isProcessingStaged = true
+            defer { isProcessingStaged = false }
+            if let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(story, settings: container.downloadSettings) {
+                guard !Task.isCancelled, story.id == targetStoryID else { return }
+                currentStatus = offlineStatus
+                archive = try? await container.repository.fetchArchive(storyID: targetStoryID)
+                selectDefaultViewMode(for: archive)
+                container.notifyLibraryChanged()
+            }
         }
         if archive == nil, let freshlyCached = try? await container.repository.fetchArchive(storyID: targetStoryID) {
             guard !Task.isCancelled, story.id == targetStoryID else { return }
@@ -172,12 +178,13 @@ extension ArticleReaderView {
     }
 
     func selectDefaultViewMode(for resolved: ArchivedArticle?) {
-        let hasValidWeb = Self.existingWebArchiveURL(for: resolved, in: activeDirectory) != nil
+        let dir = activeDirectory
+        let hasValidWeb = Self.existingWebArchiveURL(for: resolved, in: dir) != nil
         if liveWebStoryID == story.id && viewMode == .webArchive && resolved?.pdfPath == nil {
-            hasWebArchive = hasValidWeb || Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline)
+            hasWebArchive = hasValidWeb || Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir)
             return
         }
-        hasWebArchive = hasValidWeb
+        hasWebArchive = hasValidWeb || (resolved == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir))
         if resolved?.pdfPath != nil { viewMode = .pdf } else if resolved?.readerHTMLPath != nil { viewMode = .reader } else { viewMode = hasValidWeb ? .webArchive : .reader }
     }
 }

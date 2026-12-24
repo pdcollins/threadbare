@@ -9,6 +9,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     enum Content: Equatable {
         case readerHTML(html: String, baseDirectory: URL, bodyKey: String = "")
         case webArchive(fileURL: URL, originalURL: URL, revision: TimeInterval = 0)
+        case stagedRawHTML(fileURL: URL, originalURL: URL)
         case liveURL(url: URL)
     }
 
@@ -65,16 +66,24 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         findController?.bind(to: entry.webView)
 
         if coordinator.handleLiveCSSUpdateIfPossible(content: content, themeCSS: themeCSS, webView: entry.webView) {
-            coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: entry.webView)
-            coordinator.scrollToPendingHighlightIfReady(in: entry.webView, fallbackRestoreScroll: false)
+            if coordinator.pendingHighlightScrollQuote != nil {
+                coordinator.scrollToPendingHighlightIfReady(in: entry.webView, isFreshLoad: false, fallbackRestoreScroll: false)
+            } else {
+                coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: entry.webView)
+            }
             return
         }
 
         let performLoadIfNeeded: () -> Void = { [weak webView = entry.webView] in
             guard let webView else { return }
             Self.loadContentIfNeeded(content, into: webView, coordinator: coordinator)
-            coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: webView)
-            coordinator.scrollToPendingHighlightIfReady(in: webView, fallbackRestoreScroll: false)
+            if coordinator.hasCompletedInitialPaint {
+                if coordinator.pendingHighlightScrollQuote != nil {
+                    coordinator.scrollToPendingHighlightIfReady(in: webView, isFreshLoad: false, fallbackRestoreScroll: false)
+                } else {
+                    coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: webView)
+                }
+            }
         }
         host.onReadyInWindow = { [weak webView = entry.webView] in
             guard let webView else { return }
@@ -82,9 +91,12 @@ struct OfflineHTMLWebView: UIViewRepresentable {
                 Self.loadContentIfNeeded(content, into: webView, coordinator: coordinator)
             } else if coordinator.hasCompletedInitialPaint {
                 Self.verifyLiveDOMOrReload(content, in: webView, coordinator: coordinator)
+                if coordinator.pendingHighlightScrollQuote != nil {
+                    coordinator.scrollToPendingHighlightIfReady(in: webView, isFreshLoad: false, fallbackRestoreScroll: false)
+                } else {
+                    coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: webView)
+                }
             }
-            coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: webView)
-            coordinator.scrollToPendingHighlightIfReady(in: webView, fallbackRestoreScroll: false)
         }
 
         if host.window != nil && host.bounds.width > 0 {
@@ -95,6 +107,19 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     }
 
     private static func loadContentIfNeeded(_ content: Content, into webView: WKWebView, coordinator: Coordinator) {
+        if !coordinator.needsReloadOnAttach,
+           coordinator.hasCompletedInitialPaint,
+           case let .stagedRawHTML(_, prevURL) = coordinator.lastContent,
+           case let .webArchive(waURL, newURL, _) = content,
+           waURL.lastPathComponent == "web_fallback.html",
+           prevURL == newURL {
+            coordinator.lastContent = content
+            coordinator.currentWebArchiveURL = waURL
+            if let onFirstPaint = coordinator.onFirstPaint {
+                Task { @MainActor in onFirstPaint() }
+            }
+            return
+        }
         if !coordinator.needsReloadOnAttach && coordinator.lastContent == content {
             if coordinator.hasCompletedInitialPaint {
                 verifyLiveDOMOrReload(content, in: webView, coordinator: coordinator)
@@ -113,8 +138,24 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         case let .webArchive(fileURL, originalURL, _):
             coordinator.currentBaseDirectory = nil; coordinator.currentRenderedFileURL = nil
             coordinator.currentWebArchiveURL = fileURL; coordinator.currentOriginalURL = originalURL; coordinator.currentLiveURL = nil
-            if let data = try? Data(contentsOf: fileURL), data.count >= 256 {
+            if fileURL.pathExtension.lowercased() == "html",
+               let htmlData = try? Data(contentsOf: fileURL),
+               let html = String(bytes: htmlData, encoding: .utf8) ?? String(bytes: htmlData, encoding: .isoLatin1),
+               !html.isEmpty {
+                webView.loadHTMLString(html, baseURL: originalURL)
+            } else if let data = try? Data(contentsOf: fileURL), data.count >= 256 {
                 webView.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: originalURL)
+            } else if let onFirstPaint = coordinator.onFirstPaint {
+                coordinator.hasCompletedInitialPaint = true
+                Task { @MainActor in onFirstPaint() }
+            }
+        case let .stagedRawHTML(fileURL, originalURL):
+            coordinator.currentBaseDirectory = nil; coordinator.currentRenderedFileURL = nil
+            coordinator.currentWebArchiveURL = fileURL; coordinator.currentOriginalURL = originalURL; coordinator.currentLiveURL = nil
+            if let htmlData = try? Data(contentsOf: fileURL),
+               let html = String(bytes: htmlData, encoding: .utf8) ?? String(bytes: htmlData, encoding: .isoLatin1),
+               !html.isEmpty {
+                webView.loadHTMLString(html, baseURL: originalURL)
             } else if let onFirstPaint = coordinator.onFirstPaint {
                 coordinator.hasCompletedInitialPaint = true
                 Task { @MainActor in onFirstPaint() }
@@ -168,7 +209,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         let slot: ReaderWebViewSlot
         switch content {
         case .readerHTML: slot = .reader
-        case .webArchive: slot = .webArchive
+        case .webArchive, .stagedRawHTML: slot = .webArchive
         case .liveURL: slot = .liveWeb
         }
         if let poolKey {
@@ -339,22 +380,35 @@ extension OfflineHTMLWebView {
             webView.evaluateJavaScript("window.__tbApplyHighlights && window.__tbApplyHighlights(\(json))")
         }
 
-        func scrollToPendingHighlightIfReady(in webView: WKWebView, fallbackRestoreScroll: Bool) {
+        func scrollToPendingHighlightIfReady(in webView: WKWebView, isFreshLoad: Bool, fallbackRestoreScroll: Bool) {
             guard hasCompletedInitialPaint, let target = pendingHighlightScrollQuote, !target.isEmpty else { return }
             let capturedProgress = initialScrollProgress
             pendingHighlightScrollQuote = nil
-            syncHighlightsIfNeeded(pendingHighlightQuotes + [target], in: webView)
-            guard let encoded = try? JSONEncoder().encode(target),
-                  let literal = String(data: encoded, encoding: .utf8) else {
+            var mergedQuotes = pendingHighlightQuotes
+            if !mergedQuotes.contains(target) { mergedQuotes.append(target) }
+            lastAppliedHighlights = mergedQuotes
+
+            guard let quotesData = try? JSONEncoder().encode(mergedQuotes),
+                  let quotesJSON = String(data: quotesData, encoding: .utf8),
+                  let targetData = try? JSONEncoder().encode(target),
+                  let targetLiteral = String(data: targetData, encoding: .utf8) else {
                 if fallbackRestoreScroll && capturedProgress > 0.01 {
                     webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(capturedProgress))")
                 }
                 onDidScrollToHighlight?()
                 return
             }
+
+            let instantFlag = isFreshLoad ? "true" : "false"
+            let script = """
+            (function() {
+              if (window.__tbApplyHighlights) { window.__tbApplyHighlights(\(quotesJSON)); }
+              return window.__tbScrollToHighlight ? window.__tbScrollToHighlight(\(targetLiteral), \(instantFlag)) : false;
+            })();
+            """
             Task { @MainActor [weak self, weak webView] in
                 guard let webView else { return }
-                let result = try? await webView.evaluateJavaScript("window.__tbScrollToHighlight ? window.__tbScrollToHighlight(\(literal)) : false")
+                let result = try? await webView.evaluateJavaScript(script)
                 let matched = (result as? Bool) ?? false
                 if !matched && fallbackRestoreScroll && capturedProgress > 0.01 {
                     _ = try? await webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(capturedProgress))")
@@ -412,13 +466,15 @@ extension OfflineHTMLWebView {
             hasCompletedInitialPaint = true
             processTerminateRetries = 0
             lastAppliedHighlights = []
-            syncHighlightsIfNeeded(pendingHighlightQuotes, in: webView)
             if let target = pendingHighlightScrollQuote, !target.isEmpty {
                 didRestoreInitialScroll = true
-                scrollToPendingHighlightIfReady(in: webView, fallbackRestoreScroll: true)
-            } else if !didRestoreInitialScroll && initialScrollProgress > 0.01 {
-                didRestoreInitialScroll = true
-                webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(initialScrollProgress))")
+                scrollToPendingHighlightIfReady(in: webView, isFreshLoad: true, fallbackRestoreScroll: true)
+            } else {
+                syncHighlightsIfNeeded(pendingHighlightQuotes, in: webView)
+                if !didRestoreInitialScroll && initialScrollProgress > 0.01 {
+                    didRestoreInitialScroll = true
+                    webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(initialScrollProgress))")
+                }
             }
             onFirstPaint?()
         }
@@ -434,9 +490,14 @@ extension OfflineHTMLWebView {
                 webView.loadFileURL(fileURL, allowingReadAccessTo: baseDir)
             } else if let html = fallbackHTML {
                 webView.loadHTMLString(html, baseURL: currentBaseDirectory)
-            } else if let waURL = currentWebArchiveURL, let originalURL = currentOriginalURL,
-                      let data = try? Data(contentsOf: waURL), data.count >= 256 {
-                webView.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: originalURL)
+            } else if let waURL = currentWebArchiveURL, let originalURL = currentOriginalURL {
+                if waURL.pathExtension.lowercased() == "html",
+                   let htmlData = try? Data(contentsOf: waURL),
+                   let html = String(bytes: htmlData, encoding: .utf8) ?? String(bytes: htmlData, encoding: .isoLatin1) {
+                    webView.loadHTMLString(html, baseURL: originalURL)
+                } else if let data = try? Data(contentsOf: waURL), data.count >= 256 {
+                    webView.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: originalURL)
+                }
             } else if let liveURL = currentLiveURL {
                 webView.load(URLRequest(url: liveURL))
             }

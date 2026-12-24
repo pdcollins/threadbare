@@ -46,13 +46,24 @@ struct DuoStoryDetailView: View {
     var effectiveHasWebArchive: Bool {
         let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
         if hasWebArchive || ArticleReaderView.existingWebArchiveURL(for: resolvedArchive, in: dir) != nil { return true }
+        if ArticleReaderView.existingStagedRawHTMLURL(in: dir) != nil { return true }
         return !ArticleReaderView.archiveHasLocalFile(resolvedArchive, in: dir)
-            && ArticleReaderView.canShowLiveWebPreview(for: story, isOnline: container.isOnline)
+            && ArticleReaderView.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir)
     }
 
     var commentsSide: CommentsPaneSide {
         get { CommentsPaneSide(rawValue: commentsSideRaw) ?? .trailing }
         nonmutating set { commentsSideRaw = newValue.rawValue }
+    }
+
+    var effectiveTargetHighlightQuote: String? {
+        if let local = targetHighlightQuote, !local.isEmpty { return local }
+        if let pending = container.pendingNavigationTarget,
+           pending.storyID == story.id,
+           let quote = pending.targetHighlightQuote, !quote.isEmpty {
+            return quote
+        }
+        return nil
     }
 
     var displayedCommentCount: Int { max(comments.count, story.commentCount) }
@@ -75,8 +86,14 @@ struct DuoStoryDetailView: View {
                     archive: $archive, storyDirectory: $storyDirectory,
                     findController: findController,
                     savedHighlightQuotes: storyHighlightQuotes,
-                    targetHighlightQuote: targetHighlightQuote,
-                    onDidScrollToHighlight: { targetHighlightQuote = nil },
+                    targetHighlightQuote: effectiveTargetHighlightQuote,
+                    onDidScrollToHighlight: {
+                        targetHighlightQuote = nil
+                        if container.pendingNavigationTarget?.storyID == story.id,
+                           container.pendingNavigationTarget?.targetHighlightQuote != nil {
+                            container.pendingNavigationTarget = nil
+                        }
+                    },
                     onHighlightSelection: { selectedText in
                         highlightDraft = HighlightDraft(quote: selectedText)
                     },
@@ -192,10 +209,15 @@ private extension DuoStoryDetailView {
         let cached = container.repository.fetchArchiveSync(storyID: story.id)
         archive = cached; storyDirectory = dir
         let hasValidWeb = ArticleReaderView.existingWebArchiveURL(for: cached, in: dir) != nil
+        if effectiveTargetHighlightQuote != nil {
+            hasWebArchive = hasValidWeb || ArticleReaderView.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir)
+            readerMode = .reader
+            return
+        }
         if ArticleReaderView.archiveHasLocalFile(cached, in: dir) {
             hasWebArchive = hasValidWeb
             readerMode = cached?.pdfPath != nil ? .pdf : ((cached?.readerHTMLPath == nil && hasValidWeb) ? .webArchive : .reader)
-        } else if story.offlineStatus != .stagedPendingProcessing && ArticleReaderView.canShowLiveWebPreview(for: story, isOnline: container.isOnline) {
+        } else if ArticleReaderView.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir) {
             hasWebArchive = true; readerMode = .webArchive
         } else { hasWebArchive = false; readerMode = .reader }
     }

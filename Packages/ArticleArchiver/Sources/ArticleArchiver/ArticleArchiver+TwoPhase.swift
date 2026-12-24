@@ -153,16 +153,28 @@ extension ArticleArchiver {
         let readerData = Data(finalized.cleanHTML.utf8)
         let readerFilename: String? = hasUsableReaderBody
             ? (try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")).lastPathComponent : nil
+
+        // When formatted offline (e.g. Airplane Mode) without a live `.webarchive` capture,
+        // preserve `raw.html` as `web_fallback.html` so both Reader and Web tabs remain usable offline.
+        var effectiveWebFilename = capture.filename
+        var effectiveWebBytes = capture.bytes
+        if effectiveWebFilename == nil, manifest.skipReadability != true, rawData.count >= 64 {
+            if let fallbackURL = try? await fileStore.writeFile(rawData, storyID: storyID, filename: "web_fallback.html") {
+                effectiveWebFilename = fallbackURL.lastPathComponent
+                effectiveWebBytes = Int64(rawData.count)
+            }
+        }
+
         cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: finalized.keptFilenames)
         let archived = ArchivedArticle(
             storyID: storyID, sourceURL: manifest.sourceURL, extractedTitle: header.title,
-            byline: header.author, excerpt: header.subtitle, readerHTMLPath: readerFilename, webArchivePath: capture.filename,
+            byline: header.author, excerpt: header.subtitle, readerHTMLPath: readerFilename, webArchivePath: effectiveWebFilename,
             plainText: plainText, estimatedReadingMinutes: max(1, plainText.split(whereSeparator: \.isWhitespace).count / 220),
-            byteSize: (readerFilename != nil ? Int64(readerData.count) : 0) + stagedKeptImageBytes(in: dir, filenames: finalized.keptFilenames) + capture.bytes
+            byteSize: (readerFilename != nil ? Int64(readerData.count) : 0) + stagedKeptImageBytes(in: dir, filenames: finalized.keptFilenames) + effectiveWebBytes
         )
-        let finalStatus: OfflineStatus = (readerFilename == nil && capture.filename != nil)
+        let finalStatus: OfflineStatus = (readerFilename == nil && effectiveWebFilename != nil)
             ? .webArchiveOnly
-            : capture.status
+            : (capture.filename != nil ? .webArchiveCached : .readerCached)
         return (archived, finalStatus)
     }
 }

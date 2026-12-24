@@ -51,17 +51,25 @@ struct LiveWebPreviewPill: View {
 }
 
 extension ArticleReaderView {
-    static func canShowLiveWebPreview(for story: Story, isOnline: Bool) -> Bool {
-        guard isOnline, let url = story.url else { return false }
+    static func existingStagedRawHTMLURL(in dir: URL) -> URL? {
+        let rawURL = dir.appendingPathComponent("raw.html")
+        guard let size = (try? rawURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size >= 64 else { return nil }
+        return rawURL
+    }
+
+    static func canShowLiveWebPreview(for story: Story, isOnline: Bool, in dir: URL? = nil) -> Bool {
+        guard let url = story.url else { return false }
         if url.pathExtension.lowercased() == "pdf" { return false }
         if SocialPostArchiver.unsupportedPlatformName(for: url) != nil { return false }
-        return true
+        if isOnline { return true }
+        if let dir, existingStagedRawHTMLURL(in: dir) != nil { return true }
+        return false
     }
 
     static func existingWebArchiveURL(for archive: ArchivedArticle?, in dir: URL) -> URL? {
         guard let waPath = archive?.webArchivePath else { return nil }
         let fileURL = dir.appendingPathComponent(waPath)
-        guard let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size >= 256 else { return nil }
+        guard let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize), size >= 64 else { return nil }
         return fileURL
     }
 

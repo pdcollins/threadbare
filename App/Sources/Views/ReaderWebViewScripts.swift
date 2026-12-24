@@ -204,6 +204,20 @@ enum ReaderWebViewScripts {
         return (str || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       }
 
+      const BLOCK_TAGS = new Set([
+        'P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+        'BLOCKQUOTE', 'PRE', 'TR', 'TD', 'TH', 'FIGCAPTION', 'SECTION', 'ARTICLE'
+      ]);
+
+      function closestBlock(node) {
+        let el = node && node.parentElement;
+        while (el && el !== document.body) {
+          if (BLOCK_TAGS.has(el.tagName)) { return el; }
+          el = el.parentElement;
+        }
+        return document.body;
+      }
+
       window.__tbApplyHighlights = function(quotes) {
         document.querySelectorAll('mark.tb-highlight').forEach(function(mark) {
           const parent = mark.parentNode;
@@ -224,20 +238,29 @@ enum ReaderWebViewScripts {
           const map = [];
           let norm = '';
           let prevSpace = true;
+          let prevBlock = null;
           let node;
           while ((node = walker.nextNode())) {
             const raw = node.nodeValue || '';
+            if (!raw) { continue; }
+            const block = closestBlock(node);
+            if (prevBlock && block !== prevBlock && !prevSpace) {
+              norm += ' ';
+              map.push({ node: node, offset: 0, synthetic: true });
+              prevSpace = true;
+            }
+            prevBlock = block;
             for (let i = 0; i < raw.length; i++) {
               const ch = raw[i];
               if (/\\s/.test(ch)) {
                 if (!prevSpace) {
                   norm += ' ';
-                  map.push({ node: node, offset: i });
+                  map.push({ node: node, offset: i, synthetic: false });
                   prevSpace = true;
                 }
               } else {
                 norm += ch.toLowerCase();
-                map.push({ node: node, offset: i });
+                map.push({ node: node, offset: i, synthetic: false });
                 prevSpace = false;
               }
             }
@@ -248,10 +271,11 @@ enum ReaderWebViewScripts {
           const endIdx = idx + needle.length - 1;
           if (endIdx >= map.length) { return; }
 
-          // Group contiguous character offsets per text node
+          // Group contiguous non-synthetic character offsets per text node
           const nodeRanges = [];
           for (let k = idx; k <= endIdx; k++) {
             const entry = map[k];
+            if (entry.synthetic) { continue; }
             const last = nodeRanges.length ? nodeRanges[nodeRanges.length - 1] : null;
             if (last && last.node === entry.node) {
               last.end = entry.offset + 1;
@@ -275,7 +299,7 @@ enum ReaderWebViewScripts {
         });
       };
 
-      window.__tbScrollToHighlight = function(rawQuote) {
+      window.__tbScrollToHighlight = function(rawQuote, instant) {
         const needle = normalizeText(rawQuote);
         if (!needle) { return false; }
         const marks = Array.from(document.querySelectorAll('mark.tb-highlight'));
@@ -285,13 +309,24 @@ enum ReaderWebViewScripts {
           target = marks.find(function(m) { return (m.dataset.tbQuote || '').indexOf(prefix) >= 0; });
         }
         if (!target) { return false; }
+
+        function scrollToTarget(useInstant) {
+          const rect = target.getBoundingClientRect();
+          const targetY = Math.max(0, Math.round(window.scrollY + rect.top - window.innerHeight * 0.32));
+          window.scrollTo({ top: targetY, behavior: useInstant ? 'instant' : 'smooth' });
+        }
+
+        const group = marks.filter(function(m) { return m.dataset.tbQuote === target.dataset.tbQuote; });
+        group.forEach(function(m) { m.classList.add('tb-highlight-focus'); });
+        setTimeout(function() {
+          group.forEach(function(m) { m.classList.remove('tb-highlight-focus'); });
+        }, 1800);
+
         requestAnimationFrame(function() {
-          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          const group = marks.filter(function(m) { return m.dataset.tbQuote === target.dataset.tbQuote; });
-          group.forEach(function(m) { m.classList.add('tb-highlight-focus'); });
-          setTimeout(function() {
-            group.forEach(function(m) { m.classList.remove('tb-highlight-focus'); });
-          }, 1600);
+          scrollToTarget(Boolean(instant));
+          if (instant) {
+            setTimeout(function() { scrollToTarget(true); }, 160);
+          }
         });
         return true;
       };
