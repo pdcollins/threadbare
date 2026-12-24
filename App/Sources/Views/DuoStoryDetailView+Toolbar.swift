@@ -7,7 +7,10 @@ extension DuoStoryDetailView {
     @ToolbarContentBuilder
     var standardPhoneArticleBottomToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .bottomBar) {
-            commentsToggleControl; Spacer(); listenToolbarButton; Spacer(); shareToolbarMenu; Spacer()
+            if !story.isExternalLinkPost {
+                commentsToggleControl; Spacer()
+            }
+            listenToolbarButton; Spacer(); shareToolbarMenu; Spacer()
             Menu {
                 if story.url != nil, readerMode != .pdf {
                     Button { readerMode = readerMode == .reader ? .webArchive : .reader } label: {
@@ -25,13 +28,25 @@ extension DuoStoryDetailView {
     var primaryArticleToolbarItems: some ToolbarContent {
         #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
-            ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
-                .visibilityPriority(.high)
+            ToolbarItemGroup(placement: .primaryAction) {
+                if !story.isExternalLinkPost { commentsToggleControl }
+                listenToolbarButton
+                shareToolbarMenu
+            }
+            .visibilityPriority(.high)
         } else {
-            ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if !story.isExternalLinkPost { commentsToggleControl }
+                listenToolbarButton
+                shareToolbarMenu
+            }
         }
         #else
-        ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
+        ToolbarItemGroup(placement: .primaryAction) {
+            if !story.isExternalLinkPost { commentsToggleControl }
+            listenToolbarButton
+            shareToolbarMenu
+        }
         #endif
     }
 
@@ -90,28 +105,20 @@ extension DuoStoryDetailView {
             Label(showFindBar ? "Hide Find in Page" : "Find in Page", systemImage: "magnifyingglass")
         }
         Button { showThemeSheet = true } label: { Label("Typography & Theme", systemImage: "textformat.size") }
-        Button { highlightDraft = HighlightDraft() } label: { Label("Highlight", systemImage: "highlighter") }
+        Button {
+            Task {
+                let selected = await findController.fetchSelectedText()
+                highlightDraft = HighlightDraft(quote: selected)
+            }
+        } label: { Label("Highlight", systemImage: "highlighter") }
         Button { showHighlightsLibrary = true } label: { Label("All Highlights & Notes", systemImage: "list.bullet.rectangle") }
-        Divider()
-        if story.url != nil {
-            Button {
-                ReaderWebViewPool.shared.invalidate(for: story.id)
-                Task { await container.archiveStoryImmediately(story, force: true) }
-            } label: {
-                Label("Re-download Offline", systemImage: "arrow.down.circle")
-            }
-        }
-        if resolvedArchive?.readerHTMLPath != nil, container.intelligenceAvailability.isAvailable {
-            Button { Task { await polishWithAppleIntelligence() } } label: {
-                Label(isPolishingWithAI ? "Polishing..." : "Polish with Apple Intelligence", systemImage: "sparkles")
-            }
-            .disabled(isPolishingWithAI)
-        }
         Divider()
         if let articleURL = story.url {
             Button { openURL(articleURL) } label: { Label("Open Link in Browser", systemImage: "safari") }
         }
-        Button { openURL(story.hackerNewsWebURL) } label: { Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square") }
+        if !story.isExternalLinkPost {
+            Button { openURL(story.hackerNewsWebURL) } label: { Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square") }
+        }
     }
 
     func exportAsBook() async {
@@ -213,16 +220,6 @@ extension DuoStoryDetailView {
         isRead = next
         container.notifyLibraryChanged()
         container.scheduleAutoCloudSync()
-    }
-
-    func polishWithAppleIntelligence() async {
-        guard !isPolishingWithAI else { return }
-        isPolishingWithAI = true
-        defer { isPolishingWithAI = false }
-        if let polished = await container.polishCachedArticleOffline(storyID: story.id) {
-            ReaderWebViewPool.shared.invalidate(for: story.id)
-            archive = polished
-        }
     }
 
     func applyPendingNavigationIfMatching() {

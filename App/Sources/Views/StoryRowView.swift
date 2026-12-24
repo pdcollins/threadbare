@@ -89,18 +89,25 @@ struct StoryRowView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
-                HStack(spacing: 3) {
-                    Image(systemName: "arrowtriangle.up.fill")
-                        .font(.system(size: 8))
-                        .foregroundStyle(.orange.opacity(0.85))
-                    Text("\(story.score)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                if !story.isExternalLinkPost {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrowtriangle.up.fill")
+                            .font(.system(size: 8))
+                            .foregroundStyle(.orange.opacity(0.85))
+                        Text("\(story.score)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
 
-                commentCountBadge
+                    commentCountBadge
+                } else {
+                    Text("Saved Link")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
 
                 if let readingMinutes {
                     Text("\(readingMinutes)m read")
@@ -163,8 +170,12 @@ private struct StorySyncBadgeView: View {
         switch offlineStatus {
         case .readerCached, .webArchiveCached, .pdfCached: true
         case .commentsOnlyPaywalled: !hasExternalURL
-        case .notDownloaded, .downloading, .failed: false
+        case .webArchiveOnly, .notDownloaded, .downloading, .failed: false
         }
+    }
+
+    private var isWebOnlyPartial: Bool {
+        offlineStatus == .webArchiveOnly
     }
 
     private var isExtractionFailed: Bool {
@@ -179,6 +190,7 @@ private struct StorySyncBadgeView: View {
         case nil:
             if hasReadableOfflineArticle { return 4 }
             if offlineStatus == .commentsOnlyPaywalled && isUnsupportedSource { return 5 }
+            if isWebOnlyPartial { return 7 }
             return isExtractionFailed ? 6 : 0
         }
     }
@@ -211,6 +223,13 @@ private struct StorySyncBadgeView: View {
                         .foregroundStyle(.secondary)
                         .transition(.scale(scale: 0.55).combined(with: .opacity))
                         .accessibilityLabel("Source not supported offline; comments saved")
+                } else if isWebOnlyPartial {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 19))
+                        .foregroundStyle(.yellow)
+                        .frame(width: 30, height: 30)
+                        .transition(.scale(scale: 0.55).combined(with: .opacity))
+                        .accessibilityLabel("Saved offline in Web view only; clean Reader extraction unavailable")
                 } else if isExtractionFailed {
                     Button(action: onQuickDownload) {
                         Image(systemName: "exclamationmark.circle")
@@ -232,7 +251,7 @@ private struct StorySyncBadgeView: View {
                     }
                     .buttonStyle(.borderless)
                     .transition(.scale(scale: 0.55).combined(with: .opacity))
-                    .accessibilityLabel("Download article for offline reading")
+                    .accessibilityLabel("Download post for offline reading")
                 }
             }
         }

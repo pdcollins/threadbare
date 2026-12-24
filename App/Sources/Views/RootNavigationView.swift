@@ -18,6 +18,7 @@ struct RootNavigationView: View {
     @State private var isShowingComments = false
     @State private var showSettings = false
     @State private var hasSystemVerticalBar = VerticalBarEdgeObserver.initialHasVerticalBar()
+    @State private var feedMultiSelect = FeedMultiSelectState()
 
     private var isStandardCompactPhone: Bool {
         horizontalSizeClass == .compact && !hasSystemVerticalBar
@@ -27,7 +28,7 @@ struct RootNavigationView: View {
         Group {
             if horizontalSizeClass == .compact {
                 NavigationStack(path: $compactPath) {
-                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, searchText: $searchText, isSplitSidebar: false)
+                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, searchText: $searchText, multiSelect: feedMultiSelect, isSplitSidebar: false)
                         .toolbar { primaryFeedToolbar }
                         .navigationDestination(for: Story.self) { story in
                             DuoStoryDetailView(
@@ -39,7 +40,7 @@ struct RootNavigationView: View {
                 }
             } else {
                 NavigationSplitView {
-                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, searchText: $searchText, isSplitSidebar: true)
+                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, searchText: $searchText, multiSelect: feedMultiSelect, isSplitSidebar: true)
                         .toolbar { primaryFeedToolbar }
                 } detail: {
                     if let story = selectedStory {
@@ -143,19 +144,54 @@ struct RootNavigationView: View {
     private var primaryFeedToolbar: some ToolbarContent {
         if isStandardCompactPhone {
             ToolbarItem(placement: .topBarTrailing) {
-                settingsButton
+                if feedMultiSelect.isActive {
+                    Button("Done") { feedMultiSelect.finish() }
+                        .fontWeight(.semibold)
+                } else {
+                    settingsButton
+                }
             }
-            DefaultToolbarItem(kind: .search, placement: .bottomBar)
-            ToolbarSpacer(.flexible, placement: .bottomBar)
-            ToolbarItemGroup(placement: .bottomBar) {
-                audioPlaybackToggleButton
-                BulkDownloadToolbarButton(
-                    bulkBox: container.stageAnimator.bulkBox,
-                    defaultCount: container.downloadSettings.storiesPerSync,
-                    processingSymbolName: container.processingSymbolName,
-                    onDownload: { container.triggerFlightPackDownload(count: $0) },
-                    onCancel: { container.cancelFlightPackDownload() }
-                )
+            if feedMultiSelect.isActive {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button { feedMultiSelect.onMarkRead?() } label: {
+                        Label("Mark Read", systemImage: "checkmark.circle")
+                    }
+                    .disabled(!feedMultiSelect.hasAnyUnreadSelected)
+                    Spacer()
+                    Button { feedMultiSelect.onMarkUnread?() } label: {
+                        Label("Mark Unread", systemImage: "envelope.badge")
+                    }
+                    .disabled(!feedMultiSelect.hasAnyReadSelected)
+                    Spacer()
+                    Button { feedMultiSelect.onAddBookmarks?() } label: {
+                        Label("Add to Bookmarks", systemImage: "bookmark.fill")
+                    }
+                    .disabled(!feedMultiSelect.hasAnyUnbookmarkedSelected)
+                    Spacer()
+                    Button { feedMultiSelect.onRemoveBookmarks?() } label: {
+                        Label("Remove from Bookmarks", systemImage: "bookmark.slash")
+                    }
+                    .disabled(!feedMultiSelect.hasAnyBookmarkedSelected)
+                    Spacer()
+                    Button(role: .destructive) { feedMultiSelect.onRequestDeleteLocal?() } label: {
+                        Label("Delete Local Copies", systemImage: "trash")
+                            .foregroundStyle(feedMultiSelect.selectedDownloadedCount > 0 ? Color.red : Color.secondary)
+                    }
+                    .disabled(feedMultiSelect.selectedDownloadedCount == 0)
+                }
+            } else {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                ToolbarItemGroup(placement: .bottomBar) {
+                    audioPlaybackToggleButton
+                    BulkDownloadToolbarButton(
+                        bulkBox: container.stageAnimator.bulkBox,
+                        defaultCount: container.downloadSettings.storiesPerSync,
+                        processingSymbolName: container.processingSymbolName,
+                        onDownload: { container.triggerFlightPackDownload(count: $0) },
+                        onCancel: { container.cancelFlightPackDownload() }
+                    )
+                }
             }
         } else {
             #if compiler(>=6.4)
@@ -256,13 +292,13 @@ private struct BulkDownloadToolbarButton: View {
                     Label("Cancel Download", systemImage: "xmark.circle")
                 }
             } else if case .checking = bulkBox.bulkFeedback {
-                Text("Checking Offline Articles...")
+                Text("Checking Offline Posts...")
             } else if bulkBox.bulkFeedback == .upToDate {
-                Text("All Articles Saved Offline")
+                Text("All Posts Saved Offline")
             } else {
                 ForEach([10, 20, 30, 50], id: \.self) { count in
                     Button { onDownload(count) } label: {
-                        Label("Download \(count) Articles", systemImage: "arrow.down.circle")
+                        Label("Download \(count) Posts", systemImage: "arrow.down.circle")
                     }
                 }
             }
@@ -282,15 +318,15 @@ private struct BulkDownloadToolbarButton: View {
     private var accessibilityLabelText: String {
         if let stage = bulkBox.stage {
             switch stage {
-            case .downloading: return "Downloading articles"
+            case .downloading: return "Downloading posts"
             case .downloadedPendingProcessing: return "Downloaded, preparing to process"
-            case .processing: return "Processing articles offline"
+            case .processing: return "Processing posts offline"
             }
         }
         switch bulkBox.bulkFeedback {
-        case .checking: return "Checking offline articles"
-        case .upToDate: return "Articles already saved offline"
-        case .idle: return "Download \(defaultCount) Articles"
+        case .checking: return "Checking offline posts"
+        case .upToDate: return "Posts already saved offline"
+        case .idle: return "Download \(defaultCount) Posts"
         }
     }
 }

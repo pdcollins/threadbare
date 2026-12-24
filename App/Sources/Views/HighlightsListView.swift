@@ -77,7 +77,7 @@ struct HighlightsListView: View {
                 ContentUnavailableView(
                     "No Highlights Yet",
                     systemImage: "highlighter",
-                    description: Text("Select text while reading or use Highlight in any article to build your clippings library.")
+                    description: Text("Select text while reading or use Highlight in any post to build your clippings library.")
                 )
             } else if filteredHighlights.isEmpty {
                 ContentUnavailableView.search(text: filterText)

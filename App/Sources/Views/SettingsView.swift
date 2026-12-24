@@ -16,6 +16,9 @@ struct SettingsView: View {
     @State private var showExporter = false
     @State private var showImporter = false
     @State private var showClearArticlesConfirm = false
+    @State private var showMarkAllUnreadConfirm = false
+    @State private var isMarkingAllUnread = false
+    @State private var markAllUnreadFeedback: String?
     @State private var showVoicePicker = false
     @State private var showThemeSheet = false
     @State private var statusBanner: String?
@@ -35,13 +38,13 @@ struct SettingsView: View {
                     }
                 }
 
+                backgroundDownloadsSection(bindable: $bindable)
+                storageAndPrivacySection(bindable: $bindable)
+                feedsToPrefetchSection
+                appleIntelligenceSection(bindable: $bindable)
                 readingAndLibrarySection(bindable: $bindable)
                 feedAndSearchSection(bindable: $bindable)
-                backgroundDownloadsSection(bindable: $bindable)
                 audioReaderSection
-                appleIntelligenceSection(bindable: $bindable)
-                feedsToPrefetchSection
-                storageAndPrivacySection(bindable: $bindable)
                 iCloudAndBackupsSection(bindable: $bindable)
                 SettingsMutedDomainsSection()
 
@@ -58,28 +61,36 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .alert("Clear Offline Articles?", isPresented: $showClearArticlesConfirm) {
-                Button("Clear Non-Bookmarked Articles", role: .destructive) {
+            .alert("Clear Offline Posts?", isPresented: $showClearArticlesConfirm) {
+                Button("Clear Non-Bookmarked Posts", role: .destructive) {
                     Task {
                         try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: true)
                         diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
                         container.notifyLibraryChanged()
                         container.scheduleWidgetReload()
-                        statusBanner = "Cleared non-bookmarked offline articles."
+                        statusBanner = "Cleared non-bookmarked offline posts."
                     }
                 }
-                Button("Clear All Offline Articles", role: .destructive) {
+                Button("Clear All Offline Posts", role: .destructive) {
                     Task {
                         try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: false)
                         diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
                         container.notifyLibraryChanged()
                         container.scheduleWidgetReload()
-                        statusBanner = "Cleared all offline articles."
+                        statusBanner = "Cleared all offline posts."
                     }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Downloaded articles, PDFs, and full pages will be removed from local storage.")
+                Text("Downloaded posts, PDFs, and full pages will be removed from local storage.")
+            }
+            .alert("Mark All Posts Unread?", isPresented: $showMarkAllUnreadConfirm) {
+                Button("Mark All Unread", role: .destructive) {
+                    Task { await performMarkAllUnread() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This will reset the read indicator on every post in your library.")
             }
             .fileExporter(
                 isPresented: $showExporter,
@@ -115,7 +126,7 @@ struct SettingsView: View {
 
 private extension SettingsView {
     func readingAndLibrarySection(bindable: Bindable<AppContainer>) -> some View {
-        Section("Reading & Library") {
+        Section {
             NavigationLink {
                 HighlightsListView { storyID in
                     container.navigateToStory(id: storyID, openComments: false)
@@ -131,22 +142,59 @@ private extension SettingsView {
                     Label("Reader Typography & Theme", systemImage: "textformat.size").foregroundStyle(.primary)
                 }
             }
-            Toggle("Open Links in Threadbare Reader", isOn: bindable.downloadSettings.openLinksInAppReader)
+            Toggle("Open In-App Links in Reader", isOn: bindable.downloadSettings.openLinksInAppReader)
+        } header: {
+            Text("Reading & Library")
+        } footer: {
+            Text("Opens links tapped inside posts and comments in Threadbare's built-in Reader instead of Safari. Hacker News links always open in Threadbare.")
         }
     }
 
     func feedAndSearchSection(bindable: Bindable<AppContainer>) -> some View {
         Section {
-            Toggle("Hide Read Articles", isOn: bindable.downloadSettings.hideReadStories)
+            Toggle("Hide Read Posts", isOn: bindable.downloadSettings.hideReadStories)
             Picker("Search Timeframe", selection: bindable.downloadSettings.searchLookbackWindow) {
                 ForEach(SearchLookbackWindow.allCases) { window in
                     Text(window.label).tag(window)
                 }
             }
+            Button(role: .destructive) {
+                showMarkAllUnreadConfirm = true
+            } label: {
+                HStack {
+                    Text(isMarkingAllUnread ? "Marking All Unread..." : "Mark All Unread")
+                    Spacer()
+                    if isMarkingAllUnread {
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(isMarkingAllUnread)
+            if let markAllUnreadFeedback {
+                Label(markAllUnreadFeedback, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
         } header: {
             Text("Feed & Search")
         } footer: {
-            Text("Hide Read Articles applies across all layouts and feeds. Search Timeframe limits front-page search results to recent Hacker News posts.")
+            Text("Hide Read Posts applies across all layouts and feeds. Search Timeframe limits front-page search results to recent Hacker News posts.")
+        }
+    }
+
+    func performMarkAllUnread() async {
+        guard !isMarkingAllUnread else { return }
+        isMarkingAllUnread = true
+        markAllUnreadFeedback = nil
+        defer { isMarkingAllUnread = false }
+        let updatedCount = (try? await container.repository.markAllUnread()) ?? 0
+        container.recordLocalReadStateReset()
+        container.notifyLibraryChanged()
+        container.scheduleAutoCloudSync(delaySeconds: 0.5)
+        if updatedCount == 0 {
+            markAllUnreadFeedback = "All posts are already unread."
+        } else {
+            markAllUnreadFeedback = "Marked \(updatedCount) \(updatedCount == 1 ? "post" : "posts") unread."
         }
     }
 
@@ -158,7 +206,7 @@ private extension SettingsView {
                 }
             }
             Stepper(
-                "Download \(container.downloadSettings.storiesPerSync) Stories",
+                "Download \(container.downloadSettings.storiesPerSync) Posts",
                 value: bindable.downloadSettings.storiesPerSync,
                 in: 10...100,
                 step: 10
@@ -221,7 +269,10 @@ private extension SettingsView {
             }
             Picker("Playback Speed", selection: Binding(
                 get: { audioReader.playbackSpeedMultiplier },
-                set: { audioReader.setPlaybackSpeed($0) }
+                set: {
+                    audioReader.setPlaybackSpeed($0)
+                    container.markSyncedSettingsModified()
+                }
             )) {
                 ForEach(AudioReaderController.speedPresets, id: \.self) { speed in
                     Text(speed == floor(speed) ? "\(Int(speed))×" : String(format: "%.2g×", speed)).tag(speed)
@@ -272,7 +323,7 @@ private extension SettingsView {
 
     func storageAndPrivacySection(bindable: Bindable<AppContainer>) -> some View {
         Section("Storage & Privacy") {
-            LabeledContent("Offline Articles", value: ByteCountFormatter.string(fromByteCount: diskUsageBytes, countStyle: .file))
+            LabeledContent("Offline Posts", value: ByteCountFormatter.string(fromByteCount: diskUsageBytes, countStyle: .file))
             Stepper(
                 "Storage Cap: \(DownloadSettings.formattedStorageCap(megabytes: container.downloadSettings.maxStorageBudgetMB))",
                 value: bindable.downloadSettings.maxStorageBudgetMB,
@@ -290,7 +341,7 @@ private extension SettingsView {
                     container.notifyLibraryChanged()
                 }
             }
-            Button("Clear Offline Articles...", role: .destructive) {
+            Button("Clear Offline Posts...", role: .destructive) {
                 showClearArticlesConfirm = true
             }
         }
@@ -320,7 +371,12 @@ private extension SettingsView {
             }
             Button("Export Backup") {
                 Task {
-                    if let bundle = try? await container.repository.buildBackupBundle(mutedDomains: container.downloadSettings.mutedDomains),
+                    let settingsData = container.encodeCurrentSyncedSettings()
+                    if let bundle = try? await container.repository.buildBackupBundle(
+                        mutedDomains: container.downloadSettings.mutedDomains,
+                        syncedSettingsJSON: settingsData,
+                        settingsUpdatedAt: container.localSyncedSettingsUpdatedAt
+                    ),
                        let data = try? await container.cloudSync.exportJSONBackup(bundle) {
                         backupDocument = JSONBackupDocument(data: data)
                         showExporter = true
@@ -333,7 +389,7 @@ private extension SettingsView {
         } header: {
             Text("iCloud & Local Backups")
         } footer: {
-            Text("iCloud Sync stores your bookmarks, read history, highlights, notes, and muted domains in your private iCloud database. Downloaded articles stay local on each device.")
+            Text("iCloud Sync stores your bookmarks, read history, highlights, notes, muted domains, and reading/audio preferences in your private iCloud database. Device-specific storage caps, network limits, and downloaded posts stay local on each device.")
         }
     }
 

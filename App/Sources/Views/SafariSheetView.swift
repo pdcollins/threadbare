@@ -15,7 +15,7 @@ struct SafariSheetView: UIViewControllerRepresentable {
 
 /// Rips any tapped external link into Threadbare's Apple News-style editorial Reader,
 /// loading instantly from SQLite/disk if already cached offline (e.g. embedded HN post links),
-/// and caching on the fly if fetched online.
+/// and letting the user bookmark or save the link offline into their library.
 struct LinkedArticleReaderSheet: View {
     let url: URL
 
@@ -29,75 +29,68 @@ struct LinkedArticleReaderSheet: View {
     @State private var fallbackToSafari = false
     @State private var nestedLinkURL: URL?
     @State private var expandedImage: ExpandedImageItem?
+    @State private var isBookmarked = false
+    @State private var isSavedOffline = false
+    @State private var saveToast: String?
 
     private var syntheticStoryID: Int {
         URLSanitizer.stableSyntheticID(for: url)
     }
 
     private var cleanHost: String {
-        url.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression) ?? "Article"
+        url.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression) ?? "Post"
+    }
+
+    private var themeBackgroundUIColor: UIColor {
+        container.typography.theme.swiftUIBackgroundColor.map { UIColor($0) } ?? .systemBackground
     }
 
     var body: some View {
         NavigationStack {
-            Group {
-                if isLoading {
-                    VStack(spacing: 14) {
-                        ProgressView()
-                            .controlSize(.large)
-                        Text(cleanHost.uppercased())
-                            .font(.caption.bold())
-                            .foregroundStyle(.orange)
-                        Text("Extracting clean article & images...")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let archive, let dir = directory {
-                    if let pdfPath = archive.pdfPath {
-                        PDFKitView(fileURL: dir.appendingPathComponent(pdfPath))
-                    } else if let htmlPath = archive.readerHTMLPath,
-                              let rawHTML = try? String(contentsOf: dir.appendingPathComponent(htmlPath), encoding: .utf8) {
-                        let styled = container.typography.wrapReaderHTML(
-                            metadata: ReaderArticleMetadata(
-                                title: archive.extractedTitle,
-                                domain: cleanHost,
-                                byline: archive.byline,
-                                excerpt: archive.excerpt,
-                                readingMinutes: archive.estimatedReadingMinutes
-                            ),
-                            bodyHTML: rawHTML
-                        )
-                        OfflineHTMLWebView(
-                            content: .readerHTML(html: styled, baseDirectory: dir),
-                            onLinkTapped: { tapped in nestedLinkURL = tapped },
-                            onImageTapped: { item in expandedImage = item }
-                        )
-                    } else {
-                        SafariSheetView(url: url)
-                    }
-                } else if fallbackToSafari {
-                    SafariSheetView(url: url)
-                } else {
-                    ContentUnavailableView {
-                        Label("Unable to Extract Article", systemImage: "doc.text.magnifyingglass")
-                    } description: {
-                        Text("This page may require login or JavaScript rendering.")
-                    } actions: {
-                        Button("Open in Browser") {
-                            openURL(url)
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
+            ZStack(alignment: .bottom) {
+                contentBody
+                if let saveToast {
+                    Text(saveToast)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
+                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                        .padding(.bottom, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(.easeInOut(duration: 0.2), value: saveToast)
+            .background(container.typography.theme.swiftUIBackgroundColor ?? Color(.systemBackground))
             .navigationTitle(cleanHost)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if archive != nil {
+                        Button {
+                            Task { await toggleKeepOffline() }
+                        } label: {
+                            Label(
+                                isSavedOffline ? "Saved Offline" : "Save Offline",
+                                systemImage: isSavedOffline ? "checkmark.circle.fill" : "arrow.down.circle"
+                            )
+                            .foregroundStyle(isSavedOffline ? .green : .primary)
+                        }
+                        Button {
+                            Task { await toggleBookmark() }
+                        } label: {
+                            Label(
+                                isBookmarked ? "Remove Bookmark" : "Bookmark",
+                                systemImage: isBookmarked ? "bookmark.fill" : "bookmark"
+                            )
+                            .foregroundStyle(isBookmarked ? .orange : .primary)
+                        }
+                    }
                     Button {
                         openURL(url)
                     } label: {
@@ -117,9 +110,66 @@ struct LinkedArticleReaderSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var contentBody: some View {
+        if isLoading {
+            VStack(spacing: 14) {
+                ProgressView()
+                    .controlSize(.large)
+                Text(cleanHost.uppercased())
+                    .font(.caption.bold())
+                    .foregroundStyle(.orange)
+                Text("Extracting clean reader view & images...")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let archive, let dir = directory {
+            if let pdfPath = archive.pdfPath {
+                PDFKitView(fileURL: dir.appendingPathComponent(pdfPath))
+            } else if let htmlPath = archive.readerHTMLPath,
+                      let rawHTML = try? String(contentsOf: dir.appendingPathComponent(htmlPath), encoding: .utf8) {
+                let styled = container.typography.wrapReaderHTML(
+                    metadata: ReaderArticleMetadata(
+                        title: archive.extractedTitle,
+                        domain: cleanHost,
+                        byline: archive.byline,
+                        excerpt: archive.excerpt,
+                        readingMinutes: archive.estimatedReadingMinutes
+                    ),
+                    bodyHTML: rawHTML
+                )
+                OfflineHTMLWebView(
+                    content: .readerHTML(html: styled, baseDirectory: dir, bodyKey: "linked-\(syntheticStoryID)"),
+                    backgroundColor: themeBackgroundUIColor,
+                    themeCSS: ReaderStylesheet.css(for: container.typography),
+                    onLinkTapped: { tapped in nestedLinkURL = tapped },
+                    onImageTapped: { item in expandedImage = item }
+                )
+            } else {
+                SafariSheetView(url: url)
+            }
+        } else if fallbackToSafari {
+            SafariSheetView(url: url)
+        } else {
+            ContentUnavailableView {
+                Label("Unable to Extract Page", systemImage: "doc.text.magnifyingglass")
+            } description: {
+                Text("This page may require login or JavaScript rendering.")
+            } actions: {
+                Button("Open in Browser") {
+                    openURL(url)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
     private func loadOrFetchLinkedArticle() async {
         isLoading = true
         defer { isLoading = false }
+
+        await refreshSavedFlags()
 
         // 1. Instant offline load if already pre-archived
         if let cached = try? await container.repository.fetchArchive(storyID: syntheticStoryID) {
@@ -147,8 +197,50 @@ struct LinkedArticleReaderSheet: View {
             )
             archive = archived
             directory = try? await container.fileStore.storyDirectory(for: syntheticStoryID)
+            await refreshSavedFlags()
         } else {
             fallbackToSafari = true
+        }
+    }
+
+    private func refreshSavedFlags() async {
+        if let existing = try? await container.repository.fetchStory(id: syntheticStoryID) {
+            isBookmarked = existing.isBookmarked
+        }
+        isSavedOffline = (try? await container.repository.fetchSavedExternalFlag(storyID: syntheticStoryID)) ?? false
+    }
+
+    private func toggleKeepOffline() async {
+        guard archive != nil else { return }
+        let next = !isSavedOffline
+        try? await container.repository.setSavedExternalFlag(storyID: syntheticStoryID, isSaved: next)
+        isSavedOffline = next
+        container.notifyLibraryChanged()
+        container.scheduleAutoCloudSync()
+        showToast(next ? "Saved to Offline tab" : "Removed from Offline tab")
+    }
+
+    private func toggleBookmark() async {
+        guard archive != nil else { return }
+        if let updated = try? await container.repository.toggleBookmark(storyID: syntheticStoryID) {
+            isBookmarked = updated
+            if updated && !isSavedOffline {
+                try? await container.repository.setSavedExternalFlag(storyID: syntheticStoryID, isSaved: true)
+                isSavedOffline = true
+            }
+            container.notifyLibraryChanged()
+            container.scheduleAutoCloudSync()
+            showToast(updated ? "Added to Bookmarks" : "Removed from Bookmarks")
+        }
+    }
+
+    private func showToast(_ message: String) {
+        saveToast = message
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.0))
+            if saveToast == message {
+                saveToast = nil
+            }
         }
     }
 }

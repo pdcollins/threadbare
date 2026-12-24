@@ -42,7 +42,7 @@ struct TopStoriesProvider: TimelineProvider {
             let entry = TopStoriesEntry(
                 date: .now,
                 items: items.isEmpty
-                    ? [WidgetStoryItem(id: 0, title: "Open Threadbare Reader to download top stories")]
+                    ? [WidgetStoryItem(id: 0, title: "Open Threadbare Reader to download top posts")]
                     : items
             )
             let nextUpdate = Calendar.current.date(byAdding: .hour, value: 1, to: .now) ?? .now
@@ -85,7 +85,7 @@ struct TopStoriesWidget: Widget {
         StaticConfiguration(kind: "TopStoriesWidget", provider: TopStoriesProvider()) { entry in
             TopStoriesWidgetView(entry: entry)
         }
-        .configurationDisplayName("Threadbare Top Stories")
+        .configurationDisplayName("Threadbare Top Posts")
         .description("Glance at your saved offline Hacker News headlines.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
     }

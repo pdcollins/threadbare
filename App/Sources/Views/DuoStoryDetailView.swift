@@ -38,7 +38,6 @@ struct DuoStoryDetailView: View {
     @State var findController = ReaderFindController()
     @State var isBookmarked = false
     @State var isRead = true
-    @State var isPolishingWithAI = false
     @State var tappedCommentURL: URL?
     @State var sharePayload: ShareSheetPayload?
 
@@ -84,16 +83,18 @@ struct DuoStoryDetailView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Color.black
-                .opacity(isShowingComments ? 0.32 : 0)
+                .opacity((isShowingComments && !story.isExternalLinkPost) ? 0.32 : 0)
                 .ignoresSafeArea()
-                .allowsHitTesting(isShowingComments)
+                .allowsHitTesting(isShowingComments && !story.isExternalLinkPost)
                 .onTapGesture { dismissComments() }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isShowingComments)
 
-            if isLandscapeWide {
-                landscapeFloatingDrawer(width: drawerWidth, containerWidth: containerSize.width)
-            } else {
-                portraitFloatingDrawer(containerHeight: containerSize.height)
+            if !story.isExternalLinkPost {
+                if isLandscapeWide {
+                    landscapeFloatingDrawer(width: drawerWidth, containerWidth: containerSize.width)
+                } else {
+                    portraitFloatingDrawer(containerHeight: containerSize.height)
+                }
             }
         }
         .clipped()
@@ -154,9 +155,14 @@ struct DuoStoryDetailView: View {
         }
         .task(id: story.id) {
             sharePayload = nil; showFindBar = false; findController.clear()
+            if story.isExternalLinkPost { isShowingComments = false }
             applyPendingNavigationIfMatching()
             await reloadStoryFlagsAndHighlights()
-            await loadAndCacheCommentsOfflineFirst()
+            if !story.isExternalLinkPost {
+                await loadAndCacheCommentsOfflineFirst()
+            } else {
+                comments = []
+            }
         }
         .onChange(of: container.libraryRevision) { _, _ in
             reloadCachedCommentsIfNewer()

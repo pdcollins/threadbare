@@ -237,7 +237,7 @@ private func phaseSymbol(for state: FlightPackActivityAttributes.ContentState) -
 
 private func phaseHeadline(for phase: FlightPackActivityPhase) -> String {
     switch phase {
-    case .downloading: "Downloading Articles"
+    case .downloading: "Downloading Posts"
     case .processing: "Processing Offline"
     case .complete: "Ready for Offline Reading"
     }

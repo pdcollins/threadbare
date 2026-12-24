@@ -14,7 +14,7 @@ struct OfflineStatusBannerView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.orange)
             Text(didAttemptOfflineRefresh
-                 ? "You're offline. Showing saved articles."
+                 ? "You're offline. Showing saved posts."
                  : "Offline Mode")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.primary)
@@ -101,12 +101,12 @@ struct StoryFeedEmptyStateView: View {
             }
         } else if filterMode == .offlineOnly {
             ContentUnavailableView {
-                Label("No Offline Articles Yet", systemImage: "airplane.circle")
+                Label("No Offline Posts Yet", systemImage: "airplane.circle")
             } description: {
                 Text("Download a Flight Pack or tap the download button on any post to read without signal.")
             } actions: {
                 if isOnline {
-                    Button("Download Top Articles", action: onDownloadPack)
+                    Button("Download Top Posts", action: onDownloadPack)
                         .buttonStyle(.borderedProminent)
                         .tint(.orange)
                 }
@@ -123,12 +123,12 @@ struct StoryFeedEmptyStateView: View {
             } description: {
                 Text("Every post in this feed has been marked read.")
             } actions: {
-                Button("Show Read Articles", action: onShowReadStories)
+                Button("Show Read Posts", action: onShowReadStories)
                     .buttonStyle(.bordered)
             }
         } else {
             ContentUnavailableView(
-                isOnline ? "Loading Stories..." : "You're Offline",
+                isOnline ? "Loading Posts..." : "You're Offline",
                 systemImage: isOnline ? "newspaper" : "wifi.slash",
                 description: Text(isOnline
                                   ? "Pull down to refresh the feed."
@@ -139,7 +139,7 @@ struct StoryFeedEmptyStateView: View {
 
     private var searchEmptyMessage: String {
         switch filterMode {
-        case .offlineOnly: "No saved offline articles match \"\(trimmedSearch)\"."
+        case .offlineOnly: "No saved offline posts match \"\(trimmedSearch)\"."
         case .bookmarked: "No bookmarked posts match \"\(trimmedSearch)\"."
         case .all: "No posts match \"\(trimmedSearch)\" within your search timeframe."
         }
@@ -176,7 +176,9 @@ struct StoryRowContextMenuContent: View {
         if let articleURL = story.url {
             Button { onOpenURL(articleURL) } label: { Label("Open Link in Browser", systemImage: "safari") }
         }
-        Button { onOpenURL(story.hackerNewsWebURL) } label: { Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square") }
+        if !story.isExternalLinkPost {
+            Button { onOpenURL(story.hackerNewsWebURL) } label: { Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square") }
+        }
         if let domain = story.domain, !domain.isEmpty {
             Divider()
             Button(role: .destructive) { onMuteDomain(domain) } label: { Label("Mute \(domain)", systemImage: "eye.slash") }

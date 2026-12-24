@@ -35,6 +35,7 @@ struct CommentTreeView: View {
     @State private var collapsedIDs: Set<Int> = []
     @State private var threadFilter = ""
     @State private var visibleRowIDs: Set<Int> = []
+    @State private var topInViewRowIDs: Set<Int> = []
 
     private var topLevelComments: [Comment] {
         comments.filter { $0.depth == 0 }
@@ -69,7 +70,7 @@ struct CommentTreeView: View {
                             isHighlightedTarget: highlightedCommentID == entry.comment.id,
                             isContextOnly: entry.isContextOnly,
                             searchQuery: threadFilter,
-                            onToggleCollapse: { toggleCollapse(entry.comment.id) },
+                            onToggleCollapse: { toggleCollapse(entry.comment.id, using: scrollProxy) },
                             onOpenExternalURL: onOpenExternalURL,
                             onSaveAsHighlight: onSaveCommentHighlight,
                             onSharePermalink: onShareCommentPermalink,
@@ -77,11 +78,24 @@ struct CommentTreeView: View {
                         )
                         .id(entry.comment.id)
                         .onAppear { visibleRowIDs.insert(entry.comment.id) }
-                        .onDisappear { visibleRowIDs.remove(entry.comment.id) }
+                        .onDisappear {
+                            visibleRowIDs.remove(entry.comment.id)
+                            topInViewRowIDs.remove(entry.comment.id)
+                        }
+                        .onGeometryChange(for: Bool.self) { proxy in
+                            proxy.frame(in: .named("commentListSpace")).minY >= -8
+                        } action: { isTopInView in
+                            if isTopInView {
+                                topInViewRowIDs.insert(entry.comment.id)
+                            } else {
+                                topInViewRowIDs.remove(entry.comment.id)
+                            }
+                        }
                         .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
                     }
                 }
                 .listStyle(.plain)
+                .coordinateSpace(name: "commentListSpace")
                 .scrollContentBackground(.hidden)
                 .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92), value: collapsedIDs)
                 .contentMargins(.bottom, audioReader.isPlayerVisible ? 156 : 64, for: .scrollContent)
@@ -347,11 +361,19 @@ private extension CommentTreeView {
         }
     }
 
-    func toggleCollapse(_ id: Int) {
+    func toggleCollapse(_ id: Int, using scrollProxy: ScrollViewProxy) {
+        let isCollapsing = !collapsedIDs.contains(id)
+        let topWasClippedOffscreen = isCollapsing && !topInViewRowIDs.contains(id)
         let performToggle = {
-            if collapsedIDs.contains(id) { collapsedIDs.remove(id) } else { collapsedIDs.insert(id) }
+            if isCollapsing { collapsedIDs.insert(id) } else { collapsedIDs.remove(id) }
         }
         if reduceMotion { performToggle() } else { withAnimation(.spring(response: 0.28, dampingFraction: 0.92), performToggle) }
+        if topWasClippedOffscreen {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(35))
+                scrollTo(id: id, using: scrollProxy)
+            }
+        }
         persistCollapsedState()
     }
 

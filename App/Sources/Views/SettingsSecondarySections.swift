@@ -2,6 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsAboutSection: View {
+    @State private var activeDocument: BundledAboutDocument?
+
     private var appVersionLabel: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
@@ -9,17 +11,28 @@ struct SettingsAboutSection: View {
     }
 
     var body: some View {
-        Section("About Threadbare Reader") {
+        Section("About") {
             LabeledContent("Version", value: appVersionLabel)
             LabeledContent("License", value: "MPL-2.0 (Open Source)")
-            if let privacyURL = URL(string: "https://github.com/pdcollins/threadbare/blob/main/docs/PRIVACY_POLICY.md") {
-                Link("Privacy Policy", destination: privacyURL)
-            }
-            if let repoURL = URL(string: "https://github.com/pdcollins/threadbare") {
-                Link("Source Code on GitHub", destination: repoURL)
-            }
-            if let noticesURL = URL(string: "https://github.com/pdcollins/threadbare/blob/main/THIRD_PARTY_NOTICES.md") {
-                Link("Third-Party Licenses", destination: noticesURL)
+            aboutRow("Privacy Policy", document: .privacyPolicy)
+            aboutRow("Source Code on GitHub", document: .sourceCode)
+            aboutRow("Third-Party Licenses", document: .thirdPartyNotices)
+        }
+        .sheet(item: $activeDocument) { doc in
+            BundledDocumentReaderSheet(document: doc)
+        }
+    }
+
+    private func aboutRow(_ title: String, document: BundledAboutDocument) -> some View {
+        Button {
+            activeDocument = document
+        } label: {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
         }
     }

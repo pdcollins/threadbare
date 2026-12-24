@@ -43,6 +43,12 @@ targets:
     sources:
       - path: App/Sources
       - path: App/Resources
+      - path: docs/PRIVACY_POLICY.md
+        buildPhase: resources
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
+      - path: README.md
+        buildPhase: resources
     settings:
       base:
         SWIFT_VERSION: "6.0"

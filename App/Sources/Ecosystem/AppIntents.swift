@@ -8,9 +8,9 @@ import OfflineStorage
 /// (e.g., "Download HN Top 25 every morning at 7:00 AM on Wi-Fi").
 struct PrefetchTopStoriesIntent: AppIntent {
     static let title: LocalizedStringResource = "Download Hacker News Offline Pack"
-    static let description = IntentDescription("Downloads top Hacker News stories and comments for offline reading.")
+    static let description = IntentDescription("Downloads top Hacker News posts and comments for offline reading.")
 
-    @Parameter(title: "Story Count", default: 25)
+    @Parameter(title: "Post Count", default: 25)
     var count: Int
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -44,7 +44,7 @@ struct PrefetchTopStoriesIntent: AppIntent {
         settings.storiesPerSync = max(5, min(count, 100))
 
         let archived = try await coordinator.syncTopStories(settings: settings)
-        return .result(dialog: "Archived \(archived) Hacker News stories for offline reading.")
+        return .result(dialog: "Archived \(archived) Hacker News posts for offline reading.")
     }
 }
 
@@ -54,7 +54,7 @@ struct ThreadbareShortcuts: AppShortcutsProvider {
             intent: PrefetchTopStoriesIntent(),
             phrases: [
                 "Download Hacker News in \(.applicationName)",
-                "Prefetch \(.applicationName) stories"
+                "Prefetch \(.applicationName) posts"
             ],
             shortTitle: "Download HN Pack",
             systemImageName: "airplane.circle"
