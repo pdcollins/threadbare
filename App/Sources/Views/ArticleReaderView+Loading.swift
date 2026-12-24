@@ -10,7 +10,7 @@ extension ArticleReaderView {
         downloadFailedOffline = false
         let restoredProgress = container.repository.fetchReadingProgressSync(for: targetStoryID)
         initialScrollProgress = restoredProgress
-        readingProgress = restoredProgress
+        progressBox.progress = restoredProgress
         savedPDFPage = container.repository.fetchPDFPageSync(for: targetStoryID)
         embeddedLinks = EmbeddedLinkExtractor.extractArticleLinks(from: story.textHTML, excluding: story.url)
 
@@ -42,10 +42,18 @@ extension ArticleReaderView {
     func syncLoadedStoryStatus(validArchive: ArchivedArticle?, targetStoryID: Int) async {
         if let validArchive {
             checkedStoryID = targetStoryID
-            if !story.offlineStatus.isAvailableOffline {
-                let repaired: OfflineStatus = validArchive.pdfPath != nil
-                    ? .pdfCached : (validArchive.webArchivePath != nil ? .webArchiveCached : .readerCached)
-                try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: repaired)
+            let expectedStatus: OfflineStatus
+            if validArchive.pdfPath != nil {
+                expectedStatus = .pdfCached
+            } else if validArchive.readerHTMLPath == nil && validArchive.webArchivePath != nil {
+                expectedStatus = .webArchiveOnly
+            } else if validArchive.webArchivePath != nil {
+                expectedStatus = .webArchiveCached
+            } else {
+                expectedStatus = .readerCached
+            }
+            if !story.offlineStatus.isAvailableOffline || (story.offlineStatus == .webArchiveCached && expectedStatus == .webArchiveOnly) {
+                try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: expectedStatus)
                 container.notifyLibraryChanged()
             }
         } else if story.url == nil {
@@ -145,7 +153,9 @@ extension ArticleReaderView {
 
     func handleScrollProgress(_ progress: Double) {
         let clamped = min(1.0, max(0.0, progress))
-        readingProgress = clamped
+        if abs(progressBox.progress - clamped) > 0.001 || clamped == 0 || clamped == 1 {
+            progressBox.progress = clamped
+        }
         let targetStoryID = story.id
         scrollSaveTask?.cancel()
         scrollSaveTask = Task {

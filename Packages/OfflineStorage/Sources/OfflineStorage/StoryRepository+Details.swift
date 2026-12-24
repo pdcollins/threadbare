@@ -262,19 +262,46 @@ public extension StoryRepository {
 
     // MARK: - Backup Snapshot
 
-    func buildBackupBundle(mutedDomains: [String]) async throws -> LocalBackupBundle {
+    func buildBackupBundle(
+        mutedDomains: [String],
+        syncedSettingsJSON: Data? = nil,
+        settingsUpdatedAt: Date? = nil
+    ) async throws -> LocalBackupBundle {
         let bookmarked = try await database.dbPool.read { dbConn in
             try Int.fetchAll(dbConn, sql: "SELECT id FROM stories WHERE isBookmarked = 1")
         }
         let read = try await database.dbPool.read { dbConn in
             try Int.fetchAll(dbConn, sql: "SELECT id FROM stories WHERE isRead = 1")
         }
+        let externalLinks: [SyncedExternalLinkRecord] = try await database.dbPool.read { dbConn in
+            let rows = try Row.fetchAll(
+                dbConn,
+                sql: """
+                    SELECT id, url, title, isBookmarked, isSavedExternal
+                    FROM stories
+                    WHERE id >= 100000000 AND url IS NOT NULL AND (isBookmarked = 1 OR isSavedExternal = 1)
+                    """
+            )
+            return rows.compactMap { row in
+                guard let urlString: String = row["url"], let url = URL(string: urlString) else { return nil }
+                return SyncedExternalLinkRecord(
+                    storyID: row["id"],
+                    url: url,
+                    title: row["title"],
+                    isBookmarked: row["isBookmarked"],
+                    isSavedExternal: row["isSavedExternal"]
+                )
+            }
+        }
         let highlights = try await fetchHighlights()
         return LocalBackupBundle(
             bookmarkedStoryIDs: bookmarked,
             readStoryIDs: read,
             highlights: highlights,
-            mutedDomains: mutedDomains
+            mutedDomains: mutedDomains,
+            externalLinks: externalLinks.isEmpty ? nil : externalLinks,
+            syncedSettingsJSON: syncedSettingsJSON,
+            settingsUpdatedAt: settingsUpdatedAt
         )
     }
 }

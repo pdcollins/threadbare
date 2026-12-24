@@ -31,6 +31,9 @@ public struct SyncProgress: Sendable {
     public let storyID: Int?
     public let storyStage: StorySyncStage?
     public let queuedStoryIDs: [Int]?
+    /// True for intra-story animation ticks that should only update a row's ring
+    /// and never overwrite overall batch completion counts or Live Activities.
+    public let isStoryStageTickOnly: Bool
 
     public init(
         phase: SyncPhase = .downloading,
@@ -39,7 +42,8 @@ public struct SyncProgress: Sendable {
         currentTitle: String,
         storyID: Int? = nil,
         storyStage: StorySyncStage? = nil,
-        queuedStoryIDs: [Int]? = nil
+        queuedStoryIDs: [Int]? = nil,
+        isStoryStageTickOnly: Bool = false
     ) {
         self.phase = phase
         self.completed = completed
@@ -48,6 +52,7 @@ public struct SyncProgress: Sendable {
         self.storyID = storyID
         self.storyStage = storyStage
         self.queuedStoryIDs = queuedStoryIDs
+        self.isStoryStageTickOnly = isStoryStageTickOnly
     }
 }
 

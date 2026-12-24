@@ -39,10 +39,20 @@ public final class AppContainer {
     public let audioReader: AudioReaderController
 
     public var downloadSettings: DownloadSettings {
-        didSet { persistDownloadSettings() }
+        didSet {
+            persistDownloadSettings()
+            if !isApplyingCloudSync {
+                markSyncedSettingsModified()
+            }
+        }
     }
     public var typography: ReaderTypographySettings {
-        didSet { persistTypography() }
+        didSet {
+            persistTypography()
+            if !isApplyingCloudSync {
+                markSyncedSettingsModified()
+            }
+        }
     }
     public var iCloudSyncEnabled: Bool {
         didSet {
@@ -66,14 +76,19 @@ public final class AppContainer {
     public var libraryRevision: Int = 0
     var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
     var lastActivityKey: String = ""
+    var lastActivityPhaseRank: Int = -1
+    var lastActivityCompleted: Int = 0
     var lastActivityUpdateDate: Date = .distantPast
     var activeFlightPackTask: Task<Void, Never>?
+    var pendingFlightPackToken: UUID?
+    var pendingFlightPackCountOverride: Int?
     var inFlightStoryTasks: [Int: Task<Void, Never>] = [:]
     var libraryNotifyDebounceTask: Task<Void, Never>?
     var settingsPersistWorkItem: DispatchWorkItem?
     var predictivePrefetchTask: Task<Void, Never>?
     var autoCloudSyncTask: Task<Void, Never>?
     var widgetReloadTask: Task<Void, Never>?
+    var isApplyingCloudSync = false
     private let pathMonitor = NWPathMonitor()
     nonisolated private static let systemWorkQueue = DispatchQueue(label: "com.threadbare.system-work", qos: .utility)
 
@@ -115,12 +130,12 @@ public final class AppContainer {
             self?.notifyLibraryChanged()
         }
         startNetworkMonitor()
+        refreshIntelligenceAvailabilityIfNeeded()
         warmUpBackgroundAssets()
     }
 
     private func warmUpBackgroundAssets() {
-        // Defer ALL heavy XPC daemon cold-starts (Apple Intelligence, AVSpeechSynthesizer,
-        // MobileAsset voice catalog, MediaPlayer) until well after initial launch & scrolling
+        // Defer heavy Audio/MobileAsset XPC daemon cold-starts until after initial launch & scrolling
         // so the first few seconds of interaction stay completely responsive.
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
@@ -129,7 +144,6 @@ public final class AppContainer {
 
             try? await Task.sleep(for: .seconds(5.0))
             guard let self else { return }
-            self.refreshIntelligenceAvailabilityIfNeeded()
             self.audioReader.warmUpInBackground()
         }
     }
@@ -265,33 +279,104 @@ public final class AppContainer {
             UserDefaults.standard.set(data, forKey: "readerTypography")
         }
     }
+
+    public func markSyncedSettingsModified() {
+        UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: "threadbare.syncedSettingsUpdatedAt")
+        scheduleAutoCloudSync(delaySeconds: 2.5)
+    }
+
+    public var localSyncedSettingsUpdatedAt: Date {
+        let ts = UserDefaults.standard.double(forKey: "threadbare.syncedSettingsUpdatedAt")
+        return ts > 0 ? Date(timeIntervalSince1970: ts) : .distantPast
+    }
+
+    public var localReadStateResetAt: Date? {
+        let ts = UserDefaults.standard.double(forKey: "threadbare.readStateResetAt")
+        return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+    }
+
+    public func recordLocalReadStateReset() {
+        UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: "threadbare.readStateResetAt")
+    }
 }
 
 public extension AppContainer {
-    /// Immediately starts downloading, sanitizing, and processing stories while the app is open
-    /// (works on cellular regardless of background Wi-Fi Only preference).
+    /// Immediately starts downloading, sanitizing, and processing posts while the app is open,
+    /// submitting an iOS 26+ `BGContinuedProcessingTask` so downloads continue if backgrounded/locked
+    /// (with automatic `UIApplication.beginBackgroundTask` fallback if the system declines/delays it).
     func triggerFlightPackDownload(count: Int? = nil) {
         guard activeSyncProgress == nil && !stageAnimator.isBulkCheckingOrBusy else { return }
         predictivePrefetchTask?.cancel()
         predictivePrefetchTask = nil
         let targetCount = count ?? downloadSettings.storiesPerSync
+        let token = UUID()
+        pendingFlightPackToken = token
+        pendingFlightPackCountOverride = targetCount
         activeSyncProgress = SyncProgress(
             phase: .downloading,
             completed: 0,
             total: targetCount,
-            currentTitle: "Checking articles..."
+            currentTitle: "Checking posts..."
         )
         stageAnimator.beginBulkChecking()
 
+        var submittedContinuedTask = false
+        if #available(iOS 26.0, *) {
+            do {
+                try backgroundSync.submitFlightPackTask(title: "Downloading \(targetCount) Posts")
+                submittedContinuedTask = true
+            } catch {
+                submittedContinuedTask = false
+            }
+        }
+
+        if submittedContinuedTask {
+            // If iOS does not launch the continued processing task promptly (e.g. Simulator or thermal limit),
+            // automatically fall back to an in-app task protected by `beginBackgroundTask`.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard let self, self.pendingFlightPackToken == token else { return }
+                self.pendingFlightPackToken = nil
+                self.startInAppFlightPackFallback(targetCount: targetCount)
+            }
+        } else {
+            pendingFlightPackToken = nil
+            startInAppFlightPackFallback(targetCount: targetCount)
+        }
+    }
+
+    /// Claims an in-progress user-initiated batch download when iOS launches `BGContinuedProcessingTask`.
+    /// Returns `nil` if a fallback download already claimed and started this batch.
+    func claimPendingFlightPackCountForBackgroundTask() -> Int? {
+        guard pendingFlightPackToken != nil else { return nil }
+        pendingFlightPackToken = nil
+        return pendingFlightPackCountOverride
+    }
+
+    private func startInAppFlightPackFallback(targetCount: Int) {
+        let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "ThreadbareFlightPack") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.activeFlightPackTask?.cancel()
+            }
+        }
         activeFlightPackTask = Task.detached(priority: .utility) { [weak self] in
+            defer {
+                if bgTaskID != .invalid {
+                    Task { @MainActor in UIApplication.shared.endBackgroundTask(bgTaskID) }
+                }
+            }
             await self?.runFlightPackDownload(interactive: true, storyCountOverride: targetCount, onSystemProgress: nil)
         }
     }
 
     func cancelFlightPackDownload() {
+        pendingFlightPackToken = nil
+        pendingFlightPackCountOverride = nil
         activeFlightPackTask?.cancel()
         activeFlightPackTask = nil
         activeSyncProgress = nil
+        lastActivityPhaseRank = -1
+        lastActivityCompleted = 0
         stageAnimator.resetAll()
         Task {
             try? await repository.resetStaleDownloadingStatuses()
@@ -359,8 +444,10 @@ public extension AppContainer {
         var didDownloadAny = false
 
         let syncedCount = (try? await syncCoordinator.syncTopStories(settings: effectiveSettings) { progress in
-            onSystemProgress?(progress)
-            if progress.phase != .complete && progress.total > 0 {
+            if !progress.isStoryStageTickOnly {
+                onSystemProgress?(progress)
+            }
+            if !progress.isStoryStageTickOnly && progress.phase != .complete && progress.total > 0 {
                 await MainActor.run {
                     didDownloadAny = true
                     if self.activeFlightPackActivity == nil {
@@ -369,7 +456,7 @@ public extension AppContainer {
                 }
             }
             await MainActor.run { self.applySyncProgress(progress) }
-            if await MainActor.run(body: { self.activeFlightPackActivity != nil }) {
+            if !progress.isStoryStageTickOnly, await MainActor.run(body: { self.activeFlightPackActivity != nil }) {
                 await self.updateFlightPackActivity(progress: progress)
             }
         }) ?? 0

@@ -65,7 +65,7 @@ public final class BackgroundSyncManager: Sendable {
         let request = BGContinuedProcessingTaskRequest(
             identifier: flightPackIdentifier,
             title: title,
-            subtitle: "Archiving stories and comments for offline reading"
+            subtitle: "Archiving posts and comments for offline reading"
         )
         try BGTaskScheduler.shared.submit(request)
     }

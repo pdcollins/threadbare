@@ -292,7 +292,10 @@ public actor ArticleArchiver {
             plainText: effectivePlainText, estimatedReadingMinutes: max(1, wordCount / 220),
             byteSize: (readerFilename != nil ? Int64(readerData.count) : 0) + localized.imageBytes + capture.bytes
         )
-        return (archived, capture.status)
+        let finalStatus: OfflineStatus = (readerFilename == nil && capture.filename != nil)
+            ? .webArchiveOnly
+            : capture.status
+        return (archived, finalStatus)
     }
 }
 

@@ -31,7 +31,7 @@ public extension AppContainer {
             return
         }
         if !isOnline {
-            audioReader.showPlaybackNotice("Download this article while online to listen offline.")
+            audioReader.showPlaybackNotice("Download this post while online to listen offline.")
             return
         }
         let statusText = stageAnimator.currentStage(for: story.id) != nil ? "Processing..." : "Downloading..."
@@ -79,7 +79,7 @@ public extension AppContainer {
             return
         }
         if !isOnline {
-            audioReader.showPlaybackNotice("Download this article while online to queue offline audio.")
+            audioReader.showPlaybackNotice("Download this post while online to queue offline audio.")
             return
         }
         let initialStatus = stageAnimator.currentStage(for: story.id) != nil ? "Processing..." : "Downloading..."
@@ -203,25 +203,62 @@ public extension AppContainer {
     }
 
     /// Two-way opt-in CloudKit Private DB merge (fetch remote -> merge locally -> push combined).
+    /// Syncs bookmarks, read history, highlights, muted domains, saved external links, and
+    /// cross-device reading/feed/AI/audio preferences while keeping device-specific storage & network limits local.
     func syncWithPrivateCloud() async throws {
         guard iCloudSyncEnabled else { return }
         await cloudSync.setEnabled(true)
+        let localReset = localReadStateResetAt
+        var effectiveResetAt = localReset
+
         if let remote = try await cloudSync.fetchMetadataSnapshot() {
+            let localResetIsNewer = (localReset ?? .distantPast) > remote.updatedAt
+            let remoteResetIsNewer = (remote.readStateResetAt ?? .distantPast) > (lastCloudSyncDate ?? .distantPast)
+                && (remote.readStateResetAt ?? .distantPast) > (localReset ?? .distantPast)
+            if let remoteReset = remote.readStateResetAt, remoteReset > (effectiveResetAt ?? .distantPast) {
+                effectiveResetAt = remoteReset
+            }
+
             try await repository.applyRestoredMetadata(
                 bookmarkedStoryIDs: remote.bookmarkedIDs,
-                readStoryIDs: remote.readStoryIDs,
-                highlights: remote.highlights
+                readStoryIDs: localResetIsNewer ? [] : remote.readStoryIDs,
+                highlights: remote.highlights,
+                externalLinks: remote.externalLinks,
+                replaceReadState: remoteResetIsNewer
             )
+            if remoteResetIsNewer, let remoteReset = remote.readStateResetAt {
+                UserDefaults.standard.set(remoteReset.timeIntervalSince1970, forKey: "threadbare.readStateResetAt")
+            }
+
+            isApplyingCloudSync = true
+            defer { isApplyingCloudSync = false }
             for domain in remote.mutedDomains where !downloadSettings.mutedDomains.contains(domain) {
                 downloadSettings.mutedDomains.append(domain)
             }
+            if let remoteSettingsData = remote.syncedSettingsJSON,
+               let remoteUpdatedAt = remote.settingsUpdatedAt,
+               remoteUpdatedAt > localSyncedSettingsUpdatedAt,
+               let decoded = try? JSONDecoder().decode(SyncedAppSettings.self, from: remoteSettingsData) {
+                applySyncedSettings(decoded, updatedAt: remoteUpdatedAt)
+            }
         }
-        let localBundle = try await repository.buildBackupBundle(mutedDomains: downloadSettings.mutedDomains)
+
+        let currentSettingsData = encodeCurrentSyncedSettings()
+        let currentSettingsDate = localSyncedSettingsUpdatedAt == .distantPast ? Date.now : localSyncedSettingsUpdatedAt
+        let localBundle = try await repository.buildBackupBundle(
+            mutedDomains: downloadSettings.mutedDomains,
+            syncedSettingsJSON: currentSettingsData,
+            settingsUpdatedAt: currentSettingsDate
+        )
         try await cloudSync.pushMetadata(
             bookmarkedIDs: localBundle.bookmarkedStoryIDs,
             readStoryIDs: localBundle.readStoryIDs,
             highlights: localBundle.highlights,
-            mutedDomains: localBundle.mutedDomains
+            mutedDomains: localBundle.mutedDomains,
+            externalLinks: localBundle.externalLinks ?? [],
+            syncedSettingsJSON: currentSettingsData,
+            settingsUpdatedAt: currentSettingsDate,
+            readStateResetAt: effectiveResetAt
         )
         lastCloudSyncDate = .now
         notifyLibraryChanged()
@@ -235,22 +272,90 @@ public extension AppContainer {
         try await repository.applyRestoredMetadata(
             bookmarkedStoryIDs: bundle.bookmarkedStoryIDs,
             readStoryIDs: bundle.readStoryIDs,
-            highlights: bundle.highlights
+            highlights: bundle.highlights,
+            externalLinks: bundle.externalLinks ?? []
         )
+        isApplyingCloudSync = true
+        defer { isApplyingCloudSync = false }
         for domain in bundle.mutedDomains where !downloadSettings.mutedDomains.contains(domain) {
             downloadSettings.mutedDomains.append(domain)
         }
+        if let settingsData = bundle.syncedSettingsJSON,
+           let decoded = try? JSONDecoder().decode(SyncedAppSettings.self, from: settingsData) {
+            applySyncedSettings(decoded, updatedAt: bundle.settingsUpdatedAt ?? .now)
+        }
         notifyLibraryChanged()
     }
+
+    func encodeCurrentSyncedSettings() -> Data? {
+        let payload = SyncedAppSettings(
+            typography: typography,
+            hideReadStories: downloadSettings.hideReadStories,
+            searchLookbackWindow: downloadSettings.searchLookbackWindow,
+            openLinksInAppReader: downloadSettings.openLinksInAppReader,
+            stripTrackersBeforeArchive: downloadSettings.stripTrackersBeforeArchive,
+            feedsToSync: downloadSettings.feedsToSync,
+            archiveMode: downloadSettings.archiveMode,
+            includeComments: downloadSettings.includeComments,
+            maxCommentsPerStory: downloadSettings.maxCommentsPerStory,
+            enablePredictivePrefetch: downloadSettings.enablePredictivePrefetch,
+            enableOnDeviceIntelligenceCleaning: downloadSettings.enableOnDeviceIntelligenceCleaning,
+            enableIntelligenceImageFiltering: downloadSettings.enableIntelligenceImageFiltering,
+            playbackSpeedMultiplier: audioReader.playbackSpeedMultiplier,
+            selectedVoiceIdentifier: audioReader.selectedVoiceIdentifier
+        )
+        return try? JSONEncoder().encode(payload)
+    }
+
+    private func applySyncedSettings(_ settings: SyncedAppSettings, updatedAt: Date) {
+        typography = settings.typography
+        downloadSettings.hideReadStories = settings.hideReadStories
+        downloadSettings.searchLookbackWindow = settings.searchLookbackWindow
+        downloadSettings.openLinksInAppReader = settings.openLinksInAppReader
+        downloadSettings.stripTrackersBeforeArchive = settings.stripTrackersBeforeArchive
+        if !settings.feedsToSync.isEmpty {
+            downloadSettings.feedsToSync = settings.feedsToSync
+        }
+        downloadSettings.archiveMode = settings.archiveMode
+        downloadSettings.includeComments = settings.includeComments
+        downloadSettings.maxCommentsPerStory = settings.maxCommentsPerStory
+        downloadSettings.enablePredictivePrefetch = settings.enablePredictivePrefetch
+        downloadSettings.enableOnDeviceIntelligenceCleaning = settings.enableOnDeviceIntelligenceCleaning
+        downloadSettings.enableIntelligenceImageFiltering = settings.enableIntelligenceImageFiltering
+        audioReader.playbackSpeedMultiplier = settings.playbackSpeedMultiplier
+        if let voiceID = settings.selectedVoiceIdentifier {
+            audioReader.selectedVoiceIdentifier = voiceID
+        }
+        UserDefaults.standard.set(updatedAt.timeIntervalSince1970, forKey: "threadbare.syncedSettingsUpdatedAt")
+    }
+}
+
+public struct SyncedAppSettings: Codable, Sendable, Equatable {
+    public let typography: ReaderTypographySettings
+    public let hideReadStories: Bool
+    public let searchLookbackWindow: SearchLookbackWindow
+    public let openLinksInAppReader: Bool
+    public let stripTrackersBeforeArchive: Bool
+    public let feedsToSync: Set<FeedType>
+    public let archiveMode: ArchiveMode
+    public let includeComments: Bool
+    public let maxCommentsPerStory: Int
+    public let enablePredictivePrefetch: Bool
+    public let enableOnDeviceIntelligenceCleaning: Bool
+    public let enableIntelligenceImageFiltering: Bool
+    public let playbackSpeedMultiplier: Float
+    public let selectedVoiceIdentifier: String?
 }
 
 extension AppContainer {
     func startFlightPackActivity(totalStories: Int, usesAI: Bool) {
         let initialState = FlightPackActivityAttributes.ContentState(
             phase: .downloading, completedStories: 0, totalStories: totalStories,
-            currentTitle: "Downloading \(totalStories) articles...", usesIntelligence: usesAI
+            currentTitle: "Downloading \(totalStories) posts...", usesIntelligence: usesAI
         )
         lastActivityKey = ""
+        lastActivityPhaseRank = 0
+        lastActivityCompleted = 0
         lastActivityUpdateDate = .now
         activeFlightPackActivity = try? Activity.request(
             attributes: FlightPackActivityAttributes(),
@@ -260,8 +365,8 @@ extension AppContainer {
 
     func finishFlightPackActivity(syncedCount: Int, usesAI: Bool) async {
         let finalSummary = syncedCount > 0
-            ? "\(syncedCount) \(syncedCount == 1 ? "article" : "articles") & comments ready offline"
-            : "All articles are already saved offline"
+            ? "\(syncedCount) \(syncedCount == 1 ? "post" : "posts") & comments ready offline"
+            : "All posts are already saved offline"
         let finalState = FlightPackActivityAttributes.ContentState(
             phase: .complete, completedStories: max(1, syncedCount), totalStories: max(1, syncedCount),
             currentTitle: finalSummary, usesIntelligence: usesAI
@@ -271,13 +376,27 @@ extension AppContainer {
             dismissalPolicy: .after(.now.addingTimeInterval(15))
         )
         activeFlightPackActivity = nil
+        lastActivityPhaseRank = -1
+        lastActivityCompleted = 0
+    }
+
+    private static func phaseRank(for phase: SyncPhase) -> Int {
+        switch phase {
+        case .downloading: 0
+        case .processing: 1
+        case .complete: 2
+        }
     }
 
     func updateFlightPackActivity(progress: SyncProgress) async {
+        guard !progress.isStoryStageTickOnly else { return }
+        let incomingRank = Self.phaseRank(for: progress.phase)
+        if incomingRank < lastActivityPhaseRank { return }
+        if incomingRank == lastActivityPhaseRank && progress.completed < lastActivityCompleted { return }
+
         let key = "\(progress.phase.rawValue):\(progress.completed):\(progress.total)"
         guard key != lastActivityKey else { return }
-        let phasePrefix = "\(progress.phase.rawValue):"
-        let isPhaseChange = !lastActivityKey.hasPrefix(phasePrefix)
+        let isPhaseChange = incomingRank != lastActivityPhaseRank
         let isFinal = progress.phase == .complete || progress.completed >= progress.total
         // Update Dynamic Island at meaningful milestones (>= 3s apart) plus every phase change to avoid
         // frequent SpringBoard pill re-layout pulses during long batches.
@@ -285,6 +404,8 @@ extension AppContainer {
             return
         }
         lastActivityKey = key
+        lastActivityPhaseRank = incomingRank
+        lastActivityCompleted = isPhaseChange ? progress.completed : max(lastActivityCompleted, progress.completed)
         lastActivityUpdateDate = .now
 
         let activityPhase: FlightPackActivityPhase
@@ -299,8 +420,8 @@ extension AppContainer {
         case .complete:
             activityPhase = .complete
             subtitle = progress.total > 0
-                ? "\(progress.total) \(progress.total == 1 ? "article" : "articles") & comments ready offline"
-                : "All articles are already saved offline"
+                ? "\(progress.total) \(progress.total == 1 ? "post" : "posts") & comments ready offline"
+                : "All posts are already saved offline"
         }
 
         let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
@@ -344,7 +465,12 @@ extension AppContainer {
             }
         }
 
-        let isNewPhase = activeSyncProgress?.phase != progress.phase
+        guard !progress.isStoryStageTickOnly else { return }
+
+        let currentRank = activeSyncProgress.map { Self.phaseRank(for: $0.phase) } ?? -1
+        let incomingRank = Self.phaseRank(for: progress.phase)
+        if incomingRank < currentRank { return }
+        let isNewPhase = incomingRank > currentRank
         let isAdvancing = progress.completed >= (activeSyncProgress?.completed ?? 0)
         if isNewPhase || isAdvancing {
             activeSyncProgress = progress

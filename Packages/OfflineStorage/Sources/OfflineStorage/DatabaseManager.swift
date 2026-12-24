@@ -41,6 +41,22 @@ public final class DatabaseManager: Sendable {
                 table.add(column: "lastPDFPage", .integer)
             }
         }
+        migrator.registerMigration("v4_saved_external_and_web_only_repair") { database in
+            try database.alter(table: "stories") { table in
+                table.add(column: "isSavedExternal", .boolean).notNull().defaults(to: false)
+            }
+            try database.execute(sql: """
+                UPDATE stories
+                SET offlineStatus = 'webArchiveOnly'
+                WHERE offlineStatus = 'webArchiveCached'
+                  AND id IN (
+                      SELECT storyID FROM archives
+                      WHERE readerHTMLPath IS NULL
+                        AND pdfPath IS NULL
+                        AND webArchivePath IS NOT NULL
+                  )
+                """)
+        }
         return migrator
     }
 

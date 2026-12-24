@@ -114,7 +114,8 @@ extension OfflineSyncCoordinator {
     ) async -> QueuedDownloadOutcome {
         await onProgress?(SyncProgress(
             phase: .downloading, completed: 0, total: total,
-            currentTitle: story.title, storyID: story.id, storyStage: .downloading(progress: 0.25)
+            currentTitle: story.title, storyID: story.id, storyStage: .downloading(progress: 0.25),
+            isStoryStageTickOnly: true
         ))
         let ticker = Task {
             for step in [0.52, 0.78] {
@@ -122,7 +123,8 @@ extension OfflineSyncCoordinator {
                 guard !Task.isCancelled else { return }
                 await onProgress?(SyncProgress(
                     phase: .downloading, completed: 0, total: total,
-                    currentTitle: story.title, storyID: story.id, storyStage: .downloading(progress: step)
+                    currentTitle: story.title, storyID: story.id, storyStage: .downloading(progress: step),
+                    isStoryStageTickOnly: true
                 ))
             }
         }
@@ -161,7 +163,8 @@ extension OfflineSyncCoordinator {
                         total: stagedItems.count,
                         currentTitle: item.story.title,
                         storyID: item.story.id,
-                        storyStage: .processing(progress: step)
+                        storyStage: .processing(progress: step),
+                        isStoryStageTickOnly: true
                     ))
                 }
             }

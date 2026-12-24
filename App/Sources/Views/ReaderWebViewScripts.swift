@@ -14,6 +14,12 @@ final class ReaderFindController {
     @ObservationIgnored var onSearch: ((String) -> Void)?
     @ObservationIgnored var onStep: ((Int) -> Void)?
     @ObservationIgnored var onClear: (() -> Void)?
+    @ObservationIgnored var onFetchSelection: (() async -> String)?
+
+    func fetchSelectedText() async -> String {
+        guard let onFetchSelection else { return "" }
+        return await onFetchSelection()
+    }
 
     func search(_ text: String) {
         query = text
@@ -60,6 +66,11 @@ final class ReaderFindController {
         onClear = { [weak webView] in
             webView?.evaluateJavaScript("window.__tbClearFind && window.__tbClearFind()")
         }
+        onFetchSelection = { [weak webView] in
+            guard let webView else { return "" }
+            let raw = try? await webView.evaluateJavaScript("window.getSelection ? window.getSelection().toString().trim() : ''")
+            return (raw as? String) ?? ""
+        }
     }
 
     private static func applyFindResult(_ result: Any?, to controller: ReaderFindController?) {
@@ -79,7 +90,8 @@ final class ReaderWKWebView: WKWebView {
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
-        guard builder.system == .main, onHighlightSelection != nil else { return }
+        guard onHighlightSelection != nil,
+              builder.system == .context || builder.system == .main else { return }
         let highlightAction = UIAction(
             title: "Highlight",
             image: UIImage(systemName: "highlighter")
@@ -87,7 +99,13 @@ final class ReaderWKWebView: WKWebView {
             self?.triggerHighlightSelection()
         }
         let menu = UIMenu(title: "", options: .displayInline, children: [highlightAction])
-        builder.insertChild(menu, atStartOfMenu: .standardEdit)
+        if builder.menu(for: .standardEdit) != nil {
+            builder.insertChild(menu, atStartOfMenu: .standardEdit)
+        } else if builder.menu(for: .lookup) != nil {
+            builder.insertSibling(menu, beforeMenu: .lookup)
+        } else {
+            builder.insertChild(menu, atStartOfMenu: .root)
+        }
     }
 
     private func triggerHighlightSelection() {
@@ -122,23 +140,6 @@ enum ReaderWebViewScripts {
         });
       }, true);
 
-      let scrollTimer = null;
-      function emitScroll() {
-        const doc = document.documentElement;
-        const maxScroll = Math.max(1, (doc.scrollHeight || document.body.scrollHeight) - window.innerHeight);
-        const progress = Math.min(1, Math.max(0, window.scrollY / maxScroll));
-        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.threadbareScrollProgress) {
-          window.webkit.messageHandlers.threadbareScrollProgress.postMessage({ progress: progress });
-        }
-      }
-      window.addEventListener('scroll', function() {
-        if (scrollTimer) { return; }
-        scrollTimer = setTimeout(function() {
-          scrollTimer = null;
-          emitScroll();
-        }, 120);
-      }, { passive: true });
-
       window.__tbRestoreScroll = function(progress) {
         if (!progress || progress <= 0.01) { return; }
         requestAnimationFrame(function() {
@@ -171,23 +172,38 @@ enum ReaderWebViewScripts {
         if (!quotes || !quotes.length) { return; }
         const root = document.querySelector('.tb-body') || document.body;
         if (!root) { return; }
+        function wrapTextSlice(node, start, end) {
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, end);
+          const mark = document.createElement('mark');
+          mark.className = 'tb-highlight';
+          try { range.surroundContents(mark); } catch (_) {}
+        }
         quotes.forEach(function(rawQuote) {
-          const quote = (rawQuote || '').trim();
+          const quote = (rawQuote || '').replace(/\\s+/g, ' ').trim();
           if (quote.length < 3) { return; }
           const needle = quote.toLowerCase();
           const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+          const segments = [];
+          let fullLower = '';
           let node;
           while ((node = walker.nextNode())) {
-            const val = node.nodeValue || '';
-            const idx = val.toLowerCase().indexOf(needle);
-            if (idx >= 0) {
-              const range = document.createRange();
-              range.setStart(node, idx);
-              range.setEnd(node, idx + quote.length);
-              const mark = document.createElement('mark');
-              mark.className = 'tb-highlight';
-              try { range.surroundContents(mark); } catch (_) {}
-              break;
+            const raw = node.nodeValue || '';
+            if (!raw) { continue; }
+            segments.push({ node: node, raw: raw, start: fullLower.length, end: fullLower.length + raw.length });
+            fullLower += raw.toLowerCase();
+          }
+          let idx = fullLower.indexOf(needle);
+          if (idx < 0) { return; }
+          const matchEnd = idx + needle.length;
+          const overlapping = segments.filter(function(s) { return s.end > idx && s.start < matchEnd; });
+          for (let i = overlapping.length - 1; i >= 0; i--) {
+            const seg = overlapping[i];
+            const localStart = Math.max(0, idx - seg.start);
+            const localEnd = Math.min(seg.raw.length, matchEnd - seg.start);
+            if (localEnd > localStart) {
+              wrapTextSlice(seg.node, localStart, localEnd);
             }
           }
         });

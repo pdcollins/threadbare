@@ -1,9 +1,43 @@
 import ArticleArchiver
 import AudioReader
 import HNCore
+import Observation
 import OfflineStorage
 import SwiftUI
 import UIKit
+
+/// Isolated observable box for reader scroll progress so updating the 2.5pt top progress bar
+/// never re-renders `ArticleReaderView` or calls `OfflineHTMLWebView.updateUIView` mid-scroll.
+@MainActor
+@Observable
+final class ReaderProgressBox {
+    var progress: Double = 0
+}
+
+private struct ReaderTopProgressOverlay: View {
+    let progressBox: ReaderProgressBox
+    let isVisible: Bool
+    let reduceMotion: Bool
+
+    private var clamped: Double {
+        min(1, max(0, progressBox.progress))
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            Rectangle()
+                .fill(Color.orange)
+                .frame(width: max(0, proxy.size.width * clamped), height: 2.5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: clamped)
+        }
+        .frame(height: 2.5)
+        .opacity(isVisible && clamped > 0.005 ? 1 : 0)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: isVisible && clamped > 0.005)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
 
 enum ReaderDisplayMode: String, CaseIterable, Identifiable {
     case reader = "Reader"
@@ -40,7 +74,7 @@ struct ArticleReaderView: View {
     @State var embeddedArchives: [URL: ArchivedArticle] = [:]
     @State var liveWebStoryID: Int?
     @State private var dismissedReadyPillStoryID: Int?
-    @State var readingProgress: Double = 0
+    @State var progressBox = ReaderProgressBox()
     @State var initialScrollProgress: Double = 0
     @State var savedPDFPage: Int?
     @State var scrollSaveTask: Task<Void, Never>?
@@ -88,16 +122,6 @@ struct ArticleReaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if viewMode == .reader && readingProgress > 0.01 {
-                GeometryReader { proxy in
-                    Rectangle()
-                        .fill(Color.orange)
-                        .frame(width: max(2, proxy.size.width * min(1, max(0, readingProgress))), height: 2.5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(height: 2.5)
-                .accessibilityHidden(true)
-            }
             if currentStatus == .commentsOnlyPaywalled && story.url != nil && activeArchive == nil && !isOversizedPDF {
                 ArticlePaywallBanner(articleURL: story.url) { openURL($0) }
             }
@@ -110,6 +134,13 @@ struct ArticleReaderView: View {
                 Divider()
             }
             readerBody
+        }
+        .overlay(alignment: .top) {
+            ReaderTopProgressOverlay(
+                progressBox: progressBox,
+                isVisible: viewMode == .reader,
+                reduceMotion: reduceMotion
+            )
         }
         .background(container.typography.theme.swiftUIBackgroundColor ?? Color(.systemBackground))
         .sheet(item: $tappedLinkURL) { LinkedArticleReaderSheet(url: $0) }
@@ -232,26 +263,26 @@ private extension ArticleReaderView {
     @ViewBuilder
     func renderedReaderArchive(_ resolvedArchive: ArchivedArticle, dir: URL) -> some View {
         let diskHTML = resolvedArchive.readerHTMLPath.flatMap { try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) }
+        let hasWebArchiveCopy = Self.existingWebArchiveURL(for: resolvedArchive, in: dir) != nil
         if let rawHTML = diskHTML, Self.hasVisibleReaderContent(rawHTML) {
             styledReaderWebView(archive: resolvedArchive, bodyHTML: rawHTML, dir: dir)
-        } else if !resolvedArchive.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        } else if resolvedArchive.readerHTMLPath != nil || (!container.isOnline && !hasWebArchiveCopy),
+                  !resolvedArchive.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let escaped = resolvedArchive.plainText
                 .replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
                 .replacingOccurrences(of: ">", with: "&gt;")
             let fallbackHTML = escaped.components(separatedBy: "\n\n").map { "<p>\($0)</p>" }.joined()
             styledReaderWebView(archive: resolvedArchive, bodyHTML: fallbackHTML, dir: dir)
-        } else if let waURL = Self.existingWebArchiveURL(for: resolvedArchive, in: dir) {
-            OfflineHTMLWebView(
-                content: .webArchive(fileURL: waURL, originalURL: resolvedArchive.sourceURL, revision: resolvedArchive.archivedAt.timeIntervalSince1970),
-                poolKey: ReaderWebViewPoolKey(storyID: story.id, slot: .webArchive), backgroundColor: themeBackgroundUIColor,
-                onLinkTapped: { handleReaderLinkTap($0) }, onFirstPaint: { markPainted(for: currentRenderKey) }
-            )
         } else {
             ArticleOfflineFallbackView(
                 story: story, isOfflineError: downloadFailedOffline,
                 pdfSizeLimitMB: isOversizedPDF ? container.downloadSettings.maxPDFSizeMB : nil,
-                onRetry: { Task { await downloadOnDemand() } }, onOpenSettings: { showSettingsSheet = true }, onOpenInBrowser: { openURL($0) }
+                onSwitchToWebView: hasWebArchiveCopy ? { viewMode = .webArchive } : nil,
+                onRetry: { Task { await downloadOnDemand() } },
+                onOpenSettings: { showSettingsSheet = true },
+                onOpenInBrowser: { openURL($0) }
             )
+            .onAppear { markPainted(for: currentRenderKey) }
         }
     }
 

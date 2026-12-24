@@ -27,9 +27,11 @@ struct ArticleShareMenu: View {
     var body: some View {
         Menu {
             if let articleURL = story.url {
-                Button { onShareArticleLink(articleURL) } label: { Label("Share Article Link", systemImage: "link") }
+                Button { onShareArticleLink(articleURL) } label: { Label("Share Post Link", systemImage: "link") }
             }
-            Button(action: onShareHNLink) { Label("Share Hacker News Link", systemImage: "bubble.left.and.bubble.right") }
+            if !story.isExternalLinkPost {
+                Button(action: onShareHNLink) { Label("Share Hacker News Link", systemImage: "bubble.left.and.bubble.right") }
+            }
             Divider()
             Button(action: onExportAsBook) { Label("Export as Book", systemImage: "book") }
             Button(action: onExportMarkdown) { Label("Export as Markdown", systemImage: "doc.plaintext") }
@@ -276,17 +278,21 @@ struct ArticleOfflineFallbackView: View {
     let story: Story
     let isOfflineError: Bool
     var pdfSizeLimitMB: Int?
+    var onSwitchToWebView: (() -> Void)?
     let onRetry: () -> Void
     var onOpenSettings: (() -> Void)?
     let onOpenInBrowser: (URL) -> Void
 
     private var iconName: String { "exclamationmark.circle" }
-    private var headlineText: String { pdfSizeLimitMB != nil ? "PDF Exceeds Size Limit" : (isOfflineError ? "Article Unavailable Offline" : "Couldn't Extract Clean Reader View") }
+    private var headlineText: String { pdfSizeLimitMB != nil ? "PDF Exceeds Size Limit" : (isOfflineError ? "Post Unavailable Offline" : "Couldn't Extract Clean Reader View") }
     private var detailText: String {
         if let limit = pdfSizeLimitMB {
             return "This PDF is larger than your current \(limit) MB Max PDF Size setting. Raise the limit in Settings and tap Retry Download."
         }
-        return "You can retry fetching the article or open the original page in your browser."
+        if onSwitchToWebView != nil {
+            return "The offline Web view is available for this post, or you can retry extraction or open the page in your browser."
+        }
+        return "You can retry fetching the post or open the original page in your browser."
     }
 
     var body: some View {
@@ -302,11 +308,20 @@ struct ArticleOfflineFallbackView: View {
                     Image(systemName: iconName).font(.largeTitle).foregroundStyle(.yellow)
                     Text(headlineText).font(.headline)
                     Text(detailText).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if let onSwitchToWebView {
+                        Button("Open Offline Web View", action: onSwitchToWebView)
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                    }
                     HStack(spacing: 10) {
                         if pdfSizeLimitMB != nil, let onOpenSettings {
                             Button("Settings", action: onOpenSettings).buttonStyle(.borderedProminent).tint(.orange)
                         }
-                        Button("Retry Download", action: onRetry).buttonStyle(.borderedProminent)
+                        if onSwitchToWebView != nil {
+                            Button("Retry Download", action: onRetry).buttonStyle(.bordered)
+                        } else {
+                            Button("Retry Download", action: onRetry).buttonStyle(.borderedProminent)
+                        }
                         if let articleURL = story.url {
                             Button("Open in Browser") { onOpenInBrowser(articleURL) }.buttonStyle(.bordered)
                         }

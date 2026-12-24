@@ -198,7 +198,7 @@ public extension StoryRepository {
 
         if filter.onlyBookmarked { clauses.append("s.isBookmarked = 1") }
         if filter.onlyOfflineReady {
-            clauses.append("s.offlineStatus IN ('readerCached', 'webArchiveCached', 'pdfCached', 'commentsOnlyPaywalled')")
+            clauses.append("s.offlineStatus IN ('readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')")
         }
         if filter.hideRead { clauses.append("s.isRead = 0") }
 
@@ -209,12 +209,31 @@ public extension StoryRepository {
             ) ?? 0) > 0
 
             if hasFeedEntries {
-                clauses.append("fe.feed = ?")
-                args.append(feed.rawValue)
-                let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
-                sql = "SELECT s.* FROM stories s JOIN feed_entries fe ON fe.storyID = s.id \(whereClause) ORDER BY fe.rank ASC LIMIT ?"
+                if filter.onlyOfflineReady {
+                    let feedClause = "(EXISTS (SELECT 1 FROM feed_entries fe WHERE fe.storyID = s.id AND fe.feed = ?) OR s.isSavedExternal = 1)"
+                    clauses.append(feedClause)
+                    args.append(feed.rawValue)
+                    let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
+                    sql = """
+                        SELECT s.* FROM stories s
+                        LEFT JOIN feed_entries fe ON fe.storyID = s.id AND fe.feed = ?
+                        \(whereClause)
+                        ORDER BY CASE WHEN fe.rank IS NULL THEN 1 ELSE 0 END ASC, fe.rank ASC, s.createdAt DESC
+                        LIMIT ?
+                        """
+                    args.insert(feed.rawValue, at: 0)
+                } else {
+                    clauses.append("fe.feed = ?")
+                    args.append(feed.rawValue)
+                    let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
+                    sql = "SELECT s.* FROM stories s JOIN feed_entries fe ON fe.storyID = s.id \(whereClause) ORDER BY fe.rank ASC LIMIT ?"
+                }
             } else {
-                clauses.append("s.feedTypesJSON LIKE ?")
+                if filter.onlyOfflineReady {
+                    clauses.append("(s.feedTypesJSON LIKE ? OR s.isSavedExternal = 1)")
+                } else {
+                    clauses.append("s.feedTypesJSON LIKE ?")
+                }
                 args.append("%\"\(feed.rawValue)\"%")
                 let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
                 sql = "SELECT s.* FROM stories s \(whereClause) ORDER BY s.createdAt DESC LIMIT ?"
@@ -241,7 +260,7 @@ public extension StoryRepository {
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
             var clauses = ["id IN (\(placeholders))"]
             if onlyOfflineReady {
-                clauses.append("offlineStatus IN ('readerCached', 'webArchiveCached', 'pdfCached', 'commentsOnlyPaywalled')")
+                clauses.append("offlineStatus IN ('readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')")
             }
             if onlyBookmarked {
                 clauses.append("isBookmarked = 1")
@@ -261,6 +280,85 @@ public extension StoryRepository {
     func markRead(storyID: Int, isRead: Bool = true) async throws {
         try await database.dbPool.write { dbConn in
             try dbConn.execute(sql: "UPDATE stories SET isRead = ? WHERE id = ?", arguments: [isRead, storyID])
+        }
+    }
+
+    @discardableResult
+    func markAllUnread() async throws -> Int {
+        try await database.dbPool.write { dbConn in
+            let count = try Int.fetchOne(dbConn, sql: "SELECT COUNT(*) FROM stories WHERE isRead = 1") ?? 0
+            try dbConn.execute(sql: "UPDATE stories SET isRead = 0 WHERE isRead = 1")
+            return count
+        }
+    }
+
+    func markStoriesRead(ids: [Int], isRead: Bool) async throws {
+        guard !ids.isEmpty else { return }
+        try await database.dbPool.write { dbConn in
+            let placeholders = ids.map { _ in "?" }.joined(separator: ",")
+            var args: [DatabaseValueConvertible] = [isRead]
+            args.append(contentsOf: ids)
+            try dbConn.execute(
+                sql: "UPDATE stories SET isRead = ? WHERE id IN (\(placeholders))",
+                arguments: StatementArguments(args)
+            )
+        }
+    }
+
+    func setStoriesBookmarked(ids: [Int], isBookmarked: Bool) async throws {
+        guard !ids.isEmpty else { return }
+        try await database.dbPool.write { dbConn in
+            let placeholders = ids.map { _ in "?" }.joined(separator: ",")
+            var args: [DatabaseValueConvertible] = [isBookmarked]
+            args.append(contentsOf: ids)
+            try dbConn.execute(
+                sql: "UPDATE stories SET isBookmarked = ? WHERE id IN (\(placeholders))",
+                arguments: StatementArguments(args)
+            )
+        }
+    }
+
+    /// Removes local offline files and `archives` rows for downloaded stories in `ids`, skipping any not downloaded.
+    @discardableResult
+    func deleteLocalArchives(forStoryIDs ids: [Int], fileStore: ArchiveFileStore) async throws -> Int {
+        guard !ids.isEmpty else { return 0 }
+        let downloadedIDs: [Int] = try await database.dbPool.read { dbConn in
+            let placeholders = ids.map { _ in "?" }.joined(separator: ",")
+            return try Int.fetchAll(
+                dbConn,
+                sql: """
+                    SELECT id FROM stories
+                    WHERE id IN (\(placeholders))
+                      AND offlineStatus IN ('readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')
+                    """,
+                arguments: StatementArguments(ids)
+            )
+        }
+        guard !downloadedIDs.isEmpty else { return 0 }
+        for storyID in downloadedIDs {
+            try? await fileStore.removeArchive(for: storyID)
+        }
+        try await database.dbPool.write { dbConn in
+            let placeholders = downloadedIDs.map { _ in "?" }.joined(separator: ",")
+            try dbConn.execute(sql: "DELETE FROM archives WHERE storyID IN (\(placeholders))", arguments: StatementArguments(downloadedIDs))
+            try dbConn.execute(sql: "DELETE FROM comments WHERE storyID IN (\(placeholders))", arguments: StatementArguments(downloadedIDs))
+            try dbConn.execute(
+                sql: "UPDATE stories SET offlineStatus = 'notDownloaded', isSavedExternal = 0 WHERE id IN (\(placeholders))",
+                arguments: StatementArguments(downloadedIDs)
+            )
+        }
+        return downloadedIDs.count
+    }
+
+    func setSavedExternalFlag(storyID: Int, isSaved: Bool) async throws {
+        try await database.dbPool.write { dbConn in
+            try dbConn.execute(sql: "UPDATE stories SET isSavedExternal = ? WHERE id = ?", arguments: [isSaved, storyID])
+        }
+    }
+
+    func fetchSavedExternalFlag(storyID: Int) async throws -> Bool {
+        try await database.dbPool.read { dbConn in
+            try Bool.fetchOne(dbConn, sql: "SELECT isSavedExternal FROM stories WHERE id = ?", arguments: [storyID]) ?? false
         }
     }
 

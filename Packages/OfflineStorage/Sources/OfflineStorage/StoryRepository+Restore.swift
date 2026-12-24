@@ -10,21 +10,47 @@ public extension StoryRepository {
     func applyRestoredMetadata(
         bookmarkedStoryIDs: [Int],
         readStoryIDs: [Int],
-        highlights: [ReadingHighlight]
+        highlights: [ReadingHighlight],
+        externalLinks: [SyncedExternalLinkRecord] = [],
+        replaceReadState: Bool = false
     ) async throws {
+        let externalByID = Dictionary(uniqueKeysWithValues: externalLinks.map { ($0.storyID, $0) })
         let referencedIDs = Set(bookmarkedStoryIDs)
             .union(readStoryIDs)
             .union(highlights.map(\.storyID))
+            .union(externalByID.keys)
 
         try await database.dbPool.write { dbConn in
             for storyID in referencedIDs {
-                try dbConn.execute(
-                    sql: """
-                    INSERT OR IGNORE INTO stories (id, title, author, createdAt)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    arguments: [storyID, "Hacker News Story #\(storyID)", "[restored]", Date.now]
-                )
+                if let ext = externalByID[storyID] {
+                    try dbConn.execute(
+                        sql: """
+                        INSERT INTO stories (id, title, url, author, createdAt, isBookmarked, isSavedExternal)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            title = CASE WHEN stories.title LIKE 'Hacker News%' THEN excluded.title ELSE stories.title END,
+                            url = COALESCE(stories.url, excluded.url),
+                            isSavedExternal = MAX(stories.isSavedExternal, excluded.isSavedExternal)
+                        """,
+                        arguments: [
+                            ext.storyID, ext.title, ext.url.absoluteString,
+                            ext.url.host ?? "Saved Link", Date.now,
+                            ext.isBookmarked, ext.isSavedExternal
+                        ]
+                    )
+                } else {
+                    try dbConn.execute(
+                        sql: """
+                        INSERT OR IGNORE INTO stories (id, title, author, createdAt)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        arguments: [storyID, "Hacker News Post #\(storyID)", "[restored]", Date.now]
+                    )
+                }
+            }
+
+            if replaceReadState {
+                try dbConn.execute(sql: "UPDATE stories SET isRead = 0 WHERE isRead = 1")
             }
 
             for highlight in highlights {

@@ -149,7 +149,10 @@ extension ArticleArchiver {
             plainText: plainText, estimatedReadingMinutes: max(1, plainText.split(whereSeparator: \.isWhitespace).count / 220),
             byteSize: (readerFilename != nil ? Int64(readerData.count) : 0) + stagedKeptImageBytes(in: dir, filenames: finalized.keptFilenames) + capture.bytes
         )
-        return (archived, capture.status)
+        let finalStatus: OfflineStatus = (readerFilename == nil && capture.filename != nil)
+            ? .webArchiveOnly
+            : capture.status
+        return (archived, finalStatus)
     }
 }
 

@@ -26,6 +26,7 @@ struct ThreadbareApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background {
+                        container.audioReader.persistSessionState()
                         container.scheduleBackgroundTasksAsync()
                     } else if phase == .active {
                         Task.detached(priority: .userInitiated) {
@@ -126,11 +127,28 @@ struct ThreadbareApp: App {
             bgSync.registerFlightPackTask { task in
                 nonisolated(unsafe) let continuedTask = task
                 let operation = Task {
-                    await containerRef.runFlightPackDownload { progress in
-                        continuedTask.progress.totalUnitCount = Int64(max(1, progress.total))
-                        continuedTask.progress.completedUnitCount = Int64(progress.completed)
+                    let claimedCount = await MainActor.run {
+                        containerRef.claimPendingFlightPackCountForBackgroundTask()
+                    }
+                    // If the in-app fallback already claimed this batch, finish cleanly without double-running.
+                    guard let targetCount = claimedCount else {
+                        continuedTask.setTaskCompleted(success: true)
+                        return
+                    }
+                    await containerRef.runFlightPackDownload(
+                        interactive: true,
+                        storyCountOverride: targetCount
+                    ) { progress in
+                        guard !progress.isStoryStageTickOnly else { return }
+                        let totalUnits = Int64(max(1, progress.total))
+                        let completedUnits = Int64(min(progress.completed, max(1, progress.total)))
+                        continuedTask.progress.totalUnitCount = totalUnits
+                        if progress.phase == .downloading || completedUnits >= continuedTask.progress.completedUnitCount {
+                            continuedTask.progress.completedUnitCount = completedUnits
+                        }
+                        let verb = progress.phase == .processing ? "Processing" : "Downloading"
                         continuedTask.updateTitle(
-                            "Downloading HN Flight Pack (\(progress.completed)/\(progress.total))",
+                            "\(verb) Posts (\(progress.completed)/\(progress.total))",
                             subtitle: progress.currentTitle
                         )
                     }
@@ -172,6 +190,7 @@ struct ThreadbareApp: App {
             )
             try? await container.repository.ensureStoryExists(syntheticStory)
             try? await container.repository.updateBookmarkFlag(storyID: syntheticStory.id, isBookmarked: true)
+            try? await container.repository.setSavedExternalFlag(storyID: syntheticStory.id, isSaved: true)
             _ = try? await container.syncCoordinator.archiveSingleStory(
                 syntheticStory,
                 settings: container.downloadSettings

@@ -194,7 +194,6 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         case .reader:
             let handler = WeakMessageHandler(delegate: coordinator)
             config.userContentController.add(handler, name: ReaderWebViewScripts.imageTapHandlerName)
-            config.userContentController.add(handler, name: ReaderWebViewScripts.scrollProgressHandlerName)
             config.userContentController.addUserScript(
                 WKUserScript(source: ReaderWebViewScripts.readerBridgeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
             )
@@ -216,6 +215,9 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         webView.scrollView.backgroundColor = slot == .liveWeb ? .systemBackground : .clear
         webView.allowsBackForwardNavigationGestures = false
         webView.navigationDelegate = coordinator
+        if slot == .reader {
+            coordinator.observeScrollProgress(on: webView.scrollView)
+        }
         return webView
     }
 }
@@ -241,6 +243,8 @@ extension OfflineHTMLWebView {
         var domReloadRetries = 0
         var processTerminateRetries = 0
         var unpooledEntry: ReaderWebViewPool.Entry?
+        var scrollObservation: NSKeyValueObservation?
+        var lastReportedScrollProgress: Double = -1
         var onLinkTapped: ((URL) -> Void)?
         var onImageTapped: ((ExpandedImageItem) -> Void)?
         var onScrollProgressChanged: ((Double) -> Void)?
@@ -251,11 +255,37 @@ extension OfflineHTMLWebView {
             self.onImageTapped = onImageTapped
         }
 
+        func observeScrollProgress(on scrollView: UIScrollView) {
+            scrollObservation?.invalidate()
+            scrollObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.hasCompletedInitialPaint else { return }
+                    let topInset = sv.adjustedContentInset.top
+                    let bottomInset = sv.adjustedContentInset.bottom
+                    let scrollable = sv.contentSize.height + topInset + bottomInset - sv.bounds.height
+                    guard scrollable > 10 else {
+                        if self.lastReportedScrollProgress != 0 {
+                            self.lastReportedScrollProgress = 0
+                            self.onScrollProgressChanged?(0)
+                        }
+                        return
+                    }
+                    let raw = (sv.contentOffset.y + topInset) / scrollable
+                    let progress = min(1.0, max(0.0, Double(raw)))
+                    if abs(progress - self.lastReportedScrollProgress) >= 0.002 || progress == 0 || progress == 1 {
+                        self.lastReportedScrollProgress = progress
+                        self.onScrollProgressChanged?(progress)
+                    }
+                }
+            }
+        }
+
         func prepareForNewLoad(_ content: Content) {
             needsReloadOnAttach = false
             lastContent = content
             if case let .readerHTML(_, _, bodyKey) = content { lastBodyKey = bodyKey } else { lastBodyKey = "" }
             lastAppliedHighlights = []
+            lastReportedScrollProgress = -1
             hasCompletedInitialPaint = false
             didRestoreInitialScroll = false
             fallbackHTML = nil

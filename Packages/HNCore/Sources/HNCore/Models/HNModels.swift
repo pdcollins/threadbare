@@ -38,6 +38,7 @@ public enum OfflineStatus: String, Codable, Sendable, Equatable {
     case downloading
     case readerCached
     case webArchiveCached
+    case webArchiveOnly
     case pdfCached
     case commentsOnlyPaywalled
     case failed
@@ -48,6 +49,7 @@ public enum OfflineStatus: String, Codable, Sendable, Equatable {
         case .downloading: "Saving..."
         case .readerCached: "Offline Reader"
         case .webArchiveCached: "Full Page"
+        case .webArchiveOnly: "Web Only"
         case .pdfCached: "Offline PDF"
         case .commentsOnlyPaywalled: "Comments Only"
         case .failed: "Retry"
@@ -56,7 +58,7 @@ public enum OfflineStatus: String, Codable, Sendable, Equatable {
 
     public var isAvailableOffline: Bool {
         switch self {
-        case .readerCached, .webArchiveCached, .pdfCached, .commentsOnlyPaywalled:
+        case .readerCached, .webArchiveCached, .webArchiveOnly, .pdfCached, .commentsOnlyPaywalled:
             return true
         case .notDownloaded, .downloading, .failed:
             return false
@@ -78,6 +80,12 @@ public struct Story: Identifiable, Codable, Sendable, Hashable {
     public var isBookmarked: Bool
     public var offlineStatus: OfflineStatus
     public var lastKnownCommentCount: Int
+
+    /// True for non-Hacker-News links saved via Share Extension or In-App Link Reader
+    /// (`URLSanitizer.stableSyntheticID` produces IDs in `100_000_000...899_999_999`).
+    public var isExternalLinkPost: Bool {
+        id >= 100_000_000
+    }
 
     public var domain: String? {
         url?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
