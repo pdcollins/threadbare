@@ -45,6 +45,8 @@ struct SettingsView: View {
                     LabeledContent("Third-Party Trackers & Ads", value: "0")
                     LabeledContent("App Store Privacy Label", value: "Data Not Collected")
                 }
+
+                aboutSection
             }
             .navigationTitle("Settings")
             .toolbar {
@@ -290,6 +292,28 @@ private extension SettingsView {
             Text("iCloud & Local Backups")
         } footer: {
             Text("iCloud Sync stores your bookmarks, read history, highlights, notes, and muted domains in your private iCloud database. Downloaded articles stay local on each device.")
+        }
+    }
+
+    var appVersionLabel: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "\(version) (\(build))"
+    }
+
+    var aboutSection: some View {
+        Section("About Threadbare Reader") {
+            LabeledContent("Version", value: appVersionLabel)
+            LabeledContent("License", value: "MPL-2.0 (Open Source)")
+            if let privacyURL = URL(string: "https://github.com/pdcollins/threadbare/blob/main/docs/PRIVACY_POLICY.md") {
+                Link("Privacy Policy", destination: privacyURL)
+            }
+            if let repoURL = URL(string: "https://github.com/pdcollins/threadbare") {
+                Link("Source Code on GitHub", destination: repoURL)
+            }
+            if let noticesURL = URL(string: "https://github.com/pdcollins/threadbare/blob/main/THIRD_PARTY_NOTICES.md") {
+                Link("Third-Party Licenses", destination: noticesURL)
+            }
         }
     }
 

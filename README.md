@@ -1,32 +1,75 @@
-# Threadbare Reader — Privacy-First Offline Hacker News Reader for iOS & iPhone Duo
+# Threadbare Reader
 
-A native **Swift 6.4 / SwiftUI** Hacker News reader built for offline reading on flights, subways, and low-connectivity commutes—with zero tracking, zero ads, no login required, and first-class **iPhone Duo** support.
+**A native, privacy-first, offline Hacker News reader for iOS and iPhone Duo.**
+
+Built with **Swift 6** and **SwiftUI** for reading Hacker News on flights, subways, and low-connectivity commutes — zero tracking, zero ads, no login required, and 100% open source under **MPL-2.0**.
+
+---
 
 ## Highlights
-- **Pure Reader (No Login):** 100% API-driven via official Firebase HN API + Algolia HN Search API. Includes a 1-tap *Open in Safari to Vote / Reply* escape hatch.
-- **Full-Page Offline Archiving:** Reader Mode (bundled `@mozilla/readability` + `SwiftSoup` local image caching), full-fidelity `WKWebView` `.webarchive` fallback, native `PDFKit` caching, and SQLite **FTS5** full-text search across articles and comments.
-- **Configurable Background Prefetch:** `BGAppRefreshTask`, `BGProcessingTask` (Wi-Fi/charging/Low Power Mode aware), `BGContinuedProcessingTask` ("Download Flight Pack"), plus an Apple Shortcuts App Intent for exact-time automations.
-- **iPhone Duo Native:** Book-pose `ArrangementView(.split)` showing Article (left) + HN Comments (right) aligned to the hinge, `ReservedRegion` awareness, and trailing vertical toolbar `visibilityPriority`.
-- **Ecosystem & Accessibility:** VoiceOver custom `"Top-Level Comments"` rotor, Dynamic Type (`AX5`), on-device `AVSpeechSynthesizer` audio reader with Lock Screen controls, EPUB 3 export to Apple Books, Live Activities, CoreSpotlight, Share Extension, Widgets, and opt-in CloudKit Private DB sync (preserving the App Store *"Data Not Collected"* label).
 
-## Quick Setup on M1 MacBook Pro (Xcode 27.3+)
-1. Install [Xcode 27.3+](https://developer.apple.com/news/releases/) (macOS Tahoe 26.6+ / macOS 27.x) and the iOS 27.3 Simulator Runtime.
-2. Install XcodeGen and linters:
-   ```bash
-   brew install xcodegen swiftlint swiftformat
-   ```
-3. Copy the local signing template and fill in your Apple Developer Team ID and chosen Bundle ID:
-   ```bash
-   cp Config/Local.xcconfig.template Config/Local.xcconfig
-   ```
-4. Download `@mozilla/readability`'s `Readability.js` into `Packages/ArticleArchiver/Sources/ArticleArchiver/Resources/Readability.js` (so zero external JS CDNs are ever contacted).
-5. Generate the Xcode project and open it:
-   ```bash
-   xcodegen generate
-   open Threadbare.xcodeproj
-   ```
-6. Push this pre-initialized Git repository to GitHub when ready:
-   ```bash
-   git remote add origin https://github.com/<your-username>/<your-repo>.git
-   git push -u origin main
-   ```
+- **Two-Phase Offline Flight Packs:** Concurrently downloads all raw articles, full-resolution zoomable images, PDFs, comments (up to 10,000 per thread matching HN website ranking), and companion links first — then processes everything offline so signal loss mid-download never blocks your reading queue.
+- **Clean Reader + Web Fallback:** Bundled `@mozilla/readability` + `SwiftSoup` editorial sanitization with full-res tap-to-zoom lightbox, isolated offline `.webarchive` Web fallback, native `PDFKit` support with `#page=N` jumping, and opt-in local HTML5 `<video>` caching.
+- **First-Class Specialized Archivers:** Native offline support for **GitHub READMEs**, **Claude & ChatGPT shared chats**, **X / Bluesky threads**, and **YouTube video metadata & summaries**.
+- **Opt-In On-Device Apple Intelligence:** Uses Apple Foundation Models 100% locally (zero cloud calls) to prune promo junk blocks, normalize broken headers, and filter non-editorial images without ever rewriting article prose.
+- **Offline Audio Reader:** On-device `AVSpeechSynthesizer` narration for both articles and nested comment chains, with Lock Screen artwork/controls, interactive scrubbing, reorderable queue, and saved playback position.
+- **Adaptive Native Layouts:**
+  - **iPhone Duo:** Trailing vertical toolbar, folded compact view, and unfolded two-column split view with smooth floating left/right/bottom comment drawers.
+  - **Standard iPhones:** Apple-native iOS 26/27 Liquid Glass bottom bar for Search, Audio, Downloads, Comments, Share, and Reader/Web switching.
+- **Full iOS Ecosystem:** Background prefetch (`BGAppRefreshTask`, `BGProcessingTask`, `BGContinuedProcessingTask`), Live Activities & Dynamic Island, Home/Lock Screen Widgets, Share Extension, CoreSpotlight indexing, EPUB 3 export to Apple Books, Markdown highlights export, and opt-in Private iCloud Sync.
+
+---
+
+## Requirements
+
+- **macOS** with **Xcode 27.3+** (iOS 26.0 deployment target, iOS 27.3 SDK)
+- **XcodeGen** & **SwiftLint** (`brew install xcodegen swiftlint`)
+
+## Build From Source
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/pdcollins/threadbare.git
+cd threadbare
+
+# 2. Create your local signing configuration (gitignored — never committed)
+cp Config/Local.xcconfig.template Config/Local.xcconfig
+# Edit Config/Local.xcconfig with your Apple Developer Team ID and Bundle ID
+
+# 3. Generate the Xcode project and open it
+xcodegen generate
+open Threadbare.xcodeproj
+```
+
+### Running Lint & Tests
+
+```bash
+swiftlint lint --strict
+```
+
+Each local Swift package (`HNCore`, `OfflineStorage`, `ArticleArchiver`, `ExportKit`, `AudioReader`) includes Swift Testing suites runnable via Xcode or `xcodebuild test`.
+
+---
+
+## Architecture
+
+- **`App/`** — SwiftUI views, adaptive iPhone Duo & standard iPhone navigation, Reader theming/CSS, Live Activities, Spotlight, and App Intents.
+- **`Extensions/`** — `ThreadbareShareExtension` (Save URL / HN thread to offline queue) and `ThreadbareWidgetExtension` (Home/Lock Screen widgets + Live Activity UI).
+- **`Packages/HNCore`** — Firebase HN API & Algolia HN Search clients, HN comment ranking alignment, URL tracker sanitizer, and models.
+- **`Packages/OfflineStorage`** — GRDB SQLite WAL database, FTS5 full-text search, LRU storage eviction, JSON backups, and opt-in CloudKit Private Sync.
+- **`Packages/ArticleArchiver`** — Two-phase offline sync coordinator, bundled `Readability.js` bridge, HTML sanitizer, Apple Intelligence cleaner, and specialized archivers (GitHub, Claude/ChatGPT, X/Bluesky, YouTube, HTML5 video, PDF).
+- **`Packages/AudioReader`** — Off-main-thread `AVSpeechSynthesizer` engine, comment-chain speech formatter, queue management, and Lock Screen Now Playing integration.
+- **`Packages/ExportKit`** — Offline EPUB 3 generator (for Apple Books) and Markdown highlight/note exporter.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md) for more details.
+
+---
+
+## Privacy
+
+Threadbare Reader collects **zero user data** (`Data Not Collected` on the App Store). No analytics, no ads, no third-party tracking SDKs, and no developer servers. See [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md).
+
+## License & Third-Party Notices
+
+Licensed under the **Mozilla Public License Version 2.0 (MPL-2.0)** — see [LICENSE](LICENSE).
+Third-party open-source attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
