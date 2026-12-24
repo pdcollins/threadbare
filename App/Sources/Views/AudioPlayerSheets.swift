@@ -85,7 +85,7 @@ struct AudioQueueDrawerSection: View {
             Text("Queue is empty")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
-            Text("Use Listen → Add to Queue on any article.")
+            Text("Use Listen → Add to Queue on any post.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
@@ -178,6 +178,7 @@ struct AudioQueueDrawerSection: View {
 }
 
 struct VoicePickerSheet: View {
+    @Environment(AppContainer.self) private var container
     @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -246,6 +247,7 @@ struct VoicePickerSheet: View {
         let isSelected = abs(audioReader.playbackSpeedMultiplier - speed) < 0.05
         return Button {
             audioReader.setPlaybackSpeed(speed)
+            container.markSyncedSettingsModified()
         } label: {
             Text(speed == floor(speed) ? "\(Int(speed))×" : String(format: "%.2g×", speed))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -260,6 +262,7 @@ struct VoicePickerSheet: View {
     private func voiceRow(_ voice: AVSpeechSynthesisVoice) -> some View {
         Button {
             audioReader.selectVoice(voice.identifier)
+            container.markSyncedSettingsModified()
             dismiss()
         } label: {
             HStack {

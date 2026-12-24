@@ -79,6 +79,7 @@ public final class AudioReaderController {
     public internal(set) var totalUnits = 1
     public internal(set) var currentParagraphText: String = ""
     public internal(set) var spokenRange: NSRange?
+    public internal(set) var totalDurationSeconds: TimeInterval = 0
     public internal(set) var queue: [AudioQueueItem] = []
     public internal(set) var sleepTimerOption: SleepTimerOption = .off
     public internal(set) var sleepTimerRemainingSeconds: TimeInterval?
@@ -116,8 +117,9 @@ public final class AudioReaderController {
     @ObservationIgnored internal var activeLoadTask: Task<Void, Never>?
     @ObservationIgnored internal var activeUtteranceBaseOffset: Int = 0
     @ObservationIgnored internal var resumeCharacterOffset: Int = 0
+    @ObservationIgnored internal var currentItem: AudioQueueItem?
     @ObservationIgnored internal var segments: [SpokenSegment] = []
-    @ObservationIgnored internal var paragraphDurations: [TimeInterval] = []
+    internal var paragraphDurations: [TimeInterval] = []
     @ObservationIgnored internal var currentArtwork: MPMediaItemArtwork?
     @ObservationIgnored internal var artworkTask: Task<Void, Never>?
     @ObservationIgnored internal var savedPositions: [Int: Int] = [:]
@@ -126,6 +128,7 @@ public final class AudioReaderController {
     @ObservationIgnored internal var noticeDismissTask: Task<Void, Never>?
     @ObservationIgnored internal let savedPositionsKey = "threadbare.audio.savedParagraphPositions.v1"
     @ObservationIgnored internal let savedQueueKey = "threadbare.audio.persistedQueue.v1"
+    @ObservationIgnored internal let savedActiveItemKey = "threadbare.audio.persistedActiveItem.v1"
     @ObservationIgnored internal let savedVoiceKey = "threadbare.audio.selectedVoiceIdentifier.v1"
     @ObservationIgnored internal let savedSpeedKey = "threadbare.audio.playbackSpeedMultiplier.v1"
     nonisolated private static let voiceLookupQueue = DispatchQueue(label: "com.threadbare.audio.voices", qos: .utility)
@@ -148,7 +151,7 @@ public final class AudioReaderController {
             Task { @MainActor in self?.handleDidFinish(token: token) }
         }
         loadSavedPositions()
-        restorePersistedQueue()
+        restorePersistedSession()
     }
 
     /// Maps human-readable playback multipliers (0.75x–2.5x) onto AVSpeechUtterance's rate range.
@@ -198,6 +201,7 @@ public final class AudioReaderController {
     public func dismissPlayer() {
         activeLoadTask?.cancel()
         saveCurrentPosition()
+        persistActiveItem()
         stopCurrentUtteranceOnly(deactivateSession: true)
         isPlayerVisible = false
         clearNowPlayingInfo()
@@ -209,11 +213,13 @@ public final class AudioReaderController {
         artworkTask = nil
         currentArtwork = nil
         currentArtworkImage = nil
+        currentItem = nil
         currentStoryID = nil
         currentStoryTitle = nil
         currentSourceDomain = nil
         segments = []
         paragraphDurations = []
+        totalDurationSeconds = 0
         currentParagraphIndex = 0
         totalParagraphs = 0
         currentUnitNumber = 1
@@ -222,6 +228,7 @@ public final class AudioReaderController {
         spokenRange = nil
         resumeCharacterOffset = 0
         queue.removeAll()
+        persistActiveItem()
         persistQueue()
         cancelSleepTimer()
     }
@@ -239,7 +246,13 @@ public final class AudioReaderController {
 }
 
 internal extension AudioReaderController {
-    func loadItem(_ item: AudioQueueItem, autoplay: Bool, startFromBeginning: Bool = false) {
+    func loadItem(
+        _ item: AudioQueueItem,
+        autoplay: Bool,
+        startFromBeginning: Bool = false,
+        restoredParagraphIndex: Int? = nil,
+        restoredCharacterOffset: Int = 0
+    ) {
         saveCurrentPosition()
         stopCurrentUtteranceOnly(deactivateSession: false)
 
@@ -248,17 +261,24 @@ internal extension AudioReaderController {
             persistSavedPositions()
         }
 
+        currentItem = item
         currentStoryID = item.storyID
         currentStoryTitle = item.storyTitle
         currentSourceDomain = item.sourceDomain
         currentUnitLabel = item.unitLabel
         activeUtteranceBaseOffset = 0
-        resumeCharacterOffset = 0
+        resumeCharacterOffset = max(0, restoredCharacterOffset)
         spokenRange = nil
         refreshLockScreenArtwork(storyID: item.storyID, directory: item.artworkDirectory, domain: item.sourceDomain)
 
         if item.segments == nil && item.plainText.count > 2_500 {
-            loadLargeItemAsync(item, autoplay: autoplay, startFromBeginning: startFromBeginning)
+            loadLargeItemAsync(
+                item,
+                autoplay: autoplay,
+                startFromBeginning: startFromBeginning,
+                restoredParagraphIndex: restoredParagraphIndex,
+                restoredCharacterOffset: restoredCharacterOffset
+            )
             return
         }
 
@@ -271,14 +291,26 @@ internal extension AudioReaderController {
         }
         let durations = Self.estimateParagraphDurations(for: builtSegments.map(\.text))
         applyBuiltSegments(
-            builtSegments, durations: durations, storyID: item.storyID,
-            autoplay: autoplay, startFromBeginning: startFromBeginning
+            builtSegments,
+            durations: durations,
+            storyID: item.storyID,
+            autoplay: autoplay,
+            startFromBeginning: startFromBeginning,
+            restoredParagraphIndex: restoredParagraphIndex,
+            restoredCharacterOffset: restoredCharacterOffset
         )
     }
 
-    private func loadLargeItemAsync(_ item: AudioQueueItem, autoplay: Bool, startFromBeginning: Bool) {
+    private func loadLargeItemAsync(
+        _ item: AudioQueueItem,
+        autoplay: Bool,
+        startFromBeginning: Bool,
+        restoredParagraphIndex: Int? = nil,
+        restoredCharacterOffset: Int = 0
+    ) {
         segments = []
         paragraphDurations = []
+        totalDurationSeconds = 0
         totalParagraphs = 0
         currentParagraphIndex = 0
         currentUnitNumber = 1
@@ -298,8 +330,13 @@ internal extension AudioReaderController {
             }.value
             guard let self, !Task.isCancelled, self.currentStoryID == targetStoryID else { return }
             self.applyBuiltSegments(
-                built, durations: durations, storyID: targetStoryID,
-                autoplay: autoplay, startFromBeginning: startFromBeginning
+                built,
+                durations: durations,
+                storyID: targetStoryID,
+                autoplay: autoplay,
+                startFromBeginning: startFromBeginning,
+                restoredParagraphIndex: restoredParagraphIndex,
+                restoredCharacterOffset: restoredCharacterOffset
             )
         }
     }
@@ -309,24 +346,29 @@ internal extension AudioReaderController {
         durations: [TimeInterval],
         storyID: Int,
         autoplay: Bool,
-        startFromBeginning: Bool = false
+        startFromBeginning: Bool = false,
+        restoredParagraphIndex: Int? = nil,
+        restoredCharacterOffset: Int = 0
     ) {
         segments = builtSegments
         paragraphDurations = durations
+        totalDurationSeconds = durations.reduce(0, +)
         totalParagraphs = builtSegments.count
 
-        let rawRestored = startFromBeginning ? 0 : ((storyID != 0 ? savedPositions[storyID] : nil) ?? 0)
+        let rawRestored = startFromBeginning ? 0 : (restoredParagraphIndex ?? ((storyID != 0 ? savedPositions[storyID] : nil) ?? 0))
         // Never restore stuck on the final paragraph (e.g. `118 of 118`, `-0:00`) — start fresh at 0 instead.
         let restored = (builtSegments.count > 1 && rawRestored >= builtSegments.count - 1) ? 0 : rawRestored
         currentParagraphIndex = min(max(0, restored), max(0, builtSegments.count - 1))
         currentParagraphText = builtSegments.indices.contains(currentParagraphIndex) ? builtSegments[currentParagraphIndex].text : ""
         syncUnitCounters()
+        let clampedOffset = min(max(0, restoredCharacterOffset), max(0, currentParagraphText.utf16.count - 1))
         activeUtteranceBaseOffset = 0
-        spokenRange = nil
-        resumeCharacterOffset = 0
+        resumeCharacterOffset = clampedOffset
+        spokenRange = clampedOffset > 0 ? NSRange(location: clampedOffset, length: 0) : nil
+        persistActiveItem()
 
         if autoplay {
-            speakCurrentParagraph(fromUTF16Offset: 0, showPreparingIndicator: true)
+            speakCurrentParagraph(fromUTF16Offset: clampedOffset, showPreparingIndicator: true)
         } else {
             isPreparingPlayback = false
             isPlaying = false

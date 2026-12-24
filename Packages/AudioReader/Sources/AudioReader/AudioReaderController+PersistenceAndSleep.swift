@@ -10,7 +10,7 @@ public enum SleepTimerOption: Equatable, Sendable, Hashable {
         switch self {
         case .off: "Off"
         case let .minutes(mins): "\(mins) Minutes"
-        case .endOfArticle: "End of Article"
+        case .endOfArticle: "End of Post"
         }
     }
 
@@ -30,6 +30,34 @@ private struct PersistedQueueItem: Codable {
     let unitLabel: String
     let sourceDomain: String?
     let artworkDirectoryPath: String?
+
+    init(from item: AudioQueueItem) {
+        self.storyID = item.storyID
+        self.storyTitle = item.storyTitle
+        self.plainText = item.plainText
+        self.segments = item.segments
+        self.unitLabel = item.unitLabel
+        self.sourceDomain = item.sourceDomain
+        self.artworkDirectoryPath = item.artworkDirectory?.path
+    }
+
+    func toQueueItem() -> AudioQueueItem {
+        AudioQueueItem(
+            storyID: storyID,
+            storyTitle: storyTitle,
+            plainText: plainText,
+            segments: segments,
+            unitLabel: unitLabel,
+            sourceDomain: sourceDomain,
+            artworkDirectory: artworkDirectoryPath.map { URL(fileURLWithPath: $0) }
+        )
+    }
+}
+
+private struct PersistedActiveAudioState: Codable {
+    let item: PersistedQueueItem
+    let paragraphIndex: Int
+    let characterOffset: Int
 }
 
 public extension AudioReaderController {
@@ -114,18 +142,30 @@ public extension AudioReaderController {
         isPlayerVisible = true
     }
 
-    internal func persistQueue() {
-        let readyItems = queue.filter { !$0.isLoading }.prefix(25).map { item in
-            PersistedQueueItem(
-                storyID: item.storyID,
-                storyTitle: item.storyTitle,
-                plainText: item.plainText,
-                segments: item.segments,
-                unitLabel: item.unitLabel,
-                sourceDomain: item.sourceDomain,
-                artworkDirectoryPath: item.artworkDirectory?.path
-            )
+    /// Persists both the active listening item (with exact paragraph & word offset) and Up Next queue.
+    func persistSessionState() {
+        saveCurrentPosition()
+        persistActiveItem()
+        persistQueue()
+    }
+
+    internal func persistActiveItem() {
+        guard let currentItem, !currentItem.isLoading else {
+            UserDefaults.standard.removeObject(forKey: savedActiveItemKey)
+            return
         }
+        let state = PersistedActiveAudioState(
+            item: PersistedQueueItem(from: currentItem),
+            paragraphIndex: currentParagraphIndex,
+            characterOffset: resumeCharacterOffset
+        )
+        if let data = try? JSONEncoder().encode(state) {
+            UserDefaults.standard.set(data, forKey: savedActiveItemKey)
+        }
+    }
+
+    internal func persistQueue() {
+        let readyItems = queue.filter { !$0.isLoading }.prefix(25).map { PersistedQueueItem(from: $0) }
         if readyItems.isEmpty {
             UserDefaults.standard.removeObject(forKey: savedQueueKey)
             return
@@ -135,21 +175,26 @@ public extension AudioReaderController {
         }
     }
 
+    internal func restorePersistedSession() {
+        restorePersistedQueue()
+        guard let data = UserDefaults.standard.data(forKey: savedActiveItemKey),
+              let saved = try? JSONDecoder().decode(PersistedActiveAudioState.self, from: data) else {
+            return
+        }
+        loadItem(
+            saved.item.toQueueItem(),
+            autoplay: false,
+            startFromBeginning: false,
+            restoredParagraphIndex: saved.paragraphIndex,
+            restoredCharacterOffset: saved.characterOffset
+        )
+    }
+
     internal func restorePersistedQueue() {
         guard let data = UserDefaults.standard.data(forKey: savedQueueKey),
               let decoded = try? JSONDecoder().decode([PersistedQueueItem].self, from: data) else {
             return
         }
-        queue = decoded.map { saved in
-            AudioQueueItem(
-                storyID: saved.storyID,
-                storyTitle: saved.storyTitle,
-                plainText: saved.plainText,
-                segments: saved.segments,
-                unitLabel: saved.unitLabel,
-                sourceDomain: saved.sourceDomain,
-                artworkDirectory: saved.artworkDirectoryPath.map { URL(fileURLWithPath: $0) }
-            )
-        }
+        queue = decoded.map { $0.toQueueItem() }
     }
 }

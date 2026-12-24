@@ -122,7 +122,7 @@ struct AudioMiniPlayerBar: View {
                         collapseQueue()
                         container.navigateToStory(id: sourceStoryID, openComments: false)
                     } label: {
-                        Label("Return to Article", systemImage: "doc.text")
+                        Label("Return to Post", systemImage: "doc.text")
                     }
                     Button {
                         collapseQueue()
@@ -138,7 +138,7 @@ struct AudioMiniPlayerBar: View {
                         .frame(width: 36, height: 40)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Return to article or comments")
+                .accessibilityLabel("Return to post or comments")
             }
 
             Button {

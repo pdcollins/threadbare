@@ -87,6 +87,7 @@ public extension AudioReaderController {
         }
         stopCurrentUtteranceOnly(deactivateSession: false)
         saveCurrentPosition()
+        persistActiveItem()
         updateNowPlayingInfo()
     }
 
@@ -148,6 +149,7 @@ public extension AudioReaderController {
         spokenRange = nil
         resumeCharacterOffset = 0
         saveCurrentPosition()
+        persistActiveItem()
         if wasPlaying {
             speakCurrentParagraph(fromUTF16Offset: 0, showPreparingIndicator: false)
         } else {
@@ -165,23 +167,23 @@ extension AudioReaderController {
         }
     }
 
-    public var totalDurationSeconds: TimeInterval {
-        paragraphDurations.reduce(0, +)
-    }
-
     public var elapsedDurationSeconds: TimeInterval {
-        guard !paragraphDurations.isEmpty else { return 0 }
-        let clampedIndex = min(max(0, currentParagraphIndex), paragraphDurations.count - 1)
+        let currentIdx = currentParagraphIndex
+        let range = spokenRange
+        let text = currentParagraphText
+        let total = totalDurationSeconds
+        guard !paragraphDurations.isEmpty, total > 0 else { return 0 }
+        let clampedIndex = min(max(0, currentIdx), paragraphDurations.count - 1)
         let before = paragraphDurations[..<clampedIndex].reduce(0, +)
         let currentDuration = paragraphDurations[clampedIndex]
         let intraFraction: Double
-        if let range = spokenRange, !currentParagraphText.isEmpty {
-            let totalUTF16 = max(1, currentParagraphText.utf16.count)
+        if let range, !text.isEmpty {
+            let totalUTF16 = max(1, text.utf16.count)
             intraFraction = min(1.0, max(0.0, Double(range.location) / Double(totalUTF16)))
         } else {
             intraFraction = 0
         }
-        return min(totalDurationSeconds, before + currentDuration * intraFraction)
+        return min(total, before + currentDuration * intraFraction)
     }
 
     public func seek(toElapsedSeconds target: TimeInterval) {
@@ -209,6 +211,7 @@ extension AudioReaderController {
         resumeCharacterOffset = targetOffset
         spokenRange = NSRange(location: targetOffset, length: 0)
         saveCurrentPosition()
+        persistActiveItem()
 
         if wasPlaying {
             speakCurrentParagraph(fromUTF16Offset: targetOffset, showPreparingIndicator: false)
@@ -247,7 +250,7 @@ extension AudioReaderController {
             }
             stopCurrentUtteranceOnly(deactivateSession: true)
             updateNowPlayingInfo()
-            showPlaybackNotice("Sleep timer paused playback at end of article.")
+            showPlaybackNotice("Sleep timer paused playback at end of post.")
         } else if !queue.isEmpty {
             playNextQueued()
         } else {
@@ -263,6 +266,7 @@ extension AudioReaderController {
             isPlaying = false
             isPreparingPlayback = false
             engine.stop(deactivateSession: false)
+            persistActiveItem()
             updateNowPlayingInfo()
         }
     }

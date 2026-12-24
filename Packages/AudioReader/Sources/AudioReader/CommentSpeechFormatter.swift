@@ -130,7 +130,7 @@ public extension AudioReaderController {
         storyTitle: String,
         sourceDomain: String? = nil,
         artworkDirectory: URL? = nil,
-        statusText: String = "Downloading article...",
+        statusText: String = "Downloading post...",
         resolveText: @escaping @Sendable () async -> String?
     ) {
         let isSwitchingToDifferentStory = currentStoryID != nil && currentStoryID != storyID
@@ -144,6 +144,7 @@ public extension AudioReaderController {
         currentUnitLabel = "Paragraph"
         segments = []
         paragraphDurations = []
+        totalDurationSeconds = 0
         totalParagraphs = 0
         currentParagraphIndex = 0
         currentUnitNumber = 1
@@ -164,7 +165,7 @@ public extension AudioReaderController {
                 self.currentStoryID = nil
                 self.currentStoryTitle = nil
                 self.isPlayerVisible = false
-                self.showPlaybackNotice("Couldn't download article for audio playback.")
+                self.showPlaybackNotice("Couldn't download post for audio playback.")
                 return
             }
             let item = AudioQueueItem(

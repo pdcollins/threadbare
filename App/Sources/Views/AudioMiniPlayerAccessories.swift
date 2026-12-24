@@ -1,5 +1,6 @@
 import AudioReader
 import SwiftUI
+import UIKit
 
 struct AudioPlaybackNoticePill: View {
     let message: String
@@ -35,36 +36,158 @@ struct AudioPlaybackNoticePill: View {
 struct AudioLiveTranscriptSection: View {
     let text: String
     let spokenRange: NSRange?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var highlightedText: AttributedString {
-        var attributed = AttributedString(text)
-        attributed.foregroundColor = .secondary
-        if let spokenRange, spokenRange.length > 0,
-           let swiftRange = Range(spokenRange, in: text),
-           let lower = AttributedString.Index(swiftRange.lowerBound, within: attributed),
-           let upper = AttributedString.Index(swiftRange.upperBound, within: attributed) {
-            attributed[lower..<upper].foregroundColor = .orange
-            attributed[lower..<upper].font = .subheadline.weight(.semibold)
-            if lower > attributed.startIndex {
-                attributed[attributed.startIndex..<lower].foregroundColor = .primary
+    var body: some View {
+        FollowAlongTranscriptTextView(
+            text: text,
+            spokenRange: spokenRange,
+            reduceMotion: reduceMotion
+        )
+        .frame(height: 112)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+}
+
+private struct FollowAlongTranscriptTextView: UIViewRepresentable {
+    let text: String
+    let spokenRange: NSRange?
+    let reduceMotion: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> UITextView {
+        let textView = UITextView()
+        textView.isEditable = false
+        textView.isSelectable = false
+        textView.isScrollEnabled = true
+        textView.alwaysBounceVertical = true
+        textView.showsVerticalScrollIndicator = true
+        textView.backgroundColor = .clear
+        textView.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        textView.textContainer.lineFragmentPadding = 0
+        textView.adjustsFontForContentSizeCategory = true
+        textView.delegate = context.coordinator
+        context.coordinator.textView = textView
+        return textView
+    }
+
+    func updateUIView(_ textView: UITextView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.reduceMotion = reduceMotion
+        let textChanged = coordinator.lastText != text
+        let rangeChanged = coordinator.lastSpokenRange != spokenRange
+        guard textChanged || rangeChanged else { return }
+
+        let previousOffset = textView.contentOffset
+        coordinator.lastText = text
+        coordinator.lastSpokenRange = spokenRange
+        textView.attributedText = Self.buildAttributedString(text: text, spokenRange: spokenRange)
+
+        if textChanged {
+            coordinator.cancelUserScrollResume()
+            coordinator.isUserScrolling = false
+            textView.setContentOffset(CGPoint(x: 0, y: -textView.adjustedContentInset.top), animated: false)
+            if let spokenRange, spokenRange.location > 0 {
+                coordinator.scrollToRange(spokenRange, in: textView, animated: false)
             }
-        } else {
-            attributed.foregroundColor = .primary
+        } else if coordinator.isUserScrolling {
+            // Preserve user's manual scroll offset while they inspect surrounding text.
+            textView.contentOffset = previousOffset
+        } else if let spokenRange {
+            coordinator.scrollToRange(spokenRange, in: textView, animated: !reduceMotion)
+        }
+    }
+
+    private static func buildAttributedString(text: String, spokenRange: NSRange?) -> NSAttributedString {
+        let baseFont = UIFont.preferredFont(forTextStyle: .subheadline)
+        let boldFont = UIFont.systemFont(ofSize: baseFont.pointSize, weight: .semibold)
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineSpacing = 3
+
+        let attributed = NSMutableAttributedString(
+            string: text,
+            attributes: [
+                .font: baseFont,
+                .foregroundColor: spokenRange == nil ? UIColor.label : UIColor.secondaryLabel,
+                .paragraphStyle: paragraphStyle
+            ]
+        )
+
+        let totalLen = (text as NSString).length
+        if let range = spokenRange, range.length > 0, range.location >= 0, range.location < totalLen {
+            let safeLen = min(range.length, totalLen - range.location)
+            let safeRange = NSRange(location: range.location, length: safeLen)
+            if safeRange.location > 0 {
+                attributed.addAttribute(.foregroundColor, value: UIColor.label, range: NSRange(location: 0, length: safeRange.location))
+            }
+            attributed.addAttributes([
+                .foregroundColor: UIColor.systemOrange,
+                .font: boldFont
+            ], range: safeRange)
         }
         return attributed
     }
 
-    var body: some View {
-        ScrollView {
-            Text(highlightedText)
-                .font(.subheadline)
-                .lineSpacing(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        weak var textView: UITextView?
+        var lastText: String = ""
+        var lastSpokenRange: NSRange?
+        var isUserScrolling = false
+        var reduceMotion = false
+        private var resumeTask: Task<Void, Never>?
+
+        func cancelUserScrollResume() {
+            resumeTask?.cancel()
+            resumeTask = nil
         }
-        .frame(maxHeight: 112)
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            isUserScrolling = true
+            cancelUserScrollResume()
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate {
+                scheduleReturnToActiveText()
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            scheduleReturnToActiveText()
+        }
+
+        private func scheduleReturnToActiveText() {
+            cancelUserScrollResume()
+            resumeTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2.2))
+                guard let self, !Task.isCancelled, let textView = self.textView else { return }
+                self.isUserScrolling = false
+                if let range = self.lastSpokenRange {
+                    self.scrollToRange(range, in: textView, animated: !self.reduceMotion)
+                }
+            }
+        }
+
+        func scrollToRange(_ range: NSRange, in textView: UITextView, animated: Bool) {
+            let utf16Length = (textView.text as NSString).length
+            guard utf16Length > 0 else { return }
+            let clampedLoc = min(max(0, range.location), utf16Length)
+            guard let position = textView.position(from: textView.beginningOfDocument, offset: clampedLoc) else { return }
+            textView.layoutIfNeeded()
+            let caret = textView.caretRect(for: position)
+            guard !caret.isNull, !caret.isInfinite else { return }
+
+            let minOffsetY = -textView.adjustedContentInset.top
+            let maxOffsetY = max(minOffsetY, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
+            let desiredY = min(maxOffsetY, max(minOffsetY, caret.midY - textView.bounds.height * 0.42))
+            if abs(textView.contentOffset.y - desiredY) > 6 {
+                textView.setContentOffset(CGPoint(x: 0, y: desiredY), animated: animated)
+            }
+        }
     }
 }
 
