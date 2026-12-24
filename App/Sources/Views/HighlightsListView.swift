@@ -5,6 +5,7 @@ import UIKit
 
 struct HighlightsListView: View {
     var onSelectStory: ((Int, String?) -> Void)?
+    var onDismiss: (() -> Void)?
 
     @Environment(AppContainer.self) private var container
     @Environment(\.dismiss) private var dismiss
@@ -57,10 +58,17 @@ struct HighlightsListView: View {
                     .disabled(selectedIDs.isEmpty)
                     Spacer()
                 }
-            } else if !highlights.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    ShareLink(item: exportedMarkdown) {
-                        Label("Export Markdown", systemImage: "square.and.arrow.up")
+            } else {
+                if !highlights.isEmpty {
+                    ToolbarItem(placement: .primaryAction) {
+                        ShareLink(item: exportedMarkdown) {
+                            Label("Export Markdown", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                }
+                if let onDismiss {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done", action: onDismiss)
                     }
                 }
             }

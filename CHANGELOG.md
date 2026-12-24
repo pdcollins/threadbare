@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.0.0] - 2026-12-24
 
 ### Added
-- **Two-Phase Offline Flight Packs:** Concurrent raw download of Top, Best, New, Ask, Show, and Jobs stories, full-resolution images, PDFs, comment trees (up to 10,000 comments matching HN ranking), and companion links, followed by 100% offline processing.
+- **Two-Phase Offline Flight Packs:** Concurrent raw download of Top, Best, New, Ask, Show, and Jobs posts, full-resolution images, PDFs, comment trees (up to 10,000 comments matching HN ranking), and companion links (continuing in the background while locked via `BGContinuedProcessingTask`), followed by 100% offline Reader & Apple Intelligence formatting whenever the app is open.
 - **Clean Reader & Offline Web Fallback:** Bundled `@mozilla/readability` + `SwiftSoup` editorial sanitization, tap-to-zoom full-resolution image lightbox, isolated static `.webarchive` fallback, native `PDFKit` viewer with `#page=N` links, and opt-in local HTML5 `<video>` caching.
 - **Specialized Archivers:** Native offline formatting for GitHub READMEs, Claude & ChatGPT shared chats, X & Bluesky threads, and YouTube metadata/summaries.
 - **Opt-In On-Device Apple Intelligence:** 100% local Foundation Models junk-block pruning, header normalization, and iOS 27 multimodal promo image filtering.

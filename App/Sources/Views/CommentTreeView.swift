@@ -62,6 +62,7 @@ struct CommentTreeView: View {
                 }
 
                 List {
+                    let currentListTopY = listTopGlobalY
                     ForEach(visibleComments) { entry in
                         CommentRowView(
                             comment: entry.comment,
@@ -83,8 +84,8 @@ struct CommentTreeView: View {
                             visibleRowIDs.remove(entry.comment.id)
                             topInViewRowIDs.remove(entry.comment.id)
                         }
-                        .onGeometryChange(for: Bool.self) { proxy in
-                            proxy.frame(in: .global).minY >= listTopGlobalY - 8
+                        .onGeometryChange(for: Bool.self) { [currentListTopY] proxy in
+                            proxy.frame(in: .global).minY >= currentListTopY - 8
                         } action: { isTopInView in
                             if isTopInView {
                                 topInViewRowIDs.insert(entry.comment.id)

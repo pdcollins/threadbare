@@ -273,15 +273,33 @@ private func makeTempStore() throws -> TempStore {
         status: .webArchiveOnly
     )
 
-    // Batch read / unread + markAllUnread
+    // Batch read / unread + markAllUnread also resets readingProgress & lastPDFPage
+    try await repo.saveReadingProgress(0.75, for: 601)
+    try await repo.savePDFPage(4, for: 601)
+    try await repo.saveReadingProgress(0.50, for: 602)
     try await repo.markStoriesRead(ids: [601, 602], isRead: true)
     #expect(try await repo.fetchStory(id: 601)?.isRead == true)
     #expect(try await repo.fetchStory(id: 602)?.isRead == true)
 
+    try await repo.markRead(storyID: 601, isRead: false)
+    #expect(try await repo.fetchStory(id: 601)?.isRead == false)
+    #expect(repo.fetchReadingProgressSync(for: 601) == 0.0)
+    #expect(repo.fetchPDFPageSync(for: 601) == nil)
+
+    try await repo.markRead(storyID: 601, isRead: true)
     let resetCount = try await repo.markAllUnread()
     #expect(resetCount == 2)
     #expect(try await repo.fetchStory(id: 601)?.isRead == false)
     #expect(try await repo.fetchStory(id: 602)?.isRead == false)
+    #expect(repo.fetchReadingProgressSync(for: 602) == 0.0)
+
+    // repairStaleDownloadingStatuses promotes staged raw_manifest.json posts instead of losing downloads
+    _ = try await fileStore.writeFile(Data("{}".utf8), storyID: 602, filename: "raw_manifest.json")
+    try await repo.updateOfflineStatus(storyID: 602, status: .downloading)
+    try await repo.repairStaleDownloadingStatuses(fileStore: fileStore)
+    #expect(try await repo.fetchStory(id: 602)?.offlineStatus == .stagedPendingProcessing)
+    try await fileStore.removeArchive(for: 602)
+    try await repo.updateOfflineStatus(storyID: 602, status: .notDownloaded)
 
     // Batch bookmark add / remove
     try await repo.setStoriesBookmarked(ids: [601, 602], isBookmarked: true)

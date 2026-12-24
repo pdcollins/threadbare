@@ -5,6 +5,7 @@ import Foundation
 public enum FlightPackActivityPhase: String, Codable, Hashable, Sendable {
     case downloading
     case processing
+    case awaitingProcessing
     case complete
 }
 

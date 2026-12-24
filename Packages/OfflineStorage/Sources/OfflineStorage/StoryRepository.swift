@@ -198,7 +198,7 @@ public extension StoryRepository {
 
         if filter.onlyBookmarked { clauses.append("s.isBookmarked = 1") }
         if filter.onlyOfflineReady {
-            clauses.append("s.offlineStatus IN ('readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')")
+            clauses.append("s.offlineStatus IN ('stagedPendingProcessing', 'readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')")
         }
         if filter.hideRead { clauses.append("s.isRead = 0") }
 
@@ -260,7 +260,7 @@ public extension StoryRepository {
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
             var clauses = ["id IN (\(placeholders))"]
             if onlyOfflineReady {
-                clauses.append("offlineStatus IN ('readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')")
+                clauses.append("offlineStatus IN ('stagedPendingProcessing', 'readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')")
             }
             if onlyBookmarked {
                 clauses.append("isBookmarked = 1")
@@ -279,7 +279,14 @@ public extension StoryRepository {
 
     func markRead(storyID: Int, isRead: Bool = true) async throws {
         try await database.dbPool.write { dbConn in
-            try dbConn.execute(sql: "UPDATE stories SET isRead = ? WHERE id = ?", arguments: [isRead, storyID])
+            if isRead {
+                try dbConn.execute(sql: "UPDATE stories SET isRead = 1 WHERE id = ?", arguments: [storyID])
+            } else {
+                try dbConn.execute(
+                    sql: "UPDATE stories SET isRead = 0, readingProgress = 0.0, lastPDFPage = NULL WHERE id = ?",
+                    arguments: [storyID]
+                )
+            }
         }
     }
 
@@ -287,7 +294,7 @@ public extension StoryRepository {
     func markAllUnread() async throws -> Int {
         try await database.dbPool.write { dbConn in
             let count = try Int.fetchOne(dbConn, sql: "SELECT COUNT(*) FROM stories WHERE isRead = 1") ?? 0
-            try dbConn.execute(sql: "UPDATE stories SET isRead = 0 WHERE isRead = 1")
+            try dbConn.execute(sql: "UPDATE stories SET isRead = 0, readingProgress = 0.0, lastPDFPage = NULL WHERE isRead = 1 OR readingProgress > 0 OR lastPDFPage IS NOT NULL")
             return count
         }
     }
@@ -296,12 +303,17 @@ public extension StoryRepository {
         guard !ids.isEmpty else { return }
         try await database.dbPool.write { dbConn in
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
-            var args: [DatabaseValueConvertible] = [isRead]
-            args.append(contentsOf: ids)
-            try dbConn.execute(
-                sql: "UPDATE stories SET isRead = ? WHERE id IN (\(placeholders))",
-                arguments: StatementArguments(args)
-            )
+            if isRead {
+                try dbConn.execute(
+                    sql: "UPDATE stories SET isRead = 1 WHERE id IN (\(placeholders))",
+                    arguments: StatementArguments(ids)
+                )
+            } else {
+                try dbConn.execute(
+                    sql: "UPDATE stories SET isRead = 0, readingProgress = 0.0, lastPDFPage = NULL WHERE id IN (\(placeholders))",
+                    arguments: StatementArguments(ids)
+                )
+            }
         }
     }
 
@@ -329,7 +341,7 @@ public extension StoryRepository {
                 sql: """
                     SELECT id FROM stories
                     WHERE id IN (\(placeholders))
-                      AND offlineStatus IN ('readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')
+                      AND offlineStatus IN ('stagedPendingProcessing', 'readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')
                     """,
                 arguments: StatementArguments(ids)
             )
@@ -377,6 +389,36 @@ public extension StoryRepository {
                 sql: "UPDATE stories SET offlineStatus = ? WHERE id = ?",
                 arguments: [status.rawValue, storyID]
             )
+        }
+    }
+
+    /// Clears any stale `.downloading` rows left behind after a crash or cancelled sync,
+    /// promoting any row that already has a staged `raw_manifest.json` on disk to `.stagedPendingProcessing`
+    /// so completed Phase 1 downloads are never lost.
+    func repairStaleDownloadingStatuses(fileStore: ArchiveFileStore) async throws {
+        let stagedIDs = Set(await fileStore.listStagedStoryIDs())
+        try await database.dbPool.write { dbConn in
+            let staleIDs = try Int.fetchAll(
+                dbConn,
+                sql: "SELECT id FROM stories WHERE offlineStatus = 'downloading'"
+            )
+            for id in staleIDs {
+                let nextStatus: OfflineStatus = stagedIDs.contains(id) ? .stagedPendingProcessing : .notDownloaded
+                try dbConn.execute(
+                    sql: "UPDATE stories SET offlineStatus = ? WHERE id = ?",
+                    arguments: [nextStatus.rawValue, id]
+                )
+            }
+            for id in stagedIDs {
+                try dbConn.execute(
+                    sql: """
+                        UPDATE stories
+                        SET offlineStatus = 'stagedPendingProcessing'
+                        WHERE id = ? AND offlineStatus IN ('notDownloaded', 'failed')
+                        """,
+                    arguments: [id]
+                )
+            }
         }
     }
 

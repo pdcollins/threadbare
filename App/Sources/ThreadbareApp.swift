@@ -32,11 +32,11 @@ struct ThreadbareApp: App {
                         Task.detached(priority: .userInitiated) {
                             try? await Task.sleep(for: .milliseconds(400))
                             await processShareExtensionQueue()
+                            await container.resumePendingOfflineProcessing()
                         }
                         Task.detached(priority: .background) {
-                            // Let initial feed render and user scrolling settle before background recovery & cloud sync.
+                            // Let initial feed render and user scrolling settle before automatic cloud sync.
                             try? await Task.sleep(for: .seconds(4.0))
-                            await container.resumePendingOfflineProcessing()
                             await container.scheduleAutoCloudSync(delaySeconds: 0.5)
                         }
                     }
@@ -137,20 +137,39 @@ struct ThreadbareApp: App {
                     }
                     await containerRef.runFlightPackDownload(
                         interactive: true,
-                        storyCountOverride: targetCount
+                        storyCountOverride: targetCount,
+                        managedBySystemBackgroundTask: true
                     ) { progress in
                         guard !progress.isStoryStageTickOnly else { return }
                         let totalUnits = Int64(max(1, progress.total))
                         let completedUnits = Int64(min(progress.completed, max(1, progress.total)))
                         continuedTask.progress.totalUnitCount = totalUnits
-                        if progress.phase == .downloading || completedUnits >= continuedTask.progress.completedUnitCount {
+                        switch progress.phase {
+                        case .downloading:
+                            continuedTask.progress.completedUnitCount = max(continuedTask.progress.completedUnitCount, completedUnits)
+                            continuedTask.updateTitle(
+                                "Downloading Posts (\(progress.completed)/\(progress.total))",
+                                subtitle: progress.currentTitle
+                            )
+                        case .processing:
                             continuedTask.progress.completedUnitCount = completedUnits
+                            continuedTask.updateTitle(
+                                "Formatting Posts (\(progress.completed)/\(progress.total))",
+                                subtitle: progress.currentTitle
+                            )
+                        case .downloadedAwaitingForeground:
+                            continuedTask.progress.completedUnitCount = totalUnits
+                            continuedTask.updateTitle(
+                                "Downloaded Posts",
+                                subtitle: "Open Threadbare to finish formatting offline"
+                            )
+                        case .complete:
+                            continuedTask.progress.completedUnitCount = totalUnits
+                            continuedTask.updateTitle(
+                                "Offline Pack Ready",
+                                subtitle: progress.currentTitle
+                            )
                         }
-                        let verb = progress.phase == .processing ? "Processing" : "Downloading"
-                        continuedTask.updateTitle(
-                            "\(verb) Posts (\(progress.completed)/\(progress.total))",
-                            subtitle: progress.currentTitle
-                        )
                     }
                     continuedTask.setTaskCompleted(success: true)
                 }

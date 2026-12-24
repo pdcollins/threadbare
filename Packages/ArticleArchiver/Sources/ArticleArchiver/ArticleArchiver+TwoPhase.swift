@@ -97,11 +97,14 @@ extension ArticleArchiver {
 
     /// **Phase 2 (100% Offline Processing):** Runs Readability.js, HTML sanitization, image linking/filtering,
     /// and on-device Apple Intelligence entirely from disk with zero network required.
+    /// If cancelled mid-flight (e.g., app backgrounded), preserves all staged files on disk untouched so
+    /// processing resumes seamlessly when the app returns to the foreground.
     public func processStagedArticleOffline(
         storyID: Int,
         settings: DownloadSettings,
         allowOnlineWebArchive: Bool = false
     ) async throws -> (ArchivedArticle?, OfflineStatus) {
+        guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
         await fileStore.beginProtecting(storyID: storyID)
         defer { Task { await fileStore.endProtecting(storyID: storyID) } }
         guard let manifest = await loadStagedManifest(storyID: storyID) else { return (nil, .failed) }
@@ -114,6 +117,8 @@ extension ArticleArchiver {
         let readabilityResult: ReadabilityExtraction? = manifest.skipReadability == true
             ? nil
             : (try? await extractWithReadability(html: html, baseURL: manifest.sourceURL, preserveDirectVideos: preserveVideos))
+        guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
+
         let resolvedTitle = readabilityResult?.title?.isEmpty == false ? readabilityResult!.title! : manifest.fallbackTitle
         let baseHTML = manifest.skipReadability == true
             ? html
@@ -124,6 +129,8 @@ extension ArticleArchiver {
         let finalized = try await Self.finalizeOfflineDOM(
             contentHTML: baseHTML, manifest: manifest, articleTitle: resolvedTitle, directory: dir, settings: settings
         )
+        guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
+
         let plainText = readabilityResult?.textContent.isEmpty == false ? readabilityResult!.textContent : finalized.bodyText
         let hasUsableReaderBody = finalized.bodyText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 20
             || finalized.cleanHTML.contains("<img") || finalized.cleanHTML.contains("<video")
@@ -131,6 +138,8 @@ extension ArticleArchiver {
         let capture = allowOnlineWebArchive && manifest.skipReadability != true
             ? await captureWebArchiveIfNeeded(url: manifest.sourceURL, storyID: storyID, plainText: plainText, settings: settings)
             : WebArchiveCaptureResult(filename: nil, bytes: 0, status: .readerCached)
+        guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
+
         guard hasUsableReaderBody || capture.filename != nil else {
             cleanupUnusedStagedFiles(in: dir, manifest: manifest, keptFilenames: [])
             return (nil, .failed)
@@ -139,6 +148,8 @@ extension ArticleArchiver {
         let header = manifest.skipReadability == true
             ? NormalizedEditorialHeader(title: resolvedTitle, subtitle: manifest.presetExcerpt, author: manifest.presetByline)
             : await resolveFinalHeader(rawTitle: resolvedTitle, readability: readabilityResult, plainText: plainText, settings: settings)
+        guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
+
         let readerData = Data(finalized.cleanHTML.utf8)
         let readerFilename: String? = hasUsableReaderBody
             ? (try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")).lastPathComponent : nil

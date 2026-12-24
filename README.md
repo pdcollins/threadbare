@@ -22,15 +22,15 @@ Built with **Swift 6** and **SwiftUI** for reading Hacker News on flights, subwa
 
 ## Highlights
 
-- **Two-Phase Offline Flight Packs:** Concurrently downloads all raw articles, full-resolution zoomable images, PDFs, comments (up to 10,000 per thread matching HN website ranking), and companion links first — then processes everything offline so signal loss mid-download never blocks your reading queue.
+- **Two-Phase Offline Flight Packs:** Concurrently downloads raw posts, full-resolution zoomable images, PDFs, comments (up to 10,000 per thread matching HN website ranking), and companion links first — including in the background while your screen is locked — then finishes Clean Reader & on-device Apple Intelligence formatting 100% offline whenever you open Threadbare, smoothly resuming if interrupted.
 - **Clean Reader + Web Fallback:** Bundled `@mozilla/readability` + `SwiftSoup` editorial sanitization with full-res tap-to-zoom lightbox, isolated offline `.webarchive` Web fallback, native `PDFKit` support with `#page=N` jumping, and opt-in local HTML5 `<video>` caching.
 - **First-Class Specialized Archivers:** Native offline support for **GitHub READMEs**, **Claude & ChatGPT shared chats**, **X / Bluesky threads**, and **YouTube video metadata & summaries**.
 - **Opt-In On-Device Apple Intelligence:** Uses Apple Foundation Models 100% locally (zero cloud calls) to prune promo junk blocks, normalize broken headers, and filter non-editorial images without ever rewriting article prose.
-- **Offline Audio Reader:** On-device `AVSpeechSynthesizer` narration for both articles and nested comment chains, with Lock Screen artwork/controls, interactive scrubbing, reorderable queue, and saved playback position.
+- **Offline Audio Reader:** On-device `AVSpeechSynthesizer` narration for both posts and nested comment chains, with Lock Screen artwork/controls, interactive scrubbing, auto-scrolling follow-along transcript, reorderable queue, and persisted active playback + queue.
 - **Adaptive Native Layouts:**
   - **iPhone Duo:** Trailing vertical toolbar, folded compact view, and unfolded two-column split view with smooth floating left/right/bottom comment drawers.
   - **Standard iPhones:** Apple-native iOS 26/27 Liquid Glass bottom bar for Search, Audio, Downloads, Comments, Share, and Reader/Web switching.
-- **Full iOS Ecosystem:** Background prefetch (`BGAppRefreshTask`, `BGProcessingTask`, `BGContinuedProcessingTask`), Live Activities & Dynamic Island, Home/Lock Screen Widgets, Share Extension, CoreSpotlight indexing, EPUB 3 export to Apple Books, Markdown highlights export, and opt-in Private iCloud Sync.
+- **Full iOS Ecosystem:** Background downloads (`BGAppRefreshTask`, `BGProcessingTask`, `BGContinuedProcessingTask`), Live Activities & Dynamic Island, Home/Lock Screen Widgets, Share Extension, CoreSpotlight indexing, EPUB 3 export to Apple Books, Markdown highlights export, and opt-in Private iCloud Sync for bookmarks, read state, highlights, muted domains, and reading/audio preferences.
 
 ---
 

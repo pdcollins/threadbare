@@ -218,6 +218,9 @@ extension DuoStoryDetailView {
         let next = !isRead
         try? await container.repository.ensureStoryExists(story)
         try? await container.repository.markRead(storyID: story.id, isRead: next)
+        if !next {
+            ReaderWebViewPool.shared.invalidate(for: story.id)
+        }
         isRead = next
         container.recordReadChange(storyIDs: [story.id], isRead: next)
         container.notifyLibraryChanged()

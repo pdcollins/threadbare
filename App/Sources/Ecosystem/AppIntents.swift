@@ -43,8 +43,8 @@ struct PrefetchTopStoriesIntent: AppIntent {
         }
         settings.storiesPerSync = max(5, min(count, 100))
 
-        let archived = try await coordinator.syncTopStories(settings: settings)
-        return .result(dialog: "Archived \(archived) Hacker News posts for offline reading.")
+        let downloaded = try await coordinator.syncTopStories(settings: settings, downloadOnly: true)
+        return .result(dialog: "Downloaded \(downloaded) Hacker News posts for offline reading.")
     }
 }
 

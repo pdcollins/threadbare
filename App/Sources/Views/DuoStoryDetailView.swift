@@ -113,15 +113,13 @@ struct DuoStoryDetailView: View {
         }
         .sheet(isPresented: $showHighlightsLibrary) {
             NavigationStack {
-                HighlightsListView { targetID, quote in
-                    showHighlightsLibrary = false
-                    container.navigateToStory(id: targetID, openComments: false, targetHighlightQuote: quote)
-                }
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { showHighlightsLibrary = false }
-                    }
-                }
+                HighlightsListView(
+                    onSelectStory: { targetID, quote in
+                        showHighlightsLibrary = false
+                        container.navigateToStory(id: targetID, openComments: false, targetHighlightQuote: quote)
+                    },
+                    onDismiss: { showHighlightsLibrary = false }
+                )
             }
         }
         .sheet(item: $tappedCommentURL) { LinkedArticleReaderSheet(url: $0) }
@@ -173,11 +171,16 @@ struct DuoStoryDetailView: View {
         }
         .onChange(of: archive?.storyID) { _, _ in reloadCachedCommentsIfNewer() }
         .onChange(of: container.pendingNavigationTarget) { _, _ in applyPendingNavigationIfMatching() }
-        .onAppear { syncInitialReaderMode() }
+        .onAppear {
+            syncInitialReaderMode()
+            applyPendingNavigationIfMatching()
+        }
         .onChange(of: story.id) { _, _ in
             commentsRefreshTask?.cancel(); isRefreshingComments = false; sharePayload = nil
             showFindBar = false; findController.clear()
+            targetHighlightQuote = nil
             syncInitialReaderMode()
+            applyPendingNavigationIfMatching()
             comments = container.repository.fetchCommentsSync(for: story.id)
         }
     }
@@ -192,7 +195,7 @@ private extension DuoStoryDetailView {
         if ArticleReaderView.archiveHasLocalFile(cached, in: dir) {
             hasWebArchive = hasValidWeb
             readerMode = cached?.pdfPath != nil ? .pdf : ((cached?.readerHTMLPath == nil && hasValidWeb) ? .webArchive : .reader)
-        } else if ArticleReaderView.canShowLiveWebPreview(for: story, isOnline: container.isOnline) {
+        } else if story.offlineStatus != .stagedPendingProcessing && ArticleReaderView.canShowLiveWebPreview(for: story, isOnline: container.isOnline) {
             hasWebArchive = true; readerMode = .webArchive
         } else { hasWebArchive = false; readerMode = .reader }
     }

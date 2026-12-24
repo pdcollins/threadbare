@@ -353,6 +353,9 @@ struct StoryFeedView: View {
         let ids = Array(multiSelect.selectedIDs)
         guard !ids.isEmpty else { return }
         try? await container.repository.markStoriesRead(ids: ids, isRead: isRead)
+        if !isRead {
+            for id in ids { ReaderWebViewPool.shared.invalidate(for: id) }
+        }
         container.recordReadChange(storyIDs: ids, isRead: isRead)
         multiSelect.finish()
         container.notifyLibraryChanged()
@@ -527,6 +530,9 @@ private extension StoryFeedView {
     func toggleReadState(_ story: Story) async {
         let next = !story.isRead
         try? await container.repository.markRead(storyID: story.id, isRead: next)
+        if !next {
+            ReaderWebViewPool.shared.invalidate(for: story.id)
+        }
         container.recordReadChange(storyIDs: [story.id], isRead: next)
         container.scheduleAutoCloudSync()
         await reloadLocal(preserveOrder: filterMode == .all, animated: false)

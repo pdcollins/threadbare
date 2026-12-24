@@ -20,7 +20,7 @@ extension ArticleReaderView {
         let validArchive = Self.archiveHasLocalFile(syncArchive, in: dir, allowPlainTextFallback: !container.isOnline) ? syncArchive : nil
         archive = validArchive
         storyDirectory = dir
-        if validArchive == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline) {
+        if validArchive == nil && story.offlineStatus != .stagedPendingProcessing && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline) {
             liveWebStoryID = targetStoryID
             hasWebArchive = true
             viewMode = .webArchive

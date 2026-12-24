@@ -458,7 +458,7 @@ public extension AppContainer {
         lastActivityCompleted = 0
         stageAnimator.resetAll()
         Task {
-            try? await repository.resetStaleDownloadingStatuses()
+            try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
             await activeFlightPackActivity?.end(nil, dismissalPolicy: .immediate)
             activeFlightPackActivity = nil
             notifyLibraryChanged()
@@ -506,6 +506,8 @@ public extension AppContainer {
     func runFlightPackDownload(
         interactive: Bool = false,
         storyCountOverride: Int? = nil,
+        downloadOnly: Bool = false,
+        managedBySystemBackgroundTask: Bool = false,
         onSystemProgress: (@Sendable (SyncProgress) -> Void)?
     ) async {
         var effectiveSettings = downloadSettings
@@ -521,34 +523,62 @@ public extension AppContainer {
 
         let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
         var didDownloadAny = false
+        var pausedAwaitingForeground = false
+        var awaitingCount = 0
 
-        let syncedCount = (try? await syncCoordinator.syncTopStories(settings: effectiveSettings) { progress in
+        let syncedCount = (try? await syncCoordinator.syncTopStories(
+            settings: effectiveSettings,
+            downloadOnly: downloadOnly,
+            canContinueProcessing: {
+                await MainActor.run { UIApplication.shared.applicationState == .active }
+            }
+        ) { progress in
             if !progress.isStoryStageTickOnly {
                 onSystemProgress?(progress)
             }
-            if !progress.isStoryStageTickOnly && progress.phase != .complete && progress.total > 0 {
+            if progress.phase == .downloadedAwaitingForeground {
+                await MainActor.run {
+                    pausedAwaitingForeground = true
+                    awaitingCount = max(1, progress.total - (progress.completed < progress.total ? progress.completed : 0))
+                }
+            }
+            // When iOS 26 BGContinuedProcessingTask owns the Lock Screen card during Phase 1 downloads,
+            // don't launch a second competing ActivityKit Live Activity on the Lock Screen.
+            let shouldUseCustomLiveActivity = !managedBySystemBackgroundTask
+            if shouldUseCustomLiveActivity && !progress.isStoryStageTickOnly && progress.phase != .complete && progress.total > 0 {
                 await MainActor.run {
                     didDownloadAny = true
                     if self.activeFlightPackActivity == nil {
                         self.startFlightPackActivity(totalStories: progress.total, usesAI: usesAI)
                     }
                 }
+            } else if !progress.isStoryStageTickOnly && progress.phase != .complete && progress.total > 0 {
+                await MainActor.run { didDownloadAny = true }
             }
             await MainActor.run { self.applySyncProgress(progress) }
-            if !progress.isStoryStageTickOnly, await MainActor.run(body: { self.activeFlightPackActivity != nil }) {
+            if shouldUseCustomLiveActivity && !progress.isStoryStageTickOnly,
+               await MainActor.run(body: { self.activeFlightPackActivity != nil }) {
                 await self.updateFlightPackActivity(progress: progress)
             }
         }) ?? 0
 
-        try? await repository.resetStaleDownloadingStatuses()
+        try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
         if activeFlightPackActivity != nil {
-            await finishFlightPackActivity(syncedCount: syncedCount, usesAI: usesAI)
+            if pausedAwaitingForeground {
+                await finishFlightPackActivityAwaitingForeground(remainingCount: awaitingCount, usesAI: usesAI)
+            } else {
+                await finishFlightPackActivity(syncedCount: syncedCount, usesAI: usesAI)
+            }
         }
         activeFlightPackTask = nil
         activeSyncProgress = nil
         if didDownloadAny {
-            for storyID in stageAnimator.activeStoryIDs {
-                stageAnimator.reportCompleted(for: storyID)
+            if pausedAwaitingForeground {
+                stageAnimator.resetAll()
+            } else {
+                for storyID in stageAnimator.activeStoryIDs {
+                    stageAnimator.reportCompleted(for: storyID)
+                }
             }
         } else if interactive {
             stageAnimator.finishBulkAlreadyUpToDate()

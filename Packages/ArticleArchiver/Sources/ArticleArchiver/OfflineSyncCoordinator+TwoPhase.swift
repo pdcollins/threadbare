@@ -137,14 +137,32 @@ extension OfflineSyncCoordinator {
     func processPhaseOffline(
         stagedItems: [StagedStoryItem],
         settings: DownloadSettings,
+        canContinueProcessing: (@Sendable () async -> Bool)? = nil,
         onProgress: (@Sendable (SyncProgress) async -> Void)?
-    ) async -> Int {
-        guard !stagedItems.isEmpty else { return 0 }
+    ) async -> (processedCount: Int, pausedForBackground: Bool) {
+        guard !stagedItems.isEmpty else { return (0, false) }
         let allowWebArchive = await isNetworkPermitted(settings: settings)
         var processedCount = 0
 
         for (index, item) in stagedItems.enumerated() {
-            if Task.isCancelled { break }
+            let canContinue: Bool
+            if Task.isCancelled {
+                canContinue = false
+            } else if let check = canContinueProcessing {
+                canContinue = await check()
+            } else {
+                canContinue = true
+            }
+            if !canContinue {
+                let remaining = stagedItems.count - index
+                await onProgress?(SyncProgress(
+                    phase: .downloadedAwaitingForeground,
+                    completed: index,
+                    total: stagedItems.count,
+                    currentTitle: "\(remaining) \(remaining == 1 ? "post" : "posts") ready to format when reopened"
+                ))
+                return (processedCount, true)
+            }
             await onProgress?(SyncProgress(
                 phase: .processing,
                 completed: index,
@@ -168,11 +186,22 @@ extension OfflineSyncCoordinator {
                     ))
                 }
             }
-            if await processSingleStagedItem(item, settings: settings, allowWebArchive: allowWebArchive) {
-                processedCount += 1
-            }
+            let outcome = await processSingleStagedItem(item, settings: settings, allowWebArchive: allowWebArchive)
             ticker.cancel()
             await ticker.value
+            if outcome == .paused {
+                let remaining = stagedItems.count - index
+                await onProgress?(SyncProgress(
+                    phase: .downloadedAwaitingForeground,
+                    completed: index,
+                    total: stagedItems.count,
+                    currentTitle: "\(remaining) \(remaining == 1 ? "post" : "posts") ready to format when reopened"
+                ))
+                return (processedCount, true)
+            }
+            if outcome == .succeeded {
+                processedCount += 1
+            }
             await onProgress?(SyncProgress(
                 phase: .processing,
                 completed: index + 1,
@@ -182,7 +211,7 @@ extension OfflineSyncCoordinator {
                 storyStage: nil
             ))
         }
-        return processedCount
+        return (processedCount, false)
     }
 }
 
@@ -215,6 +244,7 @@ extension OfflineSyncCoordinator {
                 switch outcome {
                 case .stagedHTML:
                     hasStagedPrimary = true
+                    try? await repository.updateOfflineStatus(storyID: story.id, status: .stagedPendingProcessing)
                 case .immediateArchive(let archive, let status):
                     try? await repository.saveArchive(archive, status: status)
                     await onStoryArchived?(story, archive)
@@ -265,13 +295,21 @@ extension OfflineSyncCoordinator {
         return staged
     }
 
+    enum StagedProcessOutcome {
+        case succeeded
+        case failed
+        case paused
+    }
+
+    @discardableResult
     func processSingleStagedItem(
         _ item: StagedStoryItem,
         settings: DownloadSettings,
         allowWebArchive: Bool
-    ) async -> Bool {
+    ) async -> StagedProcessOutcome {
         var cachedEmbedded = 0
         for link in item.stagedEmbeddedLinks {
+            if Task.isCancelled { return .paused }
             if let (archive, status) = try? await archiver.processStagedArticleOffline(
                 storyID: link.syntheticID, settings: settings, allowOnlineWebArchive: false
             ), let archive, status.isAvailableOffline {
@@ -283,23 +321,34 @@ extension OfflineSyncCoordinator {
         }
 
         if item.hasStagedPrimary {
+            if Task.isCancelled { return .paused }
             await fileStore.beginProtecting(storyID: item.story.id)
             defer { Task { await fileStore.endProtecting(storyID: item.story.id) } }
             if let (archive, status) = try? await archiver.processStagedArticleOffline(
                 storyID: item.story.id, settings: settings, allowOnlineWebArchive: allowWebArchive
-            ), let archive {
-                try? await repository.saveArchive(archive, status: status)
-                await onStoryArchived?(item.story, archive)
-                return true
+            ) {
+                if status == .stagedPendingProcessing || Task.isCancelled {
+                    try? await repository.updateOfflineStatus(storyID: item.story.id, status: .stagedPendingProcessing)
+                    return .paused
+                }
+                if let archive {
+                    try? await repository.saveArchive(archive, status: status)
+                    await onStoryArchived?(item.story, archive)
+                    return .succeeded
+                }
+            }
+            if Task.isCancelled {
+                try? await repository.updateOfflineStatus(storyID: item.story.id, status: .stagedPendingProcessing)
+                return .paused
             }
             try? await repository.updateOfflineStatus(storyID: item.story.id, status: .failed)
-            return false
+            return .failed
         }
 
         if item.story.url == nil {
             try? await repository.updateOfflineStatus(storyID: item.story.id, status: .readerCached)
-            return true
+            return .succeeded
         }
-        return false
+        return .failed
     }
 }

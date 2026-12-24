@@ -190,11 +190,14 @@ public actor ArchiveFileStore {
 
         let activeOrArchivedIDs: Set<Int> = try await database.dbPool.read { dbConn in
             let archived = try Int.fetchAll(dbConn, sql: "SELECT storyID FROM archives")
-            let downloading = try Int.fetchAll(dbConn, sql: "SELECT id FROM stories WHERE offlineStatus = 'downloading'")
-            return Set(archived).union(downloading)
+            let downloadingOrStaged = try Int.fetchAll(
+                dbConn,
+                sql: "SELECT id FROM stories WHERE offlineStatus IN ('downloading', 'stagedPendingProcessing')"
+            )
+            return Set(archived).union(downloadingOrStaged)
         }
 
-        let staleCutoff = Date(timeIntervalSinceNow: -3_600)
+        let staleCutoff = Date(timeIntervalSinceNow: -24 * 3_600)
         for folder in folders {
             guard let storyID = Int(folder.lastPathComponent),
                   !activeOrArchivedIDs.contains(storyID),

@@ -4,6 +4,7 @@ import AudioReader
 import Foundation
 import HNCore
 import OfflineStorage
+import UIKit
 
 public extension AppContainer {
     /// Plays an article immediately if cached (or self-text), otherwise opens the audio player
@@ -186,19 +187,76 @@ public extension AppContainer {
         return polished
     }
 
-    /// Runs scheduled background archive sync while publishing live per-story stages to the UI if foregrounded.
+    /// Runs scheduled background archive sync (Phase 1 raw downloads only so iOS background tasks
+    /// never hang on WebKit/Apple Intelligence; Phase 2 formats offline when the user opens Threadbare).
     func runBackgroundArchiveSync() async {
         guard activeSyncProgress == nil else { return }
-        await runFlightPackDownload(interactive: false, onSystemProgress: nil)
+        await runFlightPackDownload(
+            interactive: false,
+            downloadOnly: true,
+            managedBySystemBackgroundTask: true,
+            onSystemProgress: nil
+        )
     }
 
-    /// Finishes offline processing for any previously downloaded `raw_manifest.json` payloads on disk.
+    /// Finishes offline processing for any previously downloaded `raw_manifest.json` payloads on disk
+    /// with live foreground progress (pausing cleanly again if the user backgrounds the app).
     func resumePendingOfflineProcessing() async {
-        guard activeSyncProgress == nil else { return }
-        try? await repository.resetStaleDownloadingStatuses()
-        let processed = await syncCoordinator.processAllPendingStagedOffline(settings: downloadSettings)
-        if processed > 0 {
+        guard activeSyncProgress == nil,
+              UIApplication.shared.applicationState == .active else { return }
+        try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
+        let stagedIDs = await fileStore.listStagedStoryIDs()
+        guard !stagedIDs.isEmpty else { return }
+
+        let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
+        var pausedAwaitingForeground = false
+        var remainingCount = stagedIDs.count
+
+        let processed = await syncCoordinator.processAllPendingStagedOffline(
+            settings: downloadSettings,
+            allowOnlineWebArchive: isOnline,
+            canContinueProcessing: {
+                await MainActor.run { UIApplication.shared.applicationState == .active }
+            }
+        ) { progress in
+            if progress.phase == .downloadedAwaitingForeground {
+                await MainActor.run {
+                    pausedAwaitingForeground = true
+                    remainingCount = max(1, progress.total - progress.completed)
+                }
+            }
+            if !progress.isStoryStageTickOnly && progress.phase != .complete && progress.total > 0 {
+                await MainActor.run {
+                    if self.activeFlightPackActivity == nil {
+                        self.startFlightPackActivity(totalStories: progress.total, usesAI: usesAI, initialPhase: .processing)
+                    }
+                }
+            }
+            await MainActor.run { self.applySyncProgress(progress) }
+            if !progress.isStoryStageTickOnly,
+               await MainActor.run(body: { self.activeFlightPackActivity != nil }) {
+                await self.updateFlightPackActivity(progress: progress)
+            }
+        }
+
+        if activeFlightPackActivity != nil {
+            if pausedAwaitingForeground {
+                await finishFlightPackActivityAwaitingForeground(remainingCount: remainingCount, usesAI: usesAI)
+            } else {
+                await finishFlightPackActivity(syncedCount: processed, usesAI: usesAI)
+            }
+        }
+        activeSyncProgress = nil
+        if pausedAwaitingForeground {
+            stageAnimator.resetAll()
+        } else {
+            for storyID in stageAnimator.activeStoryIDs {
+                stageAnimator.reportCompleted(for: storyID)
+            }
+        }
+        if processed > 0 || pausedAwaitingForeground {
             notifyLibraryChanged()
+            scheduleWidgetReload()
         }
     }
 
@@ -392,19 +450,44 @@ public struct SyncedAppSettings: Codable, Sendable, Equatable {
 }
 
 extension AppContainer {
-    func startFlightPackActivity(totalStories: Int, usesAI: Bool) {
+    func startFlightPackActivity(
+        totalStories: Int,
+        usesAI: Bool,
+        initialPhase: FlightPackActivityPhase = .downloading
+    ) {
+        let initialTitle = initialPhase == .processing
+            ? "Formatting \(totalStories) downloaded posts..."
+            : "Downloading \(totalStories) posts..."
         let initialState = FlightPackActivityAttributes.ContentState(
-            phase: .downloading, completedStories: 0, totalStories: totalStories,
-            currentTitle: "Downloading \(totalStories) posts...", usesIntelligence: usesAI
+            phase: initialPhase, completedStories: 0, totalStories: totalStories,
+            currentTitle: initialTitle, usesIntelligence: usesAI
         )
         lastActivityKey = ""
-        lastActivityPhaseRank = 0
+        lastActivityPhaseRank = initialPhase == .processing ? 1 : 0
         lastActivityCompleted = 0
         lastActivityUpdateDate = .now
         activeFlightPackActivity = try? Activity.request(
             attributes: FlightPackActivityAttributes(),
             content: .init(state: initialState, staleDate: nil)
         )
+    }
+
+    func finishFlightPackActivityAwaitingForeground(remainingCount: Int, usesAI: Bool) async {
+        let summary = "\(remainingCount) \(remainingCount == 1 ? "post" : "posts") downloaded · Open Threadbare to format"
+        let state = FlightPackActivityAttributes.ContentState(
+            phase: .awaitingProcessing,
+            completedStories: remainingCount,
+            totalStories: max(1, remainingCount),
+            currentTitle: summary,
+            usesIntelligence: usesAI
+        )
+        await activeFlightPackActivity?.end(
+            .init(state: state, staleDate: nil),
+            dismissalPolicy: .after(.now.addingTimeInterval(30))
+        )
+        activeFlightPackActivity = nil
+        lastActivityPhaseRank = -1
+        lastActivityCompleted = 0
     }
 
     func finishFlightPackActivity(syncedCount: Int, usesAI: Bool) async {
@@ -428,7 +511,8 @@ extension AppContainer {
         switch phase {
         case .downloading: 0
         case .processing: 1
-        case .complete: 2
+        case .downloadedAwaitingForeground: 2
+        case .complete: 3
         }
     }
 
@@ -441,7 +525,7 @@ extension AppContainer {
         let key = "\(progress.phase.rawValue):\(progress.completed):\(progress.total)"
         guard key != lastActivityKey else { return }
         let isPhaseChange = incomingRank != lastActivityPhaseRank
-        let isFinal = progress.phase == .complete || progress.completed >= progress.total
+        let isFinal = progress.phase == .complete || progress.phase == .downloadedAwaitingForeground || progress.completed >= progress.total
         // Update Dynamic Island at meaningful milestones (>= 3s apart) plus every phase change to avoid
         // frequent SpringBoard pill re-layout pulses during long batches.
         if !isPhaseChange && !isFinal && Date.now.timeIntervalSince(lastActivityUpdateDate) < 3.0 {
@@ -460,6 +544,9 @@ extension AppContainer {
             subtitle = progress.currentTitle
         case .processing:
             activityPhase = .processing
+            subtitle = progress.currentTitle
+        case .downloadedAwaitingForeground:
+            activityPhase = .awaitingProcessing
             subtitle = progress.currentTitle
         case .complete:
             activityPhase = .complete
@@ -480,12 +567,14 @@ extension AppContainer {
     }
 
     func applySyncProgress(_ progress: SyncProgress) {
-        if progress.phase == .complete {
+        if progress.phase == .complete || progress.phase == .downloadedAwaitingForeground {
             activeSyncProgress = nil
-            if progress.total > 0 {
+            if progress.phase == .complete && progress.total > 0 {
                 for storyID in stageAnimator.activeStoryIDs {
                     stageAnimator.reportCompleted(for: storyID)
                 }
+            } else if progress.phase == .downloadedAwaitingForeground {
+                stageAnimator.resetAll()
             }
             scheduleLibraryRefresh()
             return

@@ -36,6 +36,7 @@ public enum FeedType: String, CaseIterable, Codable, Sendable, Identifiable {
 public enum OfflineStatus: String, Codable, Sendable, Equatable {
     case notDownloaded
     case downloading
+    case stagedPendingProcessing
     case readerCached
     case webArchiveCached
     case webArchiveOnly
@@ -47,6 +48,7 @@ public enum OfflineStatus: String, Codable, Sendable, Equatable {
         switch self {
         case .notDownloaded: "Online"
         case .downloading: "Saving..."
+        case .stagedPendingProcessing: "Downloaded"
         case .readerCached: "Offline Reader"
         case .webArchiveCached: "Full Page"
         case .webArchiveOnly: "Web Only"
@@ -58,7 +60,7 @@ public enum OfflineStatus: String, Codable, Sendable, Equatable {
 
     public var isAvailableOffline: Bool {
         switch self {
-        case .readerCached, .webArchiveCached, .webArchiveOnly, .pdfCached, .commentsOnlyPaywalled:
+        case .stagedPendingProcessing, .readerCached, .webArchiveCached, .webArchiveOnly, .pdfCached, .commentsOnlyPaywalled:
             return true
         case .notDownloaded, .downloading, .failed:
             return false

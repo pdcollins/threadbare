@@ -56,6 +56,16 @@ final class ReaderWebViewPool {
         }
     }
 
+    func invalidateAll() {
+        for removed in entries.values {
+            removed.webView.stopLoading()
+            removed.webView.removeFromSuperview()
+        }
+        entries.removeAll()
+        accessOrder.removeAll()
+        activeVisibleRenderKey = nil
+    }
+
     private func touch(_ key: ReaderWebViewPoolKey) {
         accessOrder.removeAll { $0 == key }
         accessOrder.append(key)

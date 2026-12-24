@@ -66,7 +66,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
 
         if coordinator.handleLiveCSSUpdateIfPossible(content: content, themeCSS: themeCSS, webView: entry.webView) {
             coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: entry.webView)
-            coordinator.scrollToPendingHighlightIfReady(in: entry.webView)
+            coordinator.scrollToPendingHighlightIfReady(in: entry.webView, fallbackRestoreScroll: false)
             return
         }
 
@@ -74,7 +74,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
             guard let webView else { return }
             Self.loadContentIfNeeded(content, into: webView, coordinator: coordinator)
             coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: webView)
-            coordinator.scrollToPendingHighlightIfReady(in: webView)
+            coordinator.scrollToPendingHighlightIfReady(in: webView, fallbackRestoreScroll: false)
         }
         host.onReadyInWindow = { [weak webView = entry.webView] in
             guard let webView else { return }
@@ -84,7 +84,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
                 Self.verifyLiveDOMOrReload(content, in: webView, coordinator: coordinator)
             }
             coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: webView)
-            coordinator.scrollToPendingHighlightIfReady(in: webView)
+            coordinator.scrollToPendingHighlightIfReady(in: webView, fallbackRestoreScroll: false)
         }
 
         if host.window != nil && host.bounds.width > 0 {
@@ -339,14 +339,28 @@ extension OfflineHTMLWebView {
             webView.evaluateJavaScript("window.__tbApplyHighlights && window.__tbApplyHighlights(\(json))")
         }
 
-        func scrollToPendingHighlightIfReady(in webView: WKWebView) {
+        func scrollToPendingHighlightIfReady(in webView: WKWebView, fallbackRestoreScroll: Bool) {
             guard hasCompletedInitialPaint, let target = pendingHighlightScrollQuote, !target.isEmpty else { return }
+            let capturedProgress = initialScrollProgress
             pendingHighlightScrollQuote = nil
-            syncHighlightsIfNeeded(pendingHighlightQuotes, in: webView)
+            syncHighlightsIfNeeded(pendingHighlightQuotes + [target], in: webView)
             guard let encoded = try? JSONEncoder().encode(target),
-                  let literal = String(data: encoded, encoding: .utf8) else { return }
-            webView.evaluateJavaScript("window.__tbScrollToHighlight && window.__tbScrollToHighlight(\(literal))")
-            onDidScrollToHighlight?()
+                  let literal = String(data: encoded, encoding: .utf8) else {
+                if fallbackRestoreScroll && capturedProgress > 0.01 {
+                    webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(capturedProgress))")
+                }
+                onDidScrollToHighlight?()
+                return
+            }
+            webView.evaluateJavaScript("window.__tbScrollToHighlight ? window.__tbScrollToHighlight(\(literal)) : false") { [weak webView] result, _ in
+                Task { @MainActor [weak self, weak webView] in
+                    let matched = (result as? Bool) ?? false
+                    if !matched && fallbackRestoreScroll && capturedProgress > 0.01 {
+                        webView?.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(capturedProgress))")
+                    }
+                    self?.onDidScrollToHighlight?()
+                }
+            }
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -401,7 +415,7 @@ extension OfflineHTMLWebView {
             syncHighlightsIfNeeded(pendingHighlightQuotes, in: webView)
             if let target = pendingHighlightScrollQuote, !target.isEmpty {
                 didRestoreInitialScroll = true
-                scrollToPendingHighlightIfReady(in: webView)
+                scrollToPendingHighlightIfReady(in: webView, fallbackRestoreScroll: true)
             } else if !didRestoreInitialScroll && initialScrollProgress > 0.01 {
                 didRestoreInitialScroll = true
                 webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(initialScrollProgress))")

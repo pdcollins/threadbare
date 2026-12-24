@@ -191,6 +191,7 @@ private extension SettingsView {
         markAllUnreadFeedback = nil
         defer { isMarkingAllUnread = false }
         let updatedCount = (try? await container.repository.markAllUnread()) ?? 0
+        ReaderWebViewPool.shared.invalidateAll()
         container.recordLocalReadStateReset()
         container.notifyLibraryChanged()
         container.scheduleAutoCloudSync(delaySeconds: 0.5)
@@ -250,7 +251,7 @@ private extension SettingsView {
         } header: {
             Text("Background Downloads")
         } footer: {
-            Text("Both Clean Reader and Web versions are archived automatically. Direct HTML5 videos (non-YouTube) are only downloaded when enabled above. Wi-Fi Only and Charging Only apply to background syncs; manual downloads always work on cellular.")
+            Text("Background downloads save raw posts, images, PDFs, and comments so they are secured even while your phone is locked. Clean Reader formatting and Apple Intelligence processing finish automatically offline whenever you open Threadbare. Wi-Fi Only and Charging Only apply to scheduled background downloads; manual downloads always work on cellular.")
         }
     }
 

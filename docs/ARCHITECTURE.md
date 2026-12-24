@@ -38,7 +38,7 @@ flowchart TD
 
 ## Two-Phase Offline Flight Pack Pipeline
 
-Bulk downloads separate network I/O from CPU/AI processing so losing signal (e.g., boarding a flight or entering a tunnel) never strands downloaded articles behind Readability or on-device Apple Intelligence work:
+Bulk downloads separate network I/O from WebKit/Apple Intelligence formatting so background downloads complete reliably while the screen is locked and losing signal (e.g., boarding a flight or entering a tunnel) never strands downloaded posts:
 
 ```mermaid
 sequenceDiagram
@@ -49,22 +49,24 @@ sequenceDiagram
     participant AI as Readability.js · SwiftSoup · Apple Intelligence
     participant DB as SQLite WAL + FTS5
 
-    UI->>Sync: Trigger Flight Pack (N stories)
+    UI->>Sync: Trigger Flight Pack (N posts)
     rect rgba(255, 102, 0, 0.10)
-        Note over Sync,Disk: Phase 1 — Network First (Concurrent)
+        Note over Sync,Disk: Phase 1 — Network First (Foreground or Background via BGContinuedProcessingTask)
         Sync->>Net: Fetch raw HTML / PDF, full-res images, comments, companion links
         Net-->>Disk: Write raw_manifest.json + raw assets directly to disk
-        Net-->>DB: Persist ranked comment trees (Algolia + Firebase kids order)
+        Net-->>DB: Persist ranked comment trees & mark stagedPendingProcessing
     end
     rect rgba(0, 122, 255, 0.10)
-        Note over Sync,DB: Phase 2 — 100% Offline Processing
+        Note over Sync,DB: Phase 2 — 100% Offline Foreground Formatting (Auto-Resumes on Open)
         Sync->>Disk: Read raw_manifest.json + raw HTML/media
         Sync->>AI: Extract clean editorial DOM, prune promo junk, link local images
         AI-->>Disk: Write reader.html (and optional page.webarchive when online)
         Sync->>DB: Save ArchivedArticle metadata + FTS5 index + enforce LRU storage cap
     end
-    Sync-->>UI: Update per-story badges, Live Activity & Widgets
+    Sync-->>UI: Update per-post badges, Live Activity & Widgets
 ```
+
+If the user locks the screen or switches apps during Phase 1, `BGContinuedProcessingTask` finishes downloading all raw payloads to disk and marks them `stagedPendingProcessing`. Phase 2 pauses cleanly if the app moves to the background (never deleting staged downloads) and resumes automatically offline the instant Threadbare returns to the foreground.
 
 ## Module Responsibilities
 

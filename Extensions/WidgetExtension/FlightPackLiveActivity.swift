@@ -32,6 +32,11 @@ struct FlightPackLiveActivityWidget: Widget {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.title3)
                             .foregroundStyle(.green)
+                    } else if state.phase == .awaitingProcessing {
+                        Text("Open")
+                            .font(.caption.bold())
+                            .foregroundStyle(.blue)
+                            .lineLimit(1)
                     } else {
                         Text("\(state.completedStories)/\(state.totalStories)")
                             .font(.caption.bold().monospacedDigit())
@@ -55,6 +60,9 @@ struct FlightPackLiveActivityWidget: Widget {
                 if state.phase == .complete {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
+                } else if state.phase == .awaitingProcessing {
+                    Image(systemName: "arrow.up.forward.app.fill")
+                        .foregroundStyle(.blue)
                 } else {
                     Text("\(Int((fraction * 100).rounded()))%")
                         .font(.system(size: 11, weight: .bold).monospacedDigit())
@@ -120,6 +128,13 @@ private struct LockScreenFlightPackView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(Color.green.opacity(0.15), in: Capsule())
+        } else if state.phase == .awaitingProcessing {
+            Label("Open App", systemImage: "arrow.up.forward.app")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.blue)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.blue.opacity(0.15), in: Capsule())
         } else {
             Text("\(state.completedStories) / \(state.totalStories)")
                 .font(.caption.weight(.bold).monospacedDigit())
@@ -148,6 +163,7 @@ private struct LockScreenFlightPackView: View {
         switch state.phase {
         case .downloading: "Saving"
         case .processing: "Formatting"
+        case .awaitingProcessing: "Queued"
         case .complete: "Ready"
         }
     }
@@ -162,13 +178,13 @@ private struct TwoPhaseProgressTrack: View {
     private var downloadFill: Double {
         switch state.phase {
         case .downloading: max(0.06, stageProgress)
-        case .processing, .complete: 1.0
+        case .processing, .awaitingProcessing, .complete: 1.0
         }
     }
 
     private var processFill: Double {
         switch state.phase {
-        case .downloading: 0.0
+        case .downloading, .awaitingProcessing: 0.0
         case .processing: max(0.06, stageProgress)
         case .complete: 1.0
         }
@@ -185,7 +201,7 @@ private struct TwoPhaseProgressTrack: View {
             HStack {
                 stepLabel("Download", isActive: state.phase == .downloading, isDone: state.phase != .downloading, activeColor: .orange)
                 Spacer()
-                stepLabel("Process", isActive: state.phase == .processing, isDone: state.phase == .complete, activeColor: .blue)
+                stepLabel("Format", isActive: state.phase == .processing || state.phase == .awaitingProcessing, isDone: state.phase == .complete, activeColor: .blue)
                 Spacer()
                 stepLabel("Ready", isActive: state.phase == .complete, isDone: false, activeColor: .green)
             }
@@ -222,7 +238,7 @@ private struct TwoPhaseProgressTrack: View {
 private func phaseTint(for phase: FlightPackActivityPhase) -> Color {
     switch phase {
     case .downloading: .orange
-    case .processing: .blue
+    case .processing, .awaitingProcessing: .blue
     case .complete: .green
     }
 }
@@ -230,7 +246,7 @@ private func phaseTint(for phase: FlightPackActivityPhase) -> Color {
 private func phaseSymbol(for state: FlightPackActivityAttributes.ContentState) -> String {
     switch state.phase {
     case .downloading: "arrow.down"
-    case .processing: state.usesIntelligence ? "sparkles" : "doc.plaintext"
+    case .processing, .awaitingProcessing: state.usesIntelligence ? "sparkles" : "doc.plaintext"
     case .complete: "checkmark"
     }
 }
@@ -238,7 +254,8 @@ private func phaseSymbol(for state: FlightPackActivityAttributes.ContentState) -
 private func phaseHeadline(for phase: FlightPackActivityPhase) -> String {
     switch phase {
     case .downloading: "Downloading Posts"
-    case .processing: "Processing Offline"
+    case .processing: "Formatting Offline"
+    case .awaitingProcessing: "Downloaded · Open to Format"
     case .complete: "Ready for Offline Reading"
     }
 }
@@ -246,11 +263,19 @@ private func phaseHeadline(for phase: FlightPackActivityPhase) -> String {
 private func phaseShortTitle(for phase: FlightPackActivityPhase) -> String {
     switch phase {
     case .downloading: "Downloading"
-    case .processing: "Processing"
+    case .processing: "Formatting"
+    case .awaitingProcessing: "Open to Format"
     case .complete: "Ready Offline"
     }
 }
 
+private func progressFraction(for state: FlightPackActivityPhase, completed: Int, total: Int) -> Double {
+    switch state {
+    case .complete, .awaitingProcessing: 1.0
+    case .downloading, .processing: Double(completed) / Double(max(1, total))
+    }
+}
+
 private func progressFraction(for state: FlightPackActivityAttributes.ContentState) -> Double {
-    state.phase == .complete ? 1.0 : Double(state.completedStories) / Double(max(1, state.totalStories))
+    progressFraction(for: state.phase, completed: state.completedStories, total: state.totalStories)
 }

@@ -170,8 +170,12 @@ private struct StorySyncBadgeView: View {
         switch offlineStatus {
         case .readerCached, .webArchiveCached, .pdfCached: true
         case .commentsOnlyPaywalled: !hasExternalURL
-        case .webArchiveOnly, .notDownloaded, .downloading, .failed: false
+        case .stagedPendingProcessing, .webArchiveOnly, .notDownloaded, .downloading, .failed: false
         }
+    }
+
+    private var isStagedAwaitingProcessing: Bool {
+        offlineStatus == .stagedPendingProcessing
     }
 
     private var isWebOnlyPartial: Bool {
@@ -190,6 +194,7 @@ private struct StorySyncBadgeView: View {
         case nil:
             if hasReadableOfflineArticle { return 4 }
             if offlineStatus == .commentsOnlyPaywalled && isUnsupportedSource { return 5 }
+            if isStagedAwaitingProcessing { return 8 }
             if isWebOnlyPartial { return 7 }
             return isExtractionFailed ? 6 : 0
         }
@@ -223,6 +228,10 @@ private struct StorySyncBadgeView: View {
                         .foregroundStyle(.secondary)
                         .transition(.scale(scale: 0.55).combined(with: .opacity))
                         .accessibilityLabel("Source not supported offline; comments saved")
+                } else if isStagedAwaitingProcessing {
+                    BreathingProcessingIcon(symbolName: processingSymbolName, tint: .blue, size: 17)
+                        .transition(.scale(scale: 0.55).combined(with: .opacity))
+                        .accessibilityLabel("Downloaded offline, waiting to format")
                 } else if isWebOnlyPartial {
                     Image(systemName: "exclamationmark.circle")
                         .font(.system(size: 19))
