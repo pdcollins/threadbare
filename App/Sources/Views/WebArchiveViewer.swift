@@ -352,14 +352,14 @@ extension OfflineHTMLWebView {
                 onDidScrollToHighlight?()
                 return
             }
-            webView.evaluateJavaScript("window.__tbScrollToHighlight ? window.__tbScrollToHighlight(\(literal)) : false") { [weak webView] result, _ in
-                Task { @MainActor [weak self, weak webView] in
-                    let matched = (result as? Bool) ?? false
-                    if !matched && fallbackRestoreScroll && capturedProgress > 0.01 {
-                        webView?.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(capturedProgress))")
-                    }
-                    self?.onDidScrollToHighlight?()
+            Task { @MainActor [weak self, weak webView] in
+                guard let webView else { return }
+                let result = try? await webView.evaluateJavaScript("window.__tbScrollToHighlight ? window.__tbScrollToHighlight(\(literal)) : false")
+                let matched = (result as? Bool) ?? false
+                if !matched && fallbackRestoreScroll && capturedProgress > 0.01 {
+                    _ = try? await webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(capturedProgress))")
                 }
+                self?.onDidScrollToHighlight?()
             }
         }
 
