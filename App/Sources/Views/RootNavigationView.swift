@@ -157,32 +157,31 @@ struct RootNavigationView: View {
                     onCancel: { container.cancelFlightPackDownload() }
                 )
             }
-        } else if #available(iOS 27.0, *) {
-            ToolbarItemGroup(placement: .primaryAction) {
-                settingsButton
-                audioPlaybackToggleButton
-                BulkDownloadToolbarButton(
-                    bulkBox: container.stageAnimator.bulkBox,
-                    defaultCount: container.downloadSettings.storiesPerSync,
-                    processingSymbolName: container.processingSymbolName,
-                    onDownload: { container.triggerFlightPackDownload(count: $0) },
-                    onCancel: { container.cancelFlightPackDownload() }
-                )
-            }
-            .visibilityPriority(.high)
         } else {
-            ToolbarItemGroup(placement: .primaryAction) {
-                settingsButton
-                audioPlaybackToggleButton
-                BulkDownloadToolbarButton(
-                    bulkBox: container.stageAnimator.bulkBox,
-                    defaultCount: container.downloadSettings.storiesPerSync,
-                    processingSymbolName: container.processingSymbolName,
-                    onDownload: { container.triggerFlightPackDownload(count: $0) },
-                    onCancel: { container.cancelFlightPackDownload() }
-                )
+            #if compiler(>=6.4)
+            if #available(iOS 27.0, *) {
+                ToolbarItemGroup(placement: .primaryAction) { duoFeedActionButtons }
+                    .visibilityPriority(.high)
+            } else {
+                ToolbarItemGroup(placement: .primaryAction) { duoFeedActionButtons }
             }
+            #else
+            ToolbarItemGroup(placement: .primaryAction) { duoFeedActionButtons }
+            #endif
         }
+    }
+
+    @ViewBuilder
+    private var duoFeedActionButtons: some View {
+        settingsButton
+        audioPlaybackToggleButton
+        BulkDownloadToolbarButton(
+            bulkBox: container.stageAnimator.bulkBox,
+            defaultCount: container.downloadSettings.storiesPerSync,
+            processingSymbolName: container.processingSymbolName,
+            onDownload: { container.triggerFlightPackDownload(count: $0) },
+            onCancel: { container.cancelFlightPackDownload() }
+        )
     }
 
     private var settingsButton: some View {

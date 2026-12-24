@@ -32,9 +32,6 @@ packages:
   SwiftSoup:
     url: https://github.com/scinfu/SwiftSoup
     from: 2.7.5
-  Nuke:
-    url: https://github.com/kean/Nuke
-    from: 14.0.0
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
     from: 0.9.19

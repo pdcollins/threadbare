@@ -22,7 +22,7 @@ Built with **Swift 6** and **SwiftUI** for reading Hacker News on flights, subwa
 
 ## Requirements
 
-- **macOS** with **Xcode 27.3+** (iOS 26.0 deployment target, iOS 27.3 SDK)
+- **macOS** with **Xcode 26.6+** (iOS 26.0 deployment target; **Xcode 27.3+** enables iPhone Duo `verticalBarEdge` detection and iOS 27 multimodal Apple Intelligence image filtering)
 - **XcodeGen** & **SwiftLint** (`brew install xcodegen swiftlint`)
 
 ## Build From Source

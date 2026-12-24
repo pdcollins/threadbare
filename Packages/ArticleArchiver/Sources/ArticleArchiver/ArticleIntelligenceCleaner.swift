@@ -200,7 +200,7 @@ public enum ArticleIntelligenceCleaner {
             keepAsEditorialImage: true,
             altText: trimmedAlt?.isEmpty == false ? trimmedAlt : nil
         )
-        #if canImport(FoundationModels)
+        #if canImport(FoundationModels) && compiler(>=6.4)
         guard #available(iOS 27.0, *), availability == .available else { return defaultVerdict }
 
         let model = SystemLanguageModel(useCase: .general, guardrails: .permissiveContentTransformations)
@@ -340,6 +340,7 @@ private struct VideoSummaryResponse {
     var keyTakeaways: [String]
 }
 
+#if compiler(>=6.4)
 @available(iOS 27.0, *)
 @Generable
 private struct ImageEditorialResponse {
@@ -348,4 +349,5 @@ private struct ImageEditorialResponse {
     @Guide(description: "Concise one-sentence objective VoiceOver description of the image.")
     var conciseAltText: String
 }
+#endif
 #endif

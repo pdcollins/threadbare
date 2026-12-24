@@ -10,8 +10,7 @@ let package = Package(
     dependencies: [
         .package(path: "../HNCore"),
         .package(path: "../OfflineStorage"),
-        .package(url: "https://github.com/scinfu/SwiftSoup", from: "2.7.5"),
-        .package(url: "https://github.com/kean/Nuke", from: "14.0.0")
+        .package(url: "https://github.com/scinfu/SwiftSoup", from: "2.7.5")
     ],
     targets: [
         .target(
@@ -19,8 +18,7 @@ let package = Package(
             dependencies: [
                 "HNCore",
                 "OfflineStorage",
-                "SwiftSoup",
-                .product(name: "Nuke", package: "Nuke")
+                "SwiftSoup"
             ],
             resources: [
                 .copy("Resources/Readability.js")

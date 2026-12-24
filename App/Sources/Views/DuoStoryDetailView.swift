@@ -237,22 +237,22 @@ private extension DuoStoryDetailView {
 
     @ToolbarContentBuilder
     var primaryArticleToolbarItems: some ToolbarContent {
+        #if compiler(>=6.4)
         if #available(iOS 27.0, *) {
             ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
                 .visibilityPriority(.high)
         } else {
             ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
         }
+        #else
+        ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
+        #endif
     }
 
     var commentsToggleControl: some View {
-        Button {
-            toggleComments(open: !isShowingComments)
-        } label: {
-            Label(
-                isShowingComments ? "Hide Comments" : "Comments (\(displayedCommentCount))",
-                systemImage: isShowingComments ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right"
-            )
+        Button { toggleComments(open: !isShowingComments) } label: {
+            Label(isShowingComments ? "Hide Comments" : "Comments (\(displayedCommentCount))",
+                  systemImage: isShowingComments ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
         }
         .contextMenu {
             if isLandscapeWide {
