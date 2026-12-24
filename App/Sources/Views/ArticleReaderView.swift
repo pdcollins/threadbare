@@ -90,18 +90,16 @@ struct ArticleReaderView: View {
             readerBody
         }
         .background(container.typography.theme.swiftUIBackgroundColor ?? Color(.systemBackground))
-        .sheet(item: $tappedLinkURL) { linkURL in LinkedArticleReaderSheet(url: linkURL) }
+        .sheet(item: $tappedLinkURL) { LinkedArticleReaderSheet(url: $0) }
         .sheet(isPresented: $showSettingsSheet) { SettingsView() }
-        .fullScreenCover(item: $expandedImage) { imageItem in ImageLightboxView(item: imageItem) }
+        .fullScreenCover(item: $expandedImage) { ImageLightboxView(item: $0) }
         .task(id: story.id) { await loadOrDownloadOnTheFly() }
         .task(id: fadeInWatchdogKey) {
-            // Failsafe: never leave a loaded article invisible if WebKit drops a paint callback.
             guard activeArchive != nil || story.url == nil else { return }
             let targetKey = currentRenderKey
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled, visibleRenderKey != targetKey, currentRenderKey == targetKey else { return }
-            visibleRenderKey = targetKey
-            ReaderWebViewPool.shared.activeVisibleRenderKey = targetKey
+            visibleRenderKey = targetKey; ReaderWebViewPool.shared.activeVisibleRenderKey = targetKey
         }
         .onChange(of: story.id) { _, _ in if visibleRenderKey != currentRenderKey { visibleRenderKey = nil } }
         .onChange(of: viewMode) { _, _ in if visibleRenderKey != currentRenderKey { visibleRenderKey = nil } }
@@ -345,13 +343,14 @@ private extension ArticleReaderView {
         guard !isDownloading else { return }
         if let articleURL = story.url, SocialPostArchiver.parseTarget(from: articleURL) == nil,
            SocialPostArchiver.unsupportedPlatformName(for: articleURL) != nil {
-            currentStatus = .commentsOnlyPaywalled; checkedStoryID = targetStoryID; return
+            currentStatus = .commentsOnlyPaywalled; checkedStoryID = targetStoryID
+            try? await container.repository.ensureStoryExists(story)
+            try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: .commentsOnlyPaywalled)
+            container.notifyLibraryChanged(); return
         }
         isDownloading = true; downloadFailedOffline = false
         defer { isDownloading = false }
 
-        // Start in an app-scoped task so navigating back to the feed keeps downloading
-        // and continues showing live progress on the story's row.
         ReaderWebViewPool.shared.invalidate(for: targetStoryID)
         container.ensureStoryDownloadStarted(story, force: true)
         if let inFlight = container.inFlightStoryTasks[targetStoryID] { await inFlight.value }
@@ -364,21 +363,24 @@ private extension ArticleReaderView {
         archive = Self.archiveHasLocalFile(fetchedArchive, in: dir) ? fetchedArchive : nil
         storyDirectory = dir
         selectDefaultViewMode(for: archive)
-        if archive == nil && !container.isOnline { downloadFailedOffline = true }
+        if archive == nil {
+            if !container.isOnline { downloadFailedOffline = true }
+            if currentStatus != .failed && currentStatus != .commentsOnlyPaywalled {
+                currentStatus = .failed
+                try? await container.repository.ensureStoryExists(story)
+                try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: .failed)
+                container.notifyLibraryChanged()
+            }
+        }
     }
 
     func handleReaderLinkTap(_ url: URL) {
-        if let hnItemID = URLSanitizer.extractHackerNewsItemID(from: url) {
-            container.navigateToStory(id: hnItemID, openComments: false)
-            return
-        }
-        openURL(url)
+        if let hnItemID = URLSanitizer.extractHackerNewsItemID(from: url) { container.navigateToStory(id: hnItemID, openComments: false) } else { openURL(url) }
     }
 
     static func hasVisibleReaderContent(_ raw: String) -> Bool {
         raw.contains("<img") || raw.contains("<video")
-            || raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines).count >= 15
+            || raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines).count >= 15
     }
 
     static func archiveHasLocalFile(_ archive: ArchivedArticle?, in dir: URL) -> Bool {
@@ -386,9 +388,7 @@ private extension ArticleReaderView {
         let fileManager = FileManager.default
         if let pdf = archive.pdfPath, fileManager.fileExists(atPath: dir.appendingPathComponent(pdf).path) { return true }
         if let webArchive = archive.webArchivePath, fileManager.fileExists(atPath: dir.appendingPathComponent(webArchive).path) { return true }
-        if let reader = archive.readerHTMLPath,
-           let html = try? String(contentsOf: dir.appendingPathComponent(reader), encoding: .utf8),
-           !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if let reader = archive.readerHTMLPath, let html = try? String(contentsOf: dir.appendingPathComponent(reader), encoding: .utf8), !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
         return !archive.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

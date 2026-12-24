@@ -45,7 +45,7 @@ struct ArticlePaywallBanner: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "lock.doc").foregroundStyle(.orange)
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.yellow)
             Text("Site blocked offline extraction. Comments are saved offline.")
                 .font(.caption).lineLimit(2)
             Spacer()
@@ -55,7 +55,7 @@ struct ArticlePaywallBanner: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(.orange.opacity(0.14))
+        .background(.yellow.opacity(0.14))
     }
 }
 
@@ -280,7 +280,7 @@ struct ArticleOfflineFallbackView: View {
     var onOpenSettings: (() -> Void)?
     let onOpenInBrowser: (URL) -> Void
 
-    private var iconName: String { pdfSizeLimitMB != nil ? "doc.badge.ellipsis" : (isOfflineError ? "wifi.slash" : "arrow.down.circle") }
+    private var iconName: String { "exclamationmark.circle" }
     private var headlineText: String { pdfSizeLimitMB != nil ? "PDF Exceeds Size Limit" : (isOfflineError ? "Article Unavailable Offline" : "Couldn't Extract Clean Reader View") }
     private var detailText: String {
         if let limit = pdfSizeLimitMB {
@@ -299,7 +299,7 @@ struct ArticleOfflineFallbackView: View {
                 Text("by \(story.author) · ▲ \(story.score)").font(.caption).foregroundStyle(.secondary)
                 Divider()
                 VStack(spacing: 12) {
-                    Image(systemName: iconName).font(.largeTitle).foregroundStyle(pdfSizeLimitMB != nil ? Color.orange : Color.secondary)
+                    Image(systemName: iconName).font(.largeTitle).foregroundStyle(.yellow)
                     Text(headlineText).font(.headline)
                     Text(detailText).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     HStack(spacing: 10) {
