@@ -1,0 +1,66 @@
+{
+  "fill" : {
+    "solid" : "srgb:0.12157,0.12549,0.13725,1.00000"
+  },
+  "fill-specializations" : [
+    {
+      "appearance" : "dark",
+      "value" : {
+        "solid" : "srgb:0.06667,0.07059,0.08235,1.00000"
+      }
+    }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "bar_top_silver.svg",
+          "name" : "Top Reply Bar"
+        },
+        {
+          "glass" : true,
+          "image-name" : "bar_bottom_silver.svg",
+          "name" : "Nested Reply Bar"
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.28
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.22
+      }
+    },
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name" : "stem_orange.svg",
+          "name" : "Thread Stem"
+        },
+        {
+          "glass" : true,
+          "image-name" : "bar_mid_orange.svg",
+          "name" : "Active Reply Bar"
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.30
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.18
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "iOS"
+    ]
+  }
+}

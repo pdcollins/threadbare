@@ -206,13 +206,11 @@ internal final class SpeechAudioEngine: NSObject, AVSpeechSynthesizerDelegate, @
 
 /// Builds crisp 512x512 Lock Screen `MPMediaItemArtwork` off the main thread:
 /// 1. Cached hero image from the archived article's local `media/` folder (if present & large enough)
-/// 2. Bundle App Icon (once added to Assets)
-/// 3. Branded editorial Threadbare tile with subtle domain monogram & waveform
+/// 2. Crisp 512x512 vector render of the Threadbare Retro Unix Thread Tree app icon
 internal enum LockScreenArtworkBuilder {
     static func buildArtworkBundle(artworkDirectory: URL?, sourceDomain: String?) -> (image: UIImage, artwork: MPMediaItemArtwork) {
         let image = loadArticleHeroImage(from: artworkDirectory)
-            ?? loadBundleAppIcon()
-            ?? renderEditorialFallbackImage(domain: sourceDomain)
+            ?? renderBrandIconArtwork()
         let size = image.size
         let artwork = MPMediaItemArtwork(boundsSize: size) { _ in image }
         return (image, artwork)
@@ -252,17 +250,6 @@ internal enum LockScreenArtworkBuilder {
         return nil
     }
 
-    private static func loadBundleAppIcon() -> UIImage? {
-        guard let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
-              let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
-              let files = primary["CFBundleIconFiles"] as? [String],
-              let iconName = files.last,
-              let image = UIImage(named: iconName) else {
-            return nil
-        }
-        return squareCropped(image, targetDimension: 512)
-    }
-
     private static func squareCropped(_ image: UIImage, targetDimension: CGFloat) -> UIImage {
         let targetSize = CGSize(width: targetDimension, height: targetDimension)
         let renderer = UIGraphicsImageRenderer(size: targetSize)
@@ -275,37 +262,30 @@ internal enum LockScreenArtworkBuilder {
         }
     }
 
-    private static func renderEditorialFallbackImage(domain: String?) -> UIImage {
+    /// Renders a native 512x512 vector copy of the Threadbare Retro Unix Thread Tree app icon.
+    private static func renderBrandIconArtwork() -> UIImage {
         let size = CGSize(width: 512, height: 512)
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { ctx in
             let cgCtx = ctx.cgContext
-            let colors = [
-                UIColor(red: 0.14, green: 0.15, blue: 0.18, alpha: 1).cgColor,
-                UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1).cgColor
-            ]
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 1]) {
-                cgCtx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 512, y: 512), options: [])
-            }
+            // Matte charcoal background matching AppIcon.icon
+            UIColor(red: 0.122, green: 0.125, blue: 0.137, alpha: 1).setFill()
+            cgCtx.fill(CGRect(origin: .zero, size: size))
 
-            let config = UIImage.SymbolConfiguration(pointSize: 150, weight: .semibold)
-            if let symbol = UIImage(systemName: "waveform", withConfiguration: config)?
-                .withTintColor(.systemOrange, renderingMode: .alwaysOriginal) {
-                let symSize = symbol.size
-                let origin = CGPoint(x: (512 - symSize.width) / 2, y: (512 - symSize.height) / 2 - 26)
-                symbol.draw(at: origin)
-            }
+            let scale: CGFloat = 0.5 // 1024 -> 512 coordinate space
+            let radius: CGFloat = 43 * scale
+            let hnOrange = UIColor(red: 1.0, green: 0.4, blue: 0.0, alpha: 1)
+            let warmSilver = UIColor(red: 0.890, green: 0.878, blue: 0.851, alpha: 1)
 
-            let labelText = (domain?.isEmpty == false ? domain! : "Threadbare Reader").uppercased()
-            let paragraphStyle = NSMutableParagraphStyle()
-            paragraphStyle.alignment = .center
-            paragraphStyle.lineBreakMode = .byTruncatingTail
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: 28, weight: .bold),
-                .foregroundColor: UIColor.white.withAlphaComponent(0.78),
-                .paragraphStyle: paragraphStyle
-            ]
-            NSString(string: labelText).draw(in: CGRect(x: 36, y: 390, width: 440, height: 48), withAttributes: attrs)
+            // Left vertical thread stem & active middle reply bar
+            hnOrange.setFill()
+            UIBezierPath(roundedRect: CGRect(x: 250 * scale, y: 250 * scale, width: 86 * scale, height: 524 * scale), cornerRadius: radius).fill()
+            UIBezierPath(roundedRect: CGRect(x: 384 * scale, y: 469 * scale, width: 300 * scale, height: 86 * scale), cornerRadius: radius).fill()
+
+            // Top & nested warm-silver reply bars
+            warmSilver.setFill()
+            UIBezierPath(roundedRect: CGRect(x: 384 * scale, y: 294 * scale, width: 386 * scale, height: 86 * scale), cornerRadius: radius).fill()
+            UIBezierPath(roundedRect: CGRect(x: 384 * scale, y: 644 * scale, width: 214 * scale, height: 86 * scale), cornerRadius: radius).fill()
         }
     }
 }
