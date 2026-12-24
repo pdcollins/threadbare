@@ -185,6 +185,7 @@ public extension AppContainer {
     /// Two-way opt-in CloudKit Private DB merge (fetch remote -> merge locally -> push combined).
     func syncWithPrivateCloud() async throws {
         guard iCloudSyncEnabled else { return }
+        await cloudSync.setEnabled(true)
         if let remote = try await cloudSync.fetchMetadataSnapshot() {
             try await repository.applyRestoredMetadata(
                 bookmarkedStoryIDs: remote.bookmarkedIDs,

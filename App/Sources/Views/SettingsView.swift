@@ -19,6 +19,9 @@ struct SettingsView: View {
     @State private var showClearArticlesConfirm = false
     @State private var showVoicePicker = false
     @State private var statusBanner: String?
+    @State private var isSyncingCloud = false
+    @State private var cloudSyncMessage: String?
+    @State private var cloudSyncFailed = false
 
     private static let commentLimitChoices = [500, 1_000, 2_500, 5_000, 10_000]
 
@@ -265,15 +268,22 @@ private extension SettingsView {
         Section {
             Toggle("iCloud Sync", isOn: bindable.iCloudSyncEnabled)
             if container.iCloudSyncEnabled {
-                Button("Sync with iCloud Now") {
-                    Task {
-                        do {
-                            try await container.syncWithPrivateCloud()
-                            statusBanner = "iCloud sync completed."
-                        } catch {
-                            statusBanner = "iCloud sync failed: \(error.localizedDescription)"
-                        }
+                Button { triggerManualCloudSync() } label: {
+                    HStack {
+                        Text(isSyncingCloud ? "Syncing with iCloud..." : "Sync with iCloud Now")
+                        Spacer()
+                        if isSyncingCloud { ProgressView() }
                     }
+                }
+                .disabled(isSyncingCloud)
+                if let cloudSyncMessage {
+                    Label(cloudSyncMessage, systemImage: cloudSyncFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(cloudSyncFailed ? .red : .green)
+                } else if let lastSync = container.lastCloudSyncDate {
+                    LabeledContent("Last Synced", value: lastSync.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             Button("Export Backup") {
@@ -292,6 +302,22 @@ private extension SettingsView {
             Text("iCloud & Local Backups")
         } footer: {
             Text("iCloud Sync stores your bookmarks, read history, highlights, notes, and muted domains in your private iCloud database. Downloaded articles stay local on each device.")
+        }
+    }
+
+    func triggerManualCloudSync() {
+        Task {
+            isSyncingCloud = true
+            cloudSyncFailed = false
+            cloudSyncMessage = nil
+            defer { isSyncingCloud = false }
+            do {
+                try await container.syncWithPrivateCloud()
+                cloudSyncMessage = "Synced just now"
+            } catch {
+                cloudSyncFailed = true
+                cloudSyncMessage = error.localizedDescription
+            }
         }
     }
 
