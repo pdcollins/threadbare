@@ -216,6 +216,8 @@ public extension AudioReaderController {
     }
 
     func stop() {
+        restoreSessionTask?.cancel()
+        restoreSessionTask = nil
         dismissPlayer()
         artworkTask?.cancel()
         artworkTask = nil
@@ -339,7 +341,7 @@ public extension AudioReaderController {
                 .map { $0.map { $0.toQueueItem() } }
             let restoredActive = activeData.flatMap { try? JSONDecoder().decode(PersistedActiveAudioState.self, from: $0) }
             await MainActor.run {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 if let restoredQueue, self.queue.isEmpty {
                     self.queue = restoredQueue
                 }
