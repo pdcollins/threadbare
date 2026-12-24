@@ -1,6 +1,20 @@
-# Threadbare Reader
+<p align="center">
+  <img src="docs/media/app-icon.svg" alt="Threadbare Reader App Icon" width="112" height="112" />
+</p>
 
-**A native, privacy-first, offline Hacker News reader for iOS and iPhone Duo.**
+<h1 align="center">Threadbare Reader</h1>
+
+<p align="center">
+  <strong>A native, privacy-first, offline Hacker News reader for iOS and iPhone Duo.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/pdcollins/threadbare/actions/workflows/ci.yml"><img src="https://github.com/pdcollins/threadbare/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
+  <img src="https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white" alt="Swift 6.0" />
+  <img src="https://img.shields.io/badge/iOS-26%2B-000000?logo=apple&logoColor=white" alt="iOS 26+" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MPL--2.0-orange.svg" alt="License: MPL-2.0" /></a>
+  <a href="docs/PRIVACY_POLICY.md"><img src="https://img.shields.io/badge/Privacy-Data%20Not%20Collected-34C759" alt="Privacy: Data Not Collected" /></a>
+</p>
 
 Built with **Swift 6** and **SwiftUI** for reading Hacker News on flights, subways, and low-connectivity commutes — zero tracking, zero ads, no login required, and 100% open source under **MPL-2.0**.
 
@@ -22,7 +36,7 @@ Built with **Swift 6** and **SwiftUI** for reading Hacker News on flights, subwa
 
 ## Requirements
 
-- **macOS** with **Xcode 26.6+** (iOS 26.0 deployment target; **Xcode 27.3+** enables iPhone Duo `verticalBarEdge` detection and iOS 27 multimodal Apple Intelligence image filtering)
+- **macOS** with **Xcode 27.3+** (iOS 26.0 deployment target; Xcode 26.6+ builds for standard iOS 26, while **Xcode 27.3+** enables iPhone Duo `verticalBarEdge` detection and iOS 27 multimodal Apple Intelligence image filtering)
 - **XcodeGen** & **SwiftLint** (`brew install xcodegen swiftlint`)
 
 ## Build From Source
@@ -44,10 +58,15 @@ open Threadbare.xcodeproj
 ### Running Lint & Tests
 
 ```bash
+# Strict SwiftLint verification
 swiftlint lint --strict
-```
 
-Each local Swift package (`HNCore`, `OfflineStorage`, `ArticleArchiver`, `ExportKit`, `AudioReader`) includes Swift Testing suites runnable via Xcode or `xcodebuild test`.
+# Run all 5 local Swift package test suites on an available iOS Simulator
+SIM_ID=$(xcrun simctl list devices available iPhone | grep -Eo '[A-F0-9-]{36}' | head -n 1)
+for pkg in HNCore OfflineStorage ExportKit AudioReader ArticleArchiver; do
+  (cd "Packages/$pkg" && xcodebuild test -scheme "$pkg" -destination "id=$SIM_ID")
+done
+```
 
 ---
 
@@ -61,13 +80,20 @@ Each local Swift package (`HNCore`, `OfflineStorage`, `ArticleArchiver`, `Export
 - **`Packages/AudioReader`** — Off-main-thread `AVSpeechSynthesizer` engine, comment-chain speech formatter, queue management, and Lock Screen Now Playing integration.
 - **`Packages/ExportKit`** — Offline EPUB 3 generator (for Apple Books) and Markdown highlight/note exporter.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md) for more details.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [CHANGELOG.md](CHANGELOG.md), and [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md) for more details.
 
 ---
 
-## Privacy
+## Privacy & Security
 
-Threadbare Reader collects **zero user data** (`Data Not Collected` on the App Store). No analytics, no ads, no third-party tracking SDKs, and no developer servers. See [docs/PRIVACY_POLICY.md](docs/PRIVACY_POLICY.md).
+Threadbare Reader collects **zero user data** (`Data Not Collected` on the App Store). No analytics, no ads, no third-party tracking SDKs, and no developer servers.
+
+- Read our [Privacy Policy](docs/PRIVACY_POLICY.md).
+- To privately report HTML sanitization, parser, or security issues, see [SECURITY.md](SECURITY.md).
+
+## Contributing
+
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License & Third-Party Notices
 

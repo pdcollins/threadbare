@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+  - package-ecosystem: "swift"
+    directory: "/Packages/OfflineStorage"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+  - package-ecosystem: "swift"
+    directory: "/Packages/ArticleArchiver"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+  - package-ecosystem: "swift"
+    directory: "/Packages/ExportKit"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"

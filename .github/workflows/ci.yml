@@ -5,6 +5,7 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   lint-and-verify:
@@ -19,7 +20,7 @@ jobs:
         run: cp Config/Local.xcconfig.template Config/Local.xcconfig
       - name: Generate Xcode project
         run: xcodegen generate
-      - name: Check available iOS SDK & build when iOS 26+ SDK is present
+      - name: Check available iOS SDK, build, and run tests when iOS 26+ SDK is present
         run: |
           SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null || echo "0")
           MAJOR="${SDK_VERSION%%.*}"
@@ -29,7 +30,16 @@ jobs:
               -project Threadbare.xcodeproj \
               -scheme Threadbare \
               -destination 'generic/platform=iOS Simulator' \
+              ARCHS=arm64 \
+              ONLY_ACTIVE_ARCH=YES \
               CODE_SIGNING_ALLOWED=NO
+            SIM_ID=$(xcrun simctl list devices available iPhone | grep -Eo '[A-F0-9-]{36}' | head -n 1)
+            if [ -n "$SIM_ID" ]; then
+              for pkg in HNCore OfflineStorage ExportKit AudioReader ArticleArchiver; do
+                echo "=== Testing $pkg ==="
+                (cd "Packages/$pkg" && xcodebuild test -scheme "$pkg" -destination "id=$SIM_ID" -quiet)
+              done
+            fi
           else
-            echo "Skipping iOS 26+ simulator build on older hosted Xcode runner (SDK $SDK_VERSION)."
+            echo "Skipping iOS 26+ simulator build/tests on older hosted Xcode runner (SDK $SDK_VERSION)."
           fi

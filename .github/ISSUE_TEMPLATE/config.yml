@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Privacy Policy & Architecture Docs
+    url: https://github.com/pdcollins/threadbare/tree/main/docs
+    about: Read our zero-tracking Privacy Policy and module architecture documentation.
+  - name: Report a Security Vulnerability
+    url: https://github.com/pdcollins/threadbare/security/advisories/new
+    about: Privately report HTML sanitization, parser, or security issues.

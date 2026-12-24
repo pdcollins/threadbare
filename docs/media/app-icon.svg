@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#222429"/>
+      <stop offset="100%" stop-color="#111215"/>
+    </linearGradient>
+    <linearGradient id="orangeGlass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FF7A1A"/>
+      <stop offset="100%" stop-color="#FF5500"/>
+    </linearGradient>
+    <linearGradient id="silverGlass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F1EFE9"/>
+      <stop offset="100%" stop-color="#D4D0C8"/>
+    </linearGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="228" ry="228" fill="url(#bg)"/>
+  <rect x="6" y="6" width="1012" height="1012" rx="222" ry="222" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="10"/>
+  <g filter="url(#softShadow)">
+    <rect x="384" y="294" width="386" height="86" rx="43" ry="43" fill="url(#silverGlass)"/>
+    <rect x="384" y="644" width="214" height="86" rx="43" ry="43" fill="url(#silverGlass)"/>
+    <rect x="250" y="250" width="86" height="524" rx="43" ry="43" fill="url(#orangeGlass)"/>
+    <rect x="384" y="469" width="300" height="86" rx="43" ry="43" fill="url(#orangeGlass)"/>
+  </g>
+</svg>
