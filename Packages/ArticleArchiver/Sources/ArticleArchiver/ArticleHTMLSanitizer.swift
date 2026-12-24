@@ -11,7 +11,7 @@ import SwiftSoup
 public enum ArticleHTMLSanitizer {
     private static let chromeSelectors: [String] = [
         "script", "style", "noscript", "template", "iframe", "object", "embed",
-        "meta", "base", "link", "applet", "frame", "frameset", "audio", "track", "math",
+        "meta", "base", "link", "applet", "frame", "frameset", "audio", "track",
         "nav", "footer", "aside", "form", "button", "input", "select", "textarea", "label", "dialog", "menu",
         "svg", "canvas",
         "[hidden]", "[aria-hidden=true]",
@@ -213,6 +213,11 @@ public enum ArticleHTMLSanitizer {
             .filter { !$0.isNewline && $0 != "\t" }
         guard !cleaned.isEmpty else { return false }
         if isSafeLocalFilename(cleaned) { return true }
+        // Allow root-relative paths (e.g. `/images/hero.png`) before offline image linking resolves them;
+        // block protocol-relative (`//`), `javascript:`, `data:`, `file:`, etc.
+        if cleaned.hasPrefix("/"), !cleaned.hasPrefix("//"), !cleaned.contains(".."), !cleaned.contains("\\") {
+            return true
+        }
         guard let url = URL(string: cleaned), let scheme = url.scheme?.lowercased() else {
             return false
         }

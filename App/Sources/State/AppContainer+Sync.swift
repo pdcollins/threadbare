@@ -204,8 +204,17 @@ public extension AppContainer {
         storyCountOverride: Int? = nil,
         downloadOnly: Bool = false,
         managedBySystemBackgroundTask: Bool = false,
+        runID: UUID? = nil,
         onSystemProgress: (@Sendable (SyncProgress) -> Void)?
     ) async {
+        let effectiveRunID = runID ?? UUID()
+        if runID == nil {
+            activeFlightPackRunID = effectiveRunID
+            activeBatchTrackedStoryIDs = []
+        } else if activeFlightPackRunID != effectiveRunID {
+            return
+        }
+
         var effectiveSettings = downloadSettings
         if let storyCountOverride { effectiveSettings.storiesPerSync = storyCountOverride }
         if interactive {
@@ -216,8 +225,11 @@ public extension AppContainer {
         }
 
         let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
-        let state = FlightPackRunFlags()
-        let shouldUseCustomLiveActivity = !managedBySystemBackgroundTask
+        let state = FlightPackRunFlags(
+            runID: effectiveRunID,
+            usesAI: usesAI,
+            useCustomActivity: !managedBySystemBackgroundTask
+        )
         let syncedCount = (try? await syncCoordinator.syncTopStories(
             settings: effectiveSettings,
             downloadOnly: downloadOnly,
@@ -225,70 +237,77 @@ public extension AppContainer {
                 await MainActor.run { UIApplication.shared.applicationState == .active }
             },
             onProgress: { progress in
-                await self.handleFlightPackProgress(
-                    progress,
-                    usesAI: usesAI,
-                    useCustomActivity: shouldUseCustomLiveActivity,
-                    flags: state,
-                    onSystemProgress: onSystemProgress
-                )
+                await self.handleFlightPackProgress(progress, flags: state, onSystemProgress: onSystemProgress)
             }
         )) ?? 0
 
-        await finalizeFlightPackRun(
-            syncedCount: syncedCount,
-            interactive: interactive,
-            usesAI: usesAI,
-            flags: state
-        )
+        await finalizeFlightPackRun(syncedCount: syncedCount, interactive: interactive, flags: state)
     }
 
     /// Finishes offline processing for any previously downloaded `raw_manifest.json` payloads on disk
     /// with live foreground progress (pausing cleanly again if the user backgrounds the app).
     func resumePendingOfflineProcessing() async {
         guard activeSyncProgress == nil,
+              activeFlightPackRunID == nil,
               UIApplication.shared.applicationState == .active else { return }
         try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
         let stagedIDs = await fileStore.listStagedStoryIDs()
-        guard !stagedIDs.isEmpty else { return }
+        guard !stagedIDs.isEmpty, activeSyncProgress == nil, activeFlightPackRunID == nil else { return }
 
+        let runID = UUID()
+        activeFlightPackRunID = runID
+        activeBatchTrackedStoryIDs = Set(stagedIDs)
         let usesAI = downloadSettings.enableOnDeviceIntelligenceCleaning && intelligenceAvailability.isAvailable
-        let flags = FlightPackRunFlags(awaitingCount: stagedIDs.count)
+        let flags = FlightPackRunFlags(runID: runID, usesAI: usesAI, useCustomActivity: true, awaitingCount: stagedIDs.count)
 
-        let processed = await syncCoordinator.processAllPendingStagedOffline(
-            settings: downloadSettings,
-            allowOnlineWebArchive: isOnline,
-            canContinueProcessing: {
-                await MainActor.run { UIApplication.shared.applicationState == .active }
-            },
-            onProgress: { progress in
-                await self.handleResumeProgress(progress, usesAI: usesAI, flags: flags)
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let processed = await self.syncCoordinator.processAllPendingStagedOffline(
+                settings: self.downloadSettings,
+                allowOnlineWebArchive: self.isOnline,
+                canContinueProcessing: {
+                    await MainActor.run { UIApplication.shared.applicationState == .active }
+                },
+                onProgress: { progress in
+                    await self.handleResumeProgress(progress, flags: flags)
+                }
+            )
+            guard self.activeFlightPackRunID == runID, !Task.isCancelled else { return }
+            if self.activeFlightPackActivity != nil {
+                if flags.pausedAwaitingForeground {
+                    await self.finishFlightPackActivityAwaitingForeground(remainingCount: flags.awaitingCount, usesAI: usesAI)
+                } else {
+                    await self.finishFlightPackActivity(syncedCount: processed, usesAI: usesAI)
+                }
             }
-        )
-
-        if activeFlightPackActivity != nil {
-            if flags.pausedAwaitingForeground {
-                await finishFlightPackActivityAwaitingForeground(remainingCount: flags.awaitingCount, usesAI: usesAI)
-            } else {
-                await finishFlightPackActivity(syncedCount: processed, usesAI: usesAI)
+            self.activeFlightPackRunID = nil
+            self.activeResumeProcessingTask = nil
+            self.activeBatchTrackedStoryIDs.removeAll()
+            self.activeSyncProgress = nil
+            self.finishStageAnimator(paused: flags.pausedAwaitingForeground)
+            if processed > 0 || flags.pausedAwaitingForeground {
+                self.notifyLibraryChanged()
+                self.scheduleWidgetReload()
             }
         }
-        activeSyncProgress = nil
-        finishStageAnimator(paused: flags.pausedAwaitingForeground)
-        if processed > 0 || flags.pausedAwaitingForeground {
-            notifyLibraryChanged()
-            scheduleWidgetReload()
-        }
+        activeResumeProcessingTask = task
+        await task.value
     }
 }
 
 @MainActor
 private final class FlightPackRunFlags {
+    let runID: UUID
+    let usesAI: Bool
+    let useCustomActivity: Bool
     var didDownloadAny = false
     var pausedAwaitingForeground = false
     var awaitingCount: Int
 
-    init(awaitingCount: Int = 0) {
+    init(runID: UUID, usesAI: Bool, useCustomActivity: Bool, awaitingCount: Int = 0) {
+        self.runID = runID
+        self.usesAI = usesAI
+        self.useCustomActivity = useCustomActivity
         self.awaitingCount = awaitingCount
     }
 }
@@ -296,11 +315,12 @@ private final class FlightPackRunFlags {
 extension AppContainer {
     private func handleFlightPackProgress(
         _ progress: SyncProgress,
-        usesAI: Bool,
-        useCustomActivity: Bool,
         flags: FlightPackRunFlags,
         onSystemProgress: (@Sendable (SyncProgress) -> Void)?
     ) async {
+        guard activeFlightPackRunID == flags.runID else { return }
+        if let queuedIDs = progress.queuedStoryIDs { activeBatchTrackedStoryIDs.formUnion(queuedIDs) }
+        if let storyID = progress.storyID { activeBatchTrackedStoryIDs.insert(storyID) }
         if !progress.isStoryStageTickOnly { onSystemProgress?(progress) }
         if progress.phase == .downloadedAwaitingForeground {
             flags.pausedAwaitingForeground = true
@@ -308,24 +328,25 @@ extension AppContainer {
         }
         if !progress.isStoryStageTickOnly && progress.phase != .complete && progress.total > 0 {
             flags.didDownloadAny = true
-            if useCustomActivity && activeFlightPackActivity == nil {
-                startFlightPackActivity(totalStories: progress.total, usesAI: usesAI)
+            if flags.useCustomActivity && activeFlightPackActivity == nil {
+                startFlightPackActivity(totalStories: progress.total, usesAI: flags.usesAI)
             }
         }
         applySyncProgress(progress)
-        if useCustomActivity && !progress.isStoryStageTickOnly && activeFlightPackActivity != nil {
+        if flags.useCustomActivity && !progress.isStoryStageTickOnly && activeFlightPackActivity != nil {
             await updateFlightPackActivity(progress: progress)
         }
     }
 
-    private func handleResumeProgress(_ progress: SyncProgress, usesAI: Bool, flags: FlightPackRunFlags) async {
+    private func handleResumeProgress(_ progress: SyncProgress, flags: FlightPackRunFlags) async {
+        guard activeFlightPackRunID == flags.runID else { return }
         if progress.phase == .downloadedAwaitingForeground {
             flags.pausedAwaitingForeground = true
             flags.awaitingCount = max(1, progress.total - progress.completed)
         }
         if !progress.isStoryStageTickOnly && progress.phase != .complete && progress.total > 0,
            activeFlightPackActivity == nil {
-            startFlightPackActivity(totalStories: progress.total, usesAI: usesAI, initialPhase: .processing)
+            startFlightPackActivity(totalStories: progress.total, usesAI: flags.usesAI, initialPhase: .processing)
         }
         applySyncProgress(progress)
         if !progress.isStoryStageTickOnly && activeFlightPackActivity != nil {
@@ -333,21 +354,20 @@ extension AppContainer {
         }
     }
 
-    private func finalizeFlightPackRun(
-        syncedCount: Int,
-        interactive: Bool,
-        usesAI: Bool,
-        flags: FlightPackRunFlags
-    ) async {
+    private func finalizeFlightPackRun(syncedCount: Int, interactive: Bool, flags: FlightPackRunFlags) async {
+        guard activeFlightPackRunID == flags.runID else { return }
         try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
+        guard activeFlightPackRunID == flags.runID else { return }
         if activeFlightPackActivity != nil {
             if flags.pausedAwaitingForeground {
-                await finishFlightPackActivityAwaitingForeground(remainingCount: flags.awaitingCount, usesAI: usesAI)
+                await finishFlightPackActivityAwaitingForeground(remainingCount: flags.awaitingCount, usesAI: flags.usesAI)
             } else {
-                await finishFlightPackActivity(syncedCount: syncedCount, usesAI: usesAI)
+                await finishFlightPackActivity(syncedCount: syncedCount, usesAI: flags.usesAI)
             }
         }
+        activeFlightPackRunID = nil
         activeFlightPackTask = nil
+        activeBatchTrackedStoryIDs.removeAll()
         activeSyncProgress = nil
         if flags.didDownloadAny {
             finishStageAnimator(paused: flags.pausedAwaitingForeground)

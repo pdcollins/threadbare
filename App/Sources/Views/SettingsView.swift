@@ -126,6 +126,11 @@ struct SettingsView: View {
                     audioReader.warmUpInBackground()
                 }
             }
+            .onChange(of: container.libraryRevision) { _, _ in
+                Task {
+                    diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
+                }
+            }
         }
     }
 }

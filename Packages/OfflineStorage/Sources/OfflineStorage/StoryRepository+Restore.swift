@@ -204,4 +204,88 @@ public extension StoryRepository {
             return result
         }
     }
+
+    /// Cleans up partial files and resets ONLY incomplete stories from the cancelled batch back to `.notDownloaded`.
+    /// Completed stories (`.readerCached`, `.webArchiveCached`, `.webArchiveOnly`, `.pdfCached`,
+    /// `.commentsOnlyPaywalled`, or any row present in `archives`) are NEVER removed or reset.
+    /// When `preserveStaged` is `true` (cancelling during Phase 1 download), stories that already
+    /// finished downloading a valid `raw_manifest.json` are also preserved so completed downloads aren't lost.
+    @discardableResult
+    func cleanupCancelledBatchDownloads(
+        storyIDs: Set<Int>,
+        fileStore: ArchiveFileStore,
+        preserveStaged: Bool = false
+    ) async throws -> [Int] {
+        let stagedOnDisk = Set(await fileStore.listStagedStoryIDs())
+        let (incompleteIDs, promoteToStagedIDs) = try await classifyCancelledBatchStories(
+            storyIDs: storyIDs,
+            stagedOnDisk: stagedOnDisk,
+            preserveStaged: preserveStaged
+        )
+        for storyID in incompleteIDs {
+            try? await fileStore.removeArchive(for: storyID)
+        }
+        guard !incompleteIDs.isEmpty || !promoteToStagedIDs.isEmpty else { return [] }
+
+        try await database.dbPool.write { dbConn in
+            if !promoteToStagedIDs.isEmpty {
+                let placeholders = promoteToStagedIDs.map { _ in "?" }.joined(separator: ",")
+                try dbConn.execute(
+                    sql: "UPDATE stories SET offlineStatus = 'stagedPendingProcessing' WHERE id IN (\(placeholders))",
+                    arguments: StatementArguments(promoteToStagedIDs)
+                )
+            }
+            if !incompleteIDs.isEmpty {
+                let placeholders = incompleteIDs.map { _ in "?" }.joined(separator: ",")
+                try dbConn.execute(
+                    sql: "DELETE FROM comments WHERE storyID IN (\(placeholders))",
+                    arguments: StatementArguments(incompleteIDs)
+                )
+                try dbConn.execute(
+                    sql: "UPDATE stories SET offlineStatus = 'notDownloaded' WHERE id IN (\(placeholders))",
+                    arguments: StatementArguments(incompleteIDs)
+                )
+            }
+        }
+        return incompleteIDs
+    }
+
+    private func classifyCancelledBatchStories(
+        storyIDs: Set<Int>,
+        stagedOnDisk: Set<Int>,
+        preserveStaged: Bool
+    ) async throws -> (incomplete: [Int], promoteToStaged: [Int]) {
+        try await database.dbPool.read { dbConn in
+            var targetIDs = Set(
+                try Int.fetchAll(dbConn, sql: "SELECT id FROM stories WHERE offlineStatus = 'downloading'")
+            )
+            targetIDs.formUnion(storyIDs)
+            guard !targetIDs.isEmpty else { return ([], []) }
+
+            let idList = Array(targetIDs)
+            let placeholders = idList.map { _ in "?" }.joined(separator: ",")
+            let archivedIDs = Set(try Int.fetchAll(
+                dbConn,
+                sql: "SELECT storyID FROM archives WHERE storyID IN (\(placeholders))",
+                arguments: StatementArguments(idList)
+            ))
+            let completedStatusIDs = Set(try Int.fetchAll(
+                dbConn,
+                sql: """
+                    SELECT id FROM stories
+                    WHERE id IN (\(placeholders))
+                      AND offlineStatus IN ('readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')
+                    """,
+                arguments: StatementArguments(idList)
+            ))
+            let completed = archivedIDs.union(completedStatusIDs)
+
+            var toClean: [Int] = []
+            var toPromote: [Int] = []
+            for id in idList where !completed.contains(id) {
+                if preserveStaged && stagedOnDisk.contains(id) { toPromote.append(id) } else { toClean.append(id) }
+            }
+            return (toClean, toPromote)
+        }
+    }
 }

@@ -135,6 +135,7 @@ extension ArticleArchiver {
         }
 
         try doc.select("picture source").remove()
+        Self.resolveRelativeAnchors(in: doc, baseURL: context.baseURL)
         try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: context.articleTitle)
         if context.settings.enableOnDeviceIntelligenceCleaning {
             await ArticleIntelligenceCleaner.pruneJunkBlocks(in: doc)

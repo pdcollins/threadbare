@@ -257,3 +257,101 @@ private func stageSampleOfflineArticle(in fileStore: ArchiveFileStore, storyID: 
     let decoded = try JSONDecoder().decode(DownloadSettings.self, from: encoded)
     #expect(decoded == settings)
 }
+
+private final class MockChunkedURLProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var responseData = Data()
+    nonisolated(unsafe) static var contentType = "text/html; charset=utf-8"
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let url = request.url ?? URL(string: "https://example.test/")!
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": Self.contentType]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let payload = Self.responseData
+        let chunkSize = 4_096
+        var offset = 0
+        while offset < payload.count {
+            let end = min(offset + chunkSize, payload.count)
+            client?.urlProtocol(self, didLoad: payload.subdata(in: offset..<end))
+            offset = end
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+@Test func boundedHTTPDownloaderStreamsChunksAndEnforcesByteCap() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [MockChunkedURLProtocol.self]
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+
+    let sampleHTML = Data(String(repeating: "<p>Offline reader payload chunk.</p>", count: 400).utf8)
+    MockChunkedURLProtocol.responseData = sampleHTML
+    MockChunkedURLProtocol.contentType = "text/html; charset=utf-8"
+
+    let req = URLRequest(url: URL(string: "https://example.test/post")!)
+    let (fetched, response) = try await BoundedHTTPDownloader.fetch(using: session, request: req, maxBytes: Int64(sampleHTML.count + 1_024))
+    #expect(fetched == sampleHTML)
+    #expect((response as? HTTPURLResponse)?.statusCode == 200)
+
+    var threwOverflow = false
+    do {
+        _ = try await BoundedHTTPDownloader.fetch(using: session, request: req, maxBytes: 1_024)
+    } catch let error as URLError where error.code == .dataLengthExceedsMaximum {
+        threwOverflow = true
+    }
+    #expect(threwOverflow)
+}
+
+@Test func unprocessableReaderPagePreservesOfflineWebFallbackInsteadOfFailing() async throws {
+    let tempBase = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ThreadbareWebFallbackTest-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempBase) }
+
+    let fileStore = try ArchiveFileStore(baseDirectory: tempBase)
+    let archiver = ArticleArchiver(fileStore: fileStore)
+    let storyID = 987_655
+
+    // Minimal JS-rendered app shell with no extractable Reader body text
+    let spaHTML = """
+    <!doctype html><html><head><title>Interactive App</title></head>
+    <body><div id="root"></div><script>window.__APP__ = { state: "hydrated-client-side" };</script></body></html>
+    """
+    _ = try await fileStore.writeFile(Data(spaHTML.utf8), storyID: storyID, filename: ArticleArchiver.rawHTMLFilename)
+    let manifest = RawArticleManifest(
+        storyID: storyID,
+        sourceURL: URL(string: "https://example.com/spa")!,
+        fallbackTitle: "Interactive App",
+        rawHTMLFilename: ArticleArchiver.rawHTMLFilename,
+        heroImageFilename: nil,
+        imageFilesByCanonicalKey: [:],
+        downloadedBytes: Int64(spaHTML.utf8.count),
+        fetchedAt: .now
+    )
+    _ = try await fileStore.writeFile(try JSONEncoder().encode(manifest), storyID: storyID, filename: ArticleArchiver.rawManifestFilename)
+
+    var settings = DownloadSettings()
+    settings.archiveMode = .readerWithImages
+    settings.enableOnDeviceIntelligenceCleaning = false
+    let (archive, status) = try await archiver.processStagedArticleOffline(
+        storyID: storyID,
+        settings: settings,
+        allowOnlineWebArchive: false
+    )
+
+    #expect(status == .webArchiveOnly)
+    #expect(archive?.readerHTMLPath == nil)
+    #expect(archive?.webArchivePath == "web_fallback.html")
+    #expect((archive?.byteSize ?? 0) >= Int64(spaHTML.utf8.count))
+    let dir = try await fileStore.storyDirectory(for: storyID)
+    #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("web_fallback.html").path))
+}

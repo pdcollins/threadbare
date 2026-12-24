@@ -129,21 +129,25 @@ struct ThreadbareApp: App {
                 nonisolated(unsafe) let continuedTask = task
                 let gate = BGTaskCompletionGate(task: task)
                 let operation = Task {
-                    let claimedCount = await MainActor.run {
-                        containerRef.claimPendingFlightPackCountForBackgroundTask()
+                    let claimed = await MainActor.run {
+                        containerRef.claimPendingFlightPackForBackgroundTask()
                     }
-                    guard let targetCount = claimedCount else {
+                    guard let claimed else {
                         gate.complete(success: true)
                         return
                     }
                     await containerRef.runFlightPackDownload(
                         interactive: true,
-                        storyCountOverride: targetCount,
-                        managedBySystemBackgroundTask: true
+                        storyCountOverride: claimed.count,
+                        managedBySystemBackgroundTask: true,
+                        runID: claimed.runID
                     ) { progress in
                         Self.applyFlightPackTaskProgress(progress, to: continuedTask)
                     }
                     gate.complete(success: !Task.isCancelled)
+                }
+                Task { @MainActor in
+                    containerRef.attachPendingBackgroundFlightPackTask(operation)
                 }
                 continuedTask.expirationHandler = {
                     operation.cancel()

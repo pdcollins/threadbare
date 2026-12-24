@@ -96,6 +96,9 @@ public final class AppContainer {
     var lastActivityCompleted: Int = 0
     var lastActivityUpdateDate: Date = .distantPast
     var activeFlightPackTask: Task<Void, Never>?
+    var activeResumeProcessingTask: Task<Void, Never>?
+    var activeFlightPackRunID: UUID?
+    var activeBatchTrackedStoryIDs: Set<Int> = []
     var pendingFlightPackToken: UUID?
     var pendingFlightPackCountOverride: Int?
     var inFlightStoryTasks: [Int: Task<Void, Never>] = [:]

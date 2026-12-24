@@ -62,16 +62,14 @@ struct FlightPackProgressBannerView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if !isProcessing {
-                    Button(action: onCancel) {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.subheadline)
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Cancel download")
+                Button(action: onCancel) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.secondary)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cancel download")
             }
             ProgressView(value: progressFraction)
                 .tint(isProcessing ? .blue : .orange)

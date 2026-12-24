@@ -146,6 +146,7 @@ extension ArticleArchiver {
             }
         }
         try doc.select("picture source").remove()
+        Self.resolveRelativeAnchors(in: doc, baseURL: manifest.sourceURL)
         try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: articleTitle)
         if settings.enableOnDeviceIntelligenceCleaning {
             await ArticleIntelligenceCleaner.pruneJunkBlocks(in: doc)
@@ -227,6 +228,19 @@ extension ArticleArchiver {
         filenames.reduce(Int64(0)) { partial, name in
             let size = (try? dir.appendingPathComponent(name).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             return partial + Int64(size)
+        }
+    }
+
+    static func resolveRelativeAnchors(in doc: Document, baseURL: URL) {
+        let anchors = (try? doc.select("a[href]").array()) ?? []
+        for anchor in anchors {
+            let raw = ((try? anchor.attr("href")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty, !raw.hasPrefix("#") else { continue }
+            if let resolved = URL(string: raw, relativeTo: baseURL)?.absoluteURL,
+               let scheme = resolved.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" || scheme == "mailto" {
+                _ = try? anchor.attr("href", resolved.absoluteString)
+            }
         }
     }
 }

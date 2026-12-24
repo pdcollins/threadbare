@@ -119,7 +119,7 @@ public actor OfflineSyncCoordinator {
     /// Processes a single story immediately from disk if it was already staged during Phase 1 (100% offline,
     /// or also captures Full Page WebArchive if currently online).
     public func processStagedStoryIfPresent(_ story: Story, settings: DownloadSettings) async -> OfflineStatus? {
-        guard await archiver.hasStagedRawPayload(storyID: story.id) else { return nil }
+        guard archiver.hasStagedRawPayload(storyID: story.id) else { return nil }
         let allowWebArchive = await isNetworkPermitted(settings: settings)
         guard let (archive, status) = try? await archiver.processStagedArticleOffline(
             storyID: story.id,

@@ -44,8 +44,8 @@ extension ArticleArchiver {
     public static let rawManifestFilename = "raw_manifest.json"
     public static let rawHTMLFilename = "raw.html"
 
-    public func hasStagedRawPayload(storyID: Int) async -> Bool {
-        guard let dir = try? await fileStore.storyDirectory(for: storyID) else { return false }
+    nonisolated public func hasStagedRawPayload(storyID: Int) -> Bool {
+        let dir = fileStore.storyDirectoryURL(for: storyID)
         return FileManager.default.fileExists(atPath: dir.appendingPathComponent(Self.rawManifestFilename).path)
     }
 
@@ -112,19 +112,49 @@ extension ArticleArchiver {
         settings: DownloadSettings,
         allowOnlineWebArchive: Bool = false
     ) async throws -> (ArchivedArticle?, OfflineStatus) {
-        if let existingTask = inFlightProcessing[storyID] {
-            return try await existingTask.value
+        let task: Task<(ArchivedArticle?, OfflineStatus), Error>
+        if var existing = inFlightProcessing[storyID] {
+            existing.waiters += 1
+            inFlightProcessing[storyID] = existing
+            task = existing.task
+        } else {
+            let created = Task<(ArchivedArticle?, OfflineStatus), Error> {
+                try await self.performProcessStagedArticleOffline(
+                    storyID: storyID,
+                    settings: settings,
+                    allowOnlineWebArchive: allowOnlineWebArchive
+                )
+            }
+            inFlightProcessing[storyID] = (task: created, waiters: 1)
+            task = created
         }
-        let task = Task<(ArchivedArticle?, OfflineStatus), Error> {
-            try await self.performProcessStagedArticleOffline(
-                storyID: storyID,
-                settings: settings,
-                allowOnlineWebArchive: allowOnlineWebArchive
-            )
+
+        defer { releaseProcessingWaiter(storyID: storyID, task: task, cancelIfLast: false) }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            Task { await self.releaseProcessingWaiter(storyID: storyID, task: task, cancelIfLast: true) }
         }
-        inFlightProcessing[storyID] = task
-        defer { inFlightProcessing.removeValue(forKey: storyID) }
-        return try await task.value
+    }
+
+    private func releaseProcessingWaiter(
+        storyID: Int,
+        task: Task<(ArchivedArticle?, OfflineStatus), Error>,
+        cancelIfLast: Bool
+    ) {
+        guard var current = inFlightProcessing[storyID], current.task == task else { return }
+        if cancelIfLast {
+            if current.waiters <= 1 {
+                current.task.cancel()
+            }
+            return
+        }
+        current.waiters -= 1
+        if current.waiters <= 0 {
+            inFlightProcessing.removeValue(forKey: storyID)
+        } else {
+            inFlightProcessing[storyID] = current
+        }
     }
 
     private func performProcessStagedArticleOffline(
@@ -184,7 +214,8 @@ extension ArticleArchiver {
             : WebArchiveCaptureResult(filename: nil, bytes: 0, status: .readerCached)
         guard !Task.isCancelled else { return (nil, .stagedPendingProcessing) }
 
-        guard hasUsableReaderBody || capture.filename != nil else {
+        let canSaveWebFallback = input.manifest.skipReadability != true && input.rawData.count >= 64
+        guard hasUsableReaderBody || capture.filename != nil || canSaveWebFallback else {
             cleanupUnusedStagedFiles(in: input.dir, manifest: input.manifest, keptFilenames: [])
             return (nil, .failed)
         }
@@ -207,14 +238,19 @@ extension ArticleArchiver {
         let readerFilename: String? = input.hasUsableReaderBody
             ? (try await fileStore.writeFile(readerData, storyID: input.storyID, filename: "reader.html")).lastPathComponent : nil
 
+        // Preserve `raw.html` as `web_fallback.html` whenever no live `.webarchive` was captured
+        // so both Reader and Web tabs remain usable offline and unprocessable Reader posts never re-download.
         var effectiveWebFilename = input.capture.filename
         var effectiveWebBytes = input.capture.bytes
-        let wantsWebFallback = input.settings.archiveMode == .fullWebArchive || !input.hasUsableReaderBody
-        if effectiveWebFilename == nil, wantsWebFallback, input.manifest.skipReadability != true, input.rawData.count >= 64 {
+        if effectiveWebFilename == nil, input.manifest.skipReadability != true, input.rawData.count >= 64 {
             if let fallbackURL = try? await fileStore.writeFile(input.rawData, storyID: input.storyID, filename: "web_fallback.html") {
                 effectiveWebFilename = fallbackURL.lastPathComponent
                 effectiveWebBytes = Int64(input.rawData.count)
             }
+        }
+        guard readerFilename != nil || effectiveWebFilename != nil else {
+            cleanupUnusedStagedFiles(in: input.dir, manifest: input.manifest, keptFilenames: [])
+            return (nil, .failed)
         }
 
         cleanupUnusedStagedFiles(in: input.dir, manifest: input.manifest, keptFilenames: input.finalized.keptFilenames)

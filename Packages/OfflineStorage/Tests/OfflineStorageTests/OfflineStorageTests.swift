@@ -255,10 +255,8 @@ private func makeTempStore() throws -> TempStore {
 }
 
 @Test func batchMultiSelectActionsAndMarkAllUnread() async throws {
-    let store = try makeTempStore()
-    defer { try? FileManager.default.removeItem(at: store.directory) }
-    let repo = store.repository
-    let fileStore = store.fileStore
+    let store = try makeTempStore(); defer { try? FileManager.default.removeItem(at: store.directory) }
+    let (repo, fileStore) = (store.repository, store.fileStore)
 
     let downloaded = Story(id: 601, title: "Downloaded Post", url: URL(string: "https://example.com/a"), author: "a", score: 10, commentCount: 0, createdAt: .now)
     let onlineOnly = Story(id: 602, title: "Online Only Post", url: URL(string: "https://example.com/b"), author: "b", score: 20, commentCount: 0, createdAt: .now)
@@ -306,10 +304,8 @@ private func makeTempStore() throws -> TempStore {
 }
 
 @Test func savedExternalLinksDeleteLocalAndTombstoneMerge() async throws {
-    let store = try makeTempStore()
-    defer { try? FileManager.default.removeItem(at: store.directory) }
-    let repo = store.repository
-    let fileStore = store.fileStore
+    let store = try makeTempStore(); defer { try? FileManager.default.removeItem(at: store.directory) }
+    let (repo, fileStore) = (store.repository, store.fileStore)
 
     let downloaded = Story(id: 601, title: "Downloaded Post", url: URL(string: "https://example.com/a"), author: "a", score: 10, commentCount: 0, createdAt: .now)
     let onlineOnly = Story(id: 602, title: "Online Only Post", url: URL(string: "https://example.com/b"), author: "b", score: 20, commentCount: 0, createdAt: .now)

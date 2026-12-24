@@ -47,7 +47,7 @@ struct LocalizedHTMLResult: Sendable {
 public actor ArticleArchiver {
     let fileStore: ArchiveFileStore
     let session: URLSession
-    var inFlightProcessing: [Int: Task<(ArchivedArticle?, OfflineStatus), Error>] = [:]
+    var inFlightProcessing: [Int: (task: Task<(ArchivedArticle?, OfflineStatus), Error>, waiters: Int)] = [:]
 
     public init(fileStore: ArchiveFileStore, session: URLSession = .shared) {
         self.fileStore = fileStore
@@ -113,8 +113,9 @@ public actor ArticleArchiver {
 
     /// For cleartext `http://` links (like `righto.com`), tries upgrading to `https://` first and
     /// transparently falls back to `http://` ONLY on non-cancellation transport/TLS errors.
-    /// Uses bounded streaming (`session.bytes(for:)`) so huge files never cause Jetsam OOM crashes.
-    func fetchDataWithHTTPSUpgrade(
+    /// Uses off-actor chunked streaming (`BoundedHTTPDownloader`) so huge files never cause Jetsam OOM
+    /// crashes and downloads never contend on the `ArticleArchiver` actor.
+    nonisolated func fetchDataWithHTTPSUpgrade(
         url: URL,
         settings: DownloadSettings,
         timeout: TimeInterval,
@@ -130,8 +131,8 @@ public actor ArticleArchiver {
             if let httpsURL = comps.url {
                 do {
                     let req = makeRequest(url: httpsURL, settings: settings, timeout: timeout)
-                    let (data, response) = try await fetchBoundedData(for: req, maxBytes: byteCap)
-                    if response is HTTPURLResponse {
+                    let (data, response) = try await BoundedHTTPDownloader.fetch(using: session, request: req, maxBytes: byteCap)
+                    if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
                         return HTTPFetchResult(data: data, response: response, resolvedURL: response.url ?? httpsURL)
                     }
                 } catch is CancellationError {
@@ -142,31 +143,11 @@ public actor ArticleArchiver {
             }
         }
         let req = makeRequest(url: url, settings: settings, timeout: timeout)
-        let (data, response) = try await fetchBoundedData(for: req, maxBytes: byteCap)
+        let (data, response) = try await BoundedHTTPDownloader.fetch(using: session, request: req, maxBytes: byteCap)
         return HTTPFetchResult(data: data, response: response, resolvedURL: response.url ?? url)
     }
 
-    func fetchBoundedData(for request: URLRequest, maxBytes: Int64) async throws -> (Data, URLResponse) {
-        let (bytes, response) = try await session.bytes(for: request)
-        if let http = response as? HTTPURLResponse,
-           http.expectedContentLength > 0,
-           http.expectedContentLength > maxBytes {
-            throw URLError(.dataLengthExceedsMaximum)
-        }
-        var buffer = Data()
-        if let http = response as? HTTPURLResponse, http.expectedContentLength > 0 {
-            buffer.reserveCapacity(Int(min(http.expectedContentLength, 1_048_576)))
-        }
-        for try await byte in bytes {
-            buffer.append(byte)
-            if Int64(buffer.count) > maxBytes {
-                throw URLError(.dataLengthExceedsMaximum)
-            }
-        }
-        return (buffer, response)
-    }
-
-    func makeRequest(url: URL, settings: DownloadSettings, timeout: TimeInterval, method: String = "GET") -> URLRequest {
+    nonisolated func makeRequest(url: URL, settings: DownloadSettings, timeout: TimeInterval, method: String = "GET") -> URLRequest {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue(
@@ -256,23 +237,35 @@ public actor ArticleArchiver {
             || localized.cleanHTML.contains("<img")
             || localized.cleanHTML.contains("<video")
         let capture = await captureWebArchiveIfNeeded(url: url, storyID: storyID, plainText: effectivePlainText, settings: settings)
-        guard hasUsableReaderBody || capture.filename != nil else { return (nil, .failed) }
+        let canSaveWebFallback = data.count >= 64
+        guard hasUsableReaderBody || capture.filename != nil || canSaveWebFallback else { return (nil, .failed) }
 
         let readerData = Data(localized.cleanHTML.utf8)
         let readerFilename: String? = hasUsableReaderBody
             ? (try await fileStore.writeFile(readerData, storyID: storyID, filename: "reader.html")).lastPathComponent
             : nil
+
+        var effectiveWebFilename = capture.filename
+        var effectiveWebBytes = capture.bytes
+        if effectiveWebFilename == nil, canSaveWebFallback {
+            if let fallbackURL = try? await fileStore.writeFile(data, storyID: storyID, filename: "web_fallback.html") {
+                effectiveWebFilename = fallbackURL.lastPathComponent
+                effectiveWebBytes = Int64(data.count)
+            }
+        }
+        guard readerFilename != nil || effectiveWebFilename != nil else { return (nil, .failed) }
+
         let wordCount = effectivePlainText.split(whereSeparator: \.isWhitespace).count
         let header = await resolveFinalHeader(rawTitle: resolvedTitle, readability: readabilityResult, plainText: effectivePlainText, settings: settings)
         let archived = ArchivedArticle(
             storyID: storyID, sourceURL: url, extractedTitle: header.title, byline: header.author,
-            excerpt: header.subtitle, readerHTMLPath: readerFilename, webArchivePath: capture.filename,
+            excerpt: header.subtitle, readerHTMLPath: readerFilename, webArchivePath: effectiveWebFilename,
             plainText: effectivePlainText, estimatedReadingMinutes: max(1, wordCount / 220),
-            byteSize: (readerFilename != nil ? Int64(readerData.count) : 0) + localized.imageBytes + capture.bytes
+            byteSize: (readerFilename != nil ? Int64(readerData.count) : 0) + localized.imageBytes + effectiveWebBytes
         )
-        let finalStatus: OfflineStatus = (readerFilename == nil && capture.filename != nil)
+        let finalStatus: OfflineStatus = (readerFilename == nil && effectiveWebFilename != nil)
             ? .webArchiveOnly
-            : capture.status
+            : (capture.filename != nil ? .webArchiveCached : .readerCached)
         return (archived, finalStatus)
     }
 }

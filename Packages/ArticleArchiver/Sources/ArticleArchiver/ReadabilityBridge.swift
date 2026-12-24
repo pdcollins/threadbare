@@ -72,8 +72,23 @@ public final class ReadabilityBridge {
                 preserveDirectVideos: preserveDirectVideos
             )
         }.value
-        let webView = try await ensureReadyWebView(with: readabilityJS)
+        do {
+            return try await runReadabilityScript(preparedHTML: preparedHTML, baseURL: baseURL, readabilityJS: readabilityJS)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Recover cleanly if the offscreen WebContent process was silently suspended/terminated.
+            resetWebView()
+            return try await runReadabilityScript(preparedHTML: preparedHTML, baseURL: baseURL, readabilityJS: readabilityJS)
+        }
+    }
 
+    private func runReadabilityScript(
+        preparedHTML: String,
+        baseURL: URL,
+        readabilityJS: String
+    ) async throws -> ReadabilityExtraction? {
+        let webView = try await ensureReadyWebView(with: readabilityJS)
         let raw = try await webView.callAsyncJavaScript(
             Self.extractScript,
             arguments: [
@@ -87,7 +102,6 @@ public final class ReadabilityBridge {
         guard let dict = raw as? [String: String], let content = dict["content"], !content.isEmpty else {
             return nil
         }
-
         return ReadabilityExtraction(
             title: dict["title"]?.isEmpty == true ? nil : dict["title"],
             byline: dict["byline"]?.isEmpty == true ? nil : dict["byline"],
@@ -161,15 +175,25 @@ private final class BlankPageLoadDelegate: NSObject, WKNavigationDelegate {
             if let finishedError { throw finishedError }
             return
         }
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            if isFinished {
-                if let finishedError { cont.resume(throwing: finishedError) } else { cont.resume() }
-                return
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                if isFinished {
+                    if let finishedError { cont.resume(throwing: finishedError) } else { cont.resume() }
+                    return
+                }
+                self.continuation = cont
+                self.timeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
+                    self?.finish(with: URLError(.timedOut))
+                }
             }
-            self.continuation = cont
-            self.timeoutTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
-                self?.finish(with: URLError(.timedOut))
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.finish(with: CancellationError())
             }
         }
     }
@@ -188,13 +212,8 @@ private final class BlankPageLoadDelegate: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish() }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(with: error) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        finish(with: error)
-    }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        finish(with: URLError(.networkConnectionLost))
-        onProcessTerminated()
-    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish(with: error) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(with: URLError(.networkConnectionLost)); onProcessTerminated() }
 }
 
 /// Reuses a single offscreen `WKWebView` + precompiled content blocker rule list for WebArchive capture
@@ -224,11 +243,7 @@ internal final class WebArchiveCaptureHost {
 
         let webView = await ensureWebView(stripTrackers: stripTrackers)
         let delegate = NavigationCompletionDelegate { [weak self] in
-            if stripTrackers {
-                self?.webViewWithBlocker = nil
-            } else {
-                self?.webViewPlain = nil
-            }
+            self?.clearCachedWebView(stripTrackers: stripTrackers)
         }
         webView.navigationDelegate = delegate
         var request = URLRequest(url: url, timeoutInterval: 15)
@@ -240,28 +255,34 @@ internal final class WebArchiveCaptureHost {
             webView.navigationDelegate = nil
             webView.loadHTMLString("", baseURL: nil)
         }
-        try await delegate.waitForLoad(timeoutSeconds: 15)
-        try Task.checkCancellation()
+        do {
+            try await delegate.waitForLoad(timeoutSeconds: 15)
+            try Task.checkCancellation()
+            return try await extractValidatedWebArchive(from: webView)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if (error as NSError).domain == WKErrorDomain { clearCachedWebView(stripTrackers: stripTrackers) }
+            throw error
+        }
+    }
 
-        // Reject blank/failed navigations so we never persist an empty `.webarchive`.
+    private func clearCachedWebView(stripTrackers: Bool) {
+        if stripTrackers { webViewWithBlocker = nil } else { webViewPlain = nil }
+    }
+
+    private func extractValidatedWebArchive(from webView: WKWebView) async throws -> Data {
         guard let loadedURL = webView.url, loadedURL.absoluteString != "about:blank" else {
             throw URLError(.cannotLoadFromNetwork)
         }
         let hasBody = (try? await webView.evaluateJavaScript(
             "Boolean(document.body && (document.body.innerText.trim().length > 0 || document.querySelectorAll('img,video,svg,canvas').length > 0))"
         ) as? Bool) ?? true
-        guard hasBody else {
-            throw URLError(.zeroByteResource)
-        }
-
+        guard hasBody else { throw URLError(.zeroByteResource) }
         let archiveData: Data = try await withCheckedThrowingContinuation { continuation in
-            webView.createWebArchiveData { result in
-                continuation.resume(with: result)
-            }
+            webView.createWebArchiveData { continuation.resume(with: $0) }
         }
-        guard archiveData.count >= 512 else {
-            throw URLError(.zeroByteResource)
-        }
+        guard archiveData.count >= 512 else { throw URLError(.zeroByteResource) }
         return archiveData
     }
 
@@ -367,11 +388,6 @@ private final class NavigationCompletionDelegate: NSObject, WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish() }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(with: error) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        finish(with: error)
-    }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        finish(with: URLError(.networkConnectionLost))
-        onProcessTerminated()
-    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { finish(with: error) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { finish(with: URLError(.networkConnectionLost)); onProcessTerminated() }
 }

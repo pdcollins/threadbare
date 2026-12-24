@@ -14,8 +14,10 @@ public extension AppContainer {
         predictivePrefetchTask?.cancel()
         predictivePrefetchTask = nil
         let targetCount = count ?? downloadSettings.storiesPerSync
-        let token = UUID()
-        pendingFlightPackToken = token
+        let runID = UUID()
+        activeFlightPackRunID = runID
+        activeBatchTrackedStoryIDs = []
+        pendingFlightPackToken = runID
         pendingFlightPackCountOverride = targetCount
         activeSyncProgress = SyncProgress(
             phase: .downloading,
@@ -38,37 +40,83 @@ public extension AppContainer {
         if submittedContinuedTask {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(600))
-                guard let self, self.pendingFlightPackToken == token else { return }
+                guard let self, self.pendingFlightPackToken == runID, self.activeFlightPackRunID == runID else { return }
                 self.pendingFlightPackToken = nil
-                self.startInAppFlightPackFallback(targetCount: targetCount)
+                self.startInAppFlightPackFallback(targetCount: targetCount, runID: runID)
             }
         } else {
             pendingFlightPackToken = nil
-            startInAppFlightPackFallback(targetCount: targetCount)
+            startInAppFlightPackFallback(targetCount: targetCount, runID: runID)
         }
     }
 
     /// Claims an in-progress user-initiated batch download when iOS launches `BGContinuedProcessingTask`.
-    func claimPendingFlightPackCountForBackgroundTask() -> Int? {
-        guard pendingFlightPackToken != nil else { return nil }
+    func claimPendingFlightPackForBackgroundTask() -> (count: Int, runID: UUID)? {
+        guard let token = pendingFlightPackToken,
+              activeFlightPackRunID == token,
+              let count = pendingFlightPackCountOverride else { return nil }
         pendingFlightPackToken = nil
-        return pendingFlightPackCountOverride
+        return (count, token)
+    }
+
+    /// Binds a `BGContinuedProcessingTask`'s Swift `Task` to `AppContainer` ONLY if no fallback task
+    /// has already taken ownership of the active run, avoiding overwriting a live fallback task.
+    func attachPendingBackgroundFlightPackTask(_ task: Task<Void, Never>) {
+        guard activeFlightPackRunID != nil else {
+            task.cancel()
+            return
+        }
+        // Only attach if the fallback task hasn't already claimed `activeFlightPackTask`.
+        if activeFlightPackTask == nil {
+            activeFlightPackTask = task
+        }
     }
 
     func cancelFlightPackDownload() {
+        let wasDownloadingPhase: Bool
+        if let phase = activeSyncProgress?.phase {
+            wasDownloadingPhase = (phase == .downloading)
+        } else {
+            wasDownloadingPhase = (activeResumeProcessingTask == nil && activeFlightPackTask != nil)
+        }
+        let taskToCancel = activeFlightPackTask
+        let resumeToCancel = activeResumeProcessingTask
+        let trackedIDs = activeBatchTrackedStoryIDs
         pendingFlightPackToken = nil
         pendingFlightPackCountOverride = nil
-        activeFlightPackTask?.cancel()
+        activeFlightPackRunID = nil
         activeFlightPackTask = nil
+        activeResumeProcessingTask = nil
+        activeBatchTrackedStoryIDs.removeAll()
         activeSyncProgress = nil
         lastActivityPhaseRank = -1
         lastActivityCompleted = 0
         stageAnimator.resetAll()
+        taskToCancel?.cancel()
+        resumeToCancel?.cancel()
         Task {
-            try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
             await activeFlightPackActivity?.end(nil, dismissalPolicy: .immediate)
             activeFlightPackActivity = nil
+            if let taskToCancel { await taskToCancel.value }
+            if let resumeToCancel { await resumeToCancel.value }
+            let cleanedIDs = (try? await repository.cleanupCancelledBatchDownloads(
+                storyIDs: trackedIDs,
+                fileStore: fileStore,
+                preserveStaged: wasDownloadingPhase
+            )) ?? []
+            for storyID in cleanedIDs {
+                ReaderWebViewPool.shared.invalidate(for: storyID, includeLiveWeb: true)
+            }
             notifyLibraryChanged()
+            scheduleWidgetReload()
+            // If the user cancelled during Phase 1 (downloading), finish formatting any posts
+            // that had ALREADY finished downloading so completed work isn't left stranded.
+            if wasDownloadingPhase, UIApplication.shared.applicationState == .active {
+                let remainingStaged = await fileStore.listStagedStoryIDs()
+                if !remainingStaged.isEmpty {
+                    await resumePendingOfflineProcessing()
+                }
+            }
         }
     }
 
@@ -76,8 +124,9 @@ public extension AppContainer {
     /// survives navigating away from the article reader and shows live progress on the feed row.
     func ensureStoryDownloadStarted(_ story: Story, force: Bool = false) {
         if !force && story.offlineStatus.isAvailableOffline { return }
-        guard inFlightStoryTasks[story.id] == nil,
-              stageAnimator.currentStage(for: story.id) == nil else { return }
+        guard inFlightStoryTasks[story.id] == nil else { return }
+        if !force && stageAnimator.currentStage(for: story.id) != nil { return }
+        if activeFlightPackRunID != nil && activeBatchTrackedStoryIDs.contains(story.id) { return }
 
         stageAnimator.reportStage(.downloading(progress: 0.18), for: story.id)
         let storyID = story.id
@@ -111,10 +160,12 @@ public extension AppContainer {
 }
 
 extension AppContainer {
-    private func startInAppFlightPackFallback(targetCount: Int) {
+    private func startInAppFlightPackFallback(targetCount: Int, runID: UUID) {
         let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "ThreadbareFlightPack") { [weak self] in
             Task { @MainActor [weak self] in
-                self?.activeFlightPackTask?.cancel()
+                if self?.activeFlightPackRunID == runID {
+                    self?.activeFlightPackTask?.cancel()
+                }
             }
         }
         activeFlightPackTask = Task.detached(priority: .utility) { [weak self] in
@@ -123,7 +174,12 @@ extension AppContainer {
                     Task { @MainActor in UIApplication.shared.endBackgroundTask(bgTaskID) }
                 }
             }
-            await self?.runFlightPackDownload(interactive: true, storyCountOverride: targetCount, onSystemProgress: nil)
+            await self?.runFlightPackDownload(
+                interactive: true,
+                storyCountOverride: targetCount,
+                runID: runID,
+                onSystemProgress: nil
+            )
         }
     }
 

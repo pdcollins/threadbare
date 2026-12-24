@@ -63,6 +63,7 @@ extension OfflineSyncCoordinator {
         var immediateCount = 0
         var downloadedCount = 0
 
+        guard !Task.isCancelled else { return ([], 0) }
         // Immediately mark all queued stories as downloading so every row in the batch shows live progress
         await onProgress?(SyncProgress(
             phase: .downloading,
@@ -75,16 +76,19 @@ extension OfflineSyncCoordinator {
         await withTaskGroup(of: QueuedDownloadOutcome.self) { group in
             var iterator = queue.makeIterator()
             for _ in 0..<5 {
-                if let next = iterator.next() {
-                    group.addTask {
-                        await self.downloadRawStoryWithLiveProgress(
-                            next, total: queue.count, settings: settings, onProgress: onProgress
-                        )
-                    }
+                guard !Task.isCancelled, let next = iterator.next() else { break }
+                group.addTask {
+                    await self.downloadRawStoryWithLiveProgress(
+                        next, total: queue.count, settings: settings, onProgress: onProgress
+                    )
                 }
             }
 
             while let outcome = await group.next() {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
                 downloadedCount += 1
                 if outcome.wasImmediate { immediateCount += 1 }
                 if let staged = outcome.stagedItem { stagedItems.append(staged) }
@@ -147,14 +151,19 @@ extension OfflineSyncCoordinator {
         var processedCount = 0
 
         for (index, item) in stagedItems.enumerated() {
+            if Task.isCancelled { return (processedCount, false) }
             guard await canContinueOfflineWork(check: canContinueProcessing) else {
-                await reportAwaitingForeground(completed: index, total: stagedItems.count, onProgress: onProgress)
-                return (processedCount, true)
+                if !Task.isCancelled {
+                    await reportAwaitingForeground(completed: index, total: stagedItems.count, onProgress: onProgress)
+                    return (processedCount, true)
+                }
+                return (processedCount, false)
             }
             let outcome = await processStagedQueueEntry(
                 StagedQueueEntryContext(item: item, index: index, total: stagedItems.count, settings: settings, allowWebArchive: allowWebArchive),
                 onProgress: onProgress
             )
+            if Task.isCancelled { return (processedCount, false) }
             if outcome == .paused {
                 await reportAwaitingForeground(completed: index, total: stagedItems.count, onProgress: onProgress)
                 return (processedCount, true)
@@ -209,57 +218,83 @@ extension OfflineSyncCoordinator {
         _ story: Story,
         settings: DownloadSettings
     ) async -> QueuedDownloadOutcome {
+        guard !Task.isCancelled else {
+            return QueuedDownloadOutcome(storyID: story.id, stagedItem: nil, wasImmediate: false, title: story.title)
+        }
         try? await repository.ensureStoryExists(story)
         try? await repository.updateOfflineStatus(storyID: story.id, status: .downloading)
+        await fetchAndSaveCommentsIfNeeded(for: story, settings: settings)
+        if Task.isCancelled { return await abortCancelledRawDownload(story) }
 
-        if settings.includeComments {
-            if let comments = try? await algolia.fetchCommentTree(
-                storyID: story.id,
-                maxComments: settings.maxCommentsPerStory,
-                allowsExpensiveNetworkAccess: !settings.wifiOnly,
-                allowsConstrainedNetworkAccess: !settings.respectLowDataMode
-            ) {
-                try? await repository.saveComments(comments, for: story.id)
+        let primary = await stagePrimaryURLIfNeeded(for: story, settings: settings)
+        if Task.isCancelled {
+            if primary.hasStaged || primary.immediatePDF {
+                let stagedItem = primary.hasStaged
+                    ? StagedStoryItem(story: story, hasStagedPrimary: true, stagedEmbeddedLinks: [])
+                    : nil
+                return QueuedDownloadOutcome(storyID: story.id, stagedItem: stagedItem, wasImmediate: primary.immediatePDF, title: story.title)
             }
-        }
-
-        var hasStagedPrimary = false
-        var immediatePDF = false
-
-        if let articleURL = story.url {
-            do {
-                let outcome = try await archiver.fetchRawURL(
-                    articleURL, storyID: story.id, fallbackTitle: story.title, settings: settings
-                )
-                switch outcome {
-                case .stagedHTML:
-                    hasStagedPrimary = true
-                    try? await repository.updateOfflineStatus(storyID: story.id, status: .stagedPendingProcessing)
-                case .immediateArchive(let archive, let status):
-                    try? await repository.saveArchive(archive, status: status)
-                    await onStoryArchived?(story, archive)
-                    immediatePDF = true
-                case .unavailable(let status):
-                    try? await repository.updateOfflineStatus(storyID: story.id, status: status)
-                }
-            } catch is CancellationError {
-                try? await repository.updateOfflineStatus(storyID: story.id, status: .notDownloaded)
-            } catch {
-                let nextStatus: OfflineStatus = Task.isCancelled ? .notDownloaded : .failed
-                try? await repository.updateOfflineStatus(storyID: story.id, status: nextStatus)
-            }
+            return await abortCancelledRawDownload(story)
         }
 
         let stagedEmbedded = await downloadRawEmbeddedLinks(for: story, settings: settings)
-        if !hasStagedPrimary && !immediatePDF && story.url == nil && stagedEmbedded.isEmpty {
+        if !primary.hasStaged && !primary.immediatePDF && story.url == nil && stagedEmbedded.isEmpty {
             try? await repository.updateOfflineStatus(storyID: story.id, status: .readerCached)
             return QueuedDownloadOutcome(storyID: story.id, stagedItem: nil, wasImmediate: true, title: story.title)
         }
 
-        let item = (hasStagedPrimary || !stagedEmbedded.isEmpty)
-            ? StagedStoryItem(story: story, hasStagedPrimary: hasStagedPrimary, stagedEmbeddedLinks: stagedEmbedded)
+        let item = (primary.hasStaged || !stagedEmbedded.isEmpty)
+            ? StagedStoryItem(story: story, hasStagedPrimary: primary.hasStaged, stagedEmbeddedLinks: stagedEmbedded)
             : nil
-        return QueuedDownloadOutcome(storyID: story.id, stagedItem: item, wasImmediate: immediatePDF, title: story.title)
+        return QueuedDownloadOutcome(storyID: story.id, stagedItem: item, wasImmediate: primary.immediatePDF, title: story.title)
+    }
+
+    private func fetchAndSaveCommentsIfNeeded(for story: Story, settings: DownloadSettings) async {
+        guard settings.includeComments, !Task.isCancelled else { return }
+        if let comments = try? await algolia.fetchCommentTree(
+            storyID: story.id,
+            maxComments: settings.maxCommentsPerStory,
+            allowsExpensiveNetworkAccess: !settings.wifiOnly,
+            allowsConstrainedNetworkAccess: !settings.respectLowDataMode
+        ), !Task.isCancelled {
+            try? await repository.saveComments(comments, for: story.id)
+        }
+    }
+
+    private func abortCancelledRawDownload(_ story: Story) async -> QueuedDownloadOutcome {
+        try? await fileStore.removeArchive(for: story.id)
+        try? await repository.updateOfflineStatus(storyID: story.id, status: .notDownloaded)
+        return QueuedDownloadOutcome(storyID: story.id, stagedItem: nil, wasImmediate: false, title: story.title)
+    }
+
+    private func stagePrimaryURLIfNeeded(
+        for story: Story,
+        settings: DownloadSettings
+    ) async -> (hasStaged: Bool, immediatePDF: Bool) {
+        guard let articleURL = story.url else { return (false, false) }
+        do {
+            let outcome = try await archiver.fetchRawURL(
+                articleURL, storyID: story.id, fallbackTitle: story.title, settings: settings
+            )
+            guard !Task.isCancelled else { return (false, false) }
+            switch outcome {
+            case .stagedHTML:
+                try? await repository.updateOfflineStatus(storyID: story.id, status: .stagedPendingProcessing)
+                return (true, false)
+            case .immediateArchive(let archive, let status):
+                try? await repository.saveArchive(archive, status: status)
+                await onStoryArchived?(story, archive)
+                return (false, true)
+            case .unavailable(let status):
+                try? await repository.updateOfflineStatus(storyID: story.id, status: status)
+                return (false, false)
+            }
+        } catch {
+            if !Task.isCancelled {
+                try? await repository.updateOfflineStatus(storyID: story.id, status: .failed)
+            }
+            return (false, false)
+        }
     }
 
     func downloadRawEmbeddedLinks(

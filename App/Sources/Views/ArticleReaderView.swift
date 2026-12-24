@@ -161,16 +161,15 @@ struct ArticleReaderView: View {
         ZStack(alignment: .bottom) {
             if showLiveWeb, let articleURL = story.url {
                 let offlineWebContent: OfflineHTMLWebView.Content? = {
-                    guard !container.isOnline else { return nil }
-                    if let stagedRawURL {
-                        return .stagedRawHTML(fileURL: stagedRawURL, originalURL: articleURL)
-                    }
                     if let resolvedArchive, let waURL = Self.existingWebArchiveURL(for: resolvedArchive, in: dir) {
                         return .webArchive(
                             fileURL: waURL,
                             originalURL: resolvedArchive.sourceURL,
                             revision: resolvedArchive.archivedAt.timeIntervalSince1970
                         )
+                    }
+                    if let stagedRawURL {
+                        return .stagedRawHTML(fileURL: stagedRawURL, originalURL: articleURL)
                     }
                     return nil
                 }()

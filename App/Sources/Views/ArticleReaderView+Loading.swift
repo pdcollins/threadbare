@@ -79,13 +79,20 @@ extension ArticleReaderView {
     }
 
     func resolveMissingArchive(targetStoryID: Int) async {
-        if archive == nil, await container.archiver.hasStagedRawPayload(storyID: targetStoryID) {
+        var didAttemptStagedProcessing = false
+        if archive == nil, container.archiver.hasStagedRawPayload(storyID: targetStoryID) {
+            didAttemptStagedProcessing = true
             isProcessingStaged = true
             defer { isProcessingStaged = false }
-            if let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(story, settings: container.downloadSettings) {
+            var interactiveSettings = container.downloadSettings
+            interactiveSettings.wifiOnly = false
+            interactiveSettings.respectLowDataMode = false
+            if let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(story, settings: interactiveSettings) {
                 guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
                 currentStatus = offlineStatus
-                archive = try? await container.repository.fetchArchive(storyID: targetStoryID)
+                let fetched = try? await container.repository.fetchArchive(storyID: targetStoryID)
+                let dir = container.fileStore.storyDirectoryURL(for: targetStoryID)
+                archive = Self.archiveHasLocalFile(fetched, in: dir, allowPlainTextFallback: !container.isOnline) ? fetched : nil
                 selectDefaultViewMode(for: archive)
                 container.notifyLibraryChanged()
             }
@@ -96,7 +103,16 @@ extension ArticleReaderView {
                 archive = freshlyCached; selectDefaultViewMode(for: freshlyCached)
             }
         }
-        if archive == nil, story.url != nil { await downloadOnDemand() } else if !embeddedLinks.isEmpty { await prefetchMissingEmbeddedLinks() }
+        if archive == nil, story.url != nil {
+            // Avoid immediately re-downloading if we just processed a staged payload or the site is known paywalled.
+            let alreadyResolvedUnavailable = didAttemptStagedProcessing
+                && (currentStatus == .failed || currentStatus == .commentsOnlyPaywalled)
+            if !alreadyResolvedUnavailable {
+                await downloadOnDemand()
+            }
+        } else if !embeddedLinks.isEmpty {
+            await prefetchMissingEmbeddedLinks()
+        }
     }
 
     func reloadCachedArchiveIfAvailable() {
@@ -140,6 +156,13 @@ extension ArticleReaderView {
         isDownloading = true; downloadFailedOffline = false
         defer { if activeStoryBox.currentID == targetStoryID { isDownloading = false } }
 
+        // If an active batch download already owns this story, don't overwrite its status to `.failed`.
+        if container.inFlightStoryTasks[targetStoryID] == nil,
+           container.activeFlightPackRunID != nil,
+           container.activeBatchTrackedStoryIDs.contains(targetStoryID) {
+            return
+        }
+
         ReaderWebViewPool.shared.invalidate(for: targetStoryID)
         container.ensureStoryDownloadStarted(story, force: true)
         if let inFlight = container.inFlightStoryTasks[targetStoryID] { await inFlight.value }
@@ -154,7 +177,8 @@ extension ArticleReaderView {
         selectDefaultViewMode(for: archive)
         if archive == nil {
             if !container.isOnline { downloadFailedOffline = true }
-            if currentStatus != .failed && currentStatus != .commentsOnlyPaywalled {
+            let isStillInProgress = currentStatus == .downloading || currentStatus == .stagedPendingProcessing
+            if !isStillInProgress && currentStatus != .failed && currentStatus != .commentsOnlyPaywalled {
                 currentStatus = .failed
                 try? await container.repository.ensureStoryExists(story)
                 try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: .failed)

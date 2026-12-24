@@ -21,15 +21,19 @@ extension OfflineSyncCoordinator {
         var paused = false
 
         for (index, storyID) in stagedIDs.enumerated() {
+            if Task.isCancelled { break }
             guard await canContinueOfflineWork(check: canContinueProcessing) else {
-                paused = true
-                await reportAwaitingForeground(completed: index, total: total, onProgress: onProgress)
+                if !Task.isCancelled {
+                    paused = true
+                    await reportAwaitingForeground(completed: index, total: total, onProgress: onProgress)
+                }
                 break
             }
             let outcome = await processPendingStagedID(
                 PendingStagedRequest(storyID: storyID, index: index, total: total, settings: settings, allowWeb: allowWeb),
                 onProgress: onProgress
             )
+            if Task.isCancelled { break }
             if outcome == .paused {
                 paused = true
                 await reportAwaitingForeground(completed: index, total: total, onProgress: onProgress)
@@ -37,6 +41,7 @@ extension OfflineSyncCoordinator {
             }
             if outcome == .succeeded { finished += 1 }
         }
+        guard !Task.isCancelled else { return finished }
         try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
         if !paused {
             await onProgress?(SyncProgress(phase: .complete, completed: total, total: total, currentTitle: "Complete"))
@@ -70,12 +75,15 @@ extension OfflineSyncCoordinator {
         let (stagedItems, immediateCount) = await downloadPhaseConcurrently(
             queue: queue, settings: settings, onProgress: onProgress
         )
-        let canProcess: Bool
-        if downloadOnly {
-            canProcess = false
-        } else {
-            canProcess = await canContinueOfflineWork(check: canContinueProcessing)
+        if Task.isCancelled {
+            // Preserve any completed Phase 1 staged downloads on disk (e.g., if iOS expired
+            // a background task); explicit user cancellation handles partial cleanup in AppContainer.
+            try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
+            return immediateCount
         }
+        let canProcess = !downloadOnly
+            ? await canContinueOfflineWork(check: canContinueProcessing)
+            : false
         guard canProcess else {
             await reportDownloadOnlyFinish(stagedCount: stagedItems.count, queueCount: queue.count, onProgress: onProgress)
             try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
@@ -87,16 +95,16 @@ extension OfflineSyncCoordinator {
             canContinueProcessing: canContinueProcessing, onProgress: onProgress
         )
         var extraDrained = 0
-        if !pausedInBackground, await canContinueOfflineWork(check: canContinueProcessing) {
-            let remainingStaged = await fileStore.listStagedStoryIDs()
-            if !remainingStaged.isEmpty {
+        if !Task.isCancelled, !pausedInBackground, await canContinueOfflineWork(check: canContinueProcessing) {
+            if !(await fileStore.listStagedStoryIDs()).isEmpty {
                 extraDrained = await processAllPendingStagedOffline(
-                    settings: settings,
-                    allowOnlineWebArchive: true,
-                    canContinueProcessing: canContinueProcessing,
-                    onProgress: onProgress
+                    settings: settings, allowOnlineWebArchive: true,
+                    canContinueProcessing: canContinueProcessing, onProgress: onProgress
                 )
             }
+        }
+        if Task.isCancelled {
+            return immediateCount + processedCount + extraDrained
         }
         try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
         if !pausedInBackground && extraDrained == 0 {
