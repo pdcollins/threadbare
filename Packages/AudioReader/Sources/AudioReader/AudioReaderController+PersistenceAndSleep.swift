@@ -264,7 +264,7 @@ public extension AudioReaderController {
         UserDefaults.standard.set(encoded, forKey: savedPositionsKey)
     }
 
-    private static let persistenceQueue = DispatchQueue(label: "com.threadbare.audio.persistence", qos: .utility)
+    nonisolated private static let persistenceQueue = DispatchQueue(label: "com.threadbare.audio.persistence", qos: .utility)
 
     private static var persistenceDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first

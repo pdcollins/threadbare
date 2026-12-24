@@ -122,7 +122,7 @@ public final class ReadabilityBridge {
             self.loadDelegate = delegate
 
             webView.loadHTMLString("<!doctype html><html><head></head><body></body></html>", baseURL: nil)
-            try await delegate.waitUntilFinished(timeoutSeconds: 10)
+            try await delegate.waitUntilFinished(timeoutSeconds: 30)
             return webView
         }
         self.readyTask = task
@@ -148,6 +148,8 @@ public final class ReadabilityBridge {
 private final class BlankPageLoadDelegate: NSObject, WKNavigationDelegate {
     private var continuation: CheckedContinuation<Void, Error>?
     private var timeoutTask: Task<Void, Never>?
+    private var isFinished = false
+    private var finishedError: Error?
     private let onProcessTerminated: () -> Void
 
     init(onProcessTerminated: @escaping () -> Void) {
@@ -155,7 +157,15 @@ private final class BlankPageLoadDelegate: NSObject, WKNavigationDelegate {
     }
 
     func waitUntilFinished(timeoutSeconds: UInt64) async throws {
-        try await withCheckedThrowingContinuation { cont in
+        if isFinished {
+            if let finishedError { throw finishedError }
+            return
+        }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            if isFinished {
+                if let finishedError { cont.resume(throwing: finishedError) } else { cont.resume() }
+                return
+            }
             self.continuation = cont
             self.timeoutTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
@@ -167,6 +177,10 @@ private final class BlankPageLoadDelegate: NSObject, WKNavigationDelegate {
     private func finish(with error: Error? = nil) {
         timeoutTask?.cancel()
         timeoutTask = nil
+        if !isFinished {
+            isFinished = true
+            finishedError = error
+        }
         guard let pending = continuation else { return }
         continuation = nil
         if let error { pending.resume(throwing: error) } else { pending.resume() }
