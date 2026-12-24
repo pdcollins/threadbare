@@ -10,7 +10,6 @@ enum CommentsPaneSide: String, CaseIterable, Identifiable {
 
 /// Collapsible Hacker News discussion view with:
 /// - Persisted collapsed state in SQLite & hidden reply counts
-/// - "Collapse Thread from Any Reply"
 /// - Quoted-text styling, selectable text, & compact timestamps
 /// - Online Refresh button in a spacious header bar
 /// - Custom VoiceOver "Top-Level Comments" rotor & explicit reply-depth/age labels
