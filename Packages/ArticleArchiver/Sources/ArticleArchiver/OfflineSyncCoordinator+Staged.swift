@@ -160,6 +160,23 @@ extension OfflineSyncCoordinator {
         if settings.respectLowDataMode && snapshot.isConstrained { return false }
         return true
     }
+
+    func processStagedEmbeddedLinks(
+        _ links: [(syntheticID: Int, url: URL)],
+        settings: DownloadSettings
+    ) async -> Bool {
+        for link in links {
+            if Task.isCancelled { return false }
+            if let (archive, status) = try? await archiver.processStagedArticleOffline(
+                storyID: link.syntheticID, settings: settings, allowOnlineWebArchive: false
+            ), let archive, status.isAvailableOffline {
+                try? await repository.saveEmbeddedLinkArchive(
+                    syntheticID: link.syntheticID, url: link.url, archive: archive, status: status
+                )
+            }
+        }
+        return true
+    }
 }
 
 private extension OfflineSyncCoordinator {

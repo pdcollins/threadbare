@@ -36,14 +36,15 @@ private func makeCKError(_ code: CKError.Code, userInfo: [String: Any] = [:]) ->
         maxAttempts: 3,
         retryDelay: { attempt in
             recordedDelays.append(attempt)
+        },
+        operation: {
+            attempts += 1
+            if attempts < 3 {
+                throw makeCKError(.serverRecordChanged)
+            }
+            return "synced"
         }
-    ) {
-        attempts += 1
-        if attempts < 3 {
-            throw makeCKError(.serverRecordChanged)
-        }
-        return "synced"
-    }
+    )
     #expect(result == "synced")
     #expect(attempts == 3)
     #expect(recordedDelays == [1, 2])
@@ -53,11 +54,12 @@ private func makeCKError(_ code: CKError.Code, userInfo: [String: Any] = [:]) ->
     await #expect(throws: CKError.self) {
         try await PrivateCloudSyncManager.withConflictRetry(
             maxAttempts: 3,
-            retryDelay: { _ in }
-        ) {
-            nonConflictAttempts += 1
-            throw makeCKError(.networkUnavailable)
-        }
+            retryDelay: { _ in },
+            operation: {
+                nonConflictAttempts += 1
+                throw makeCKError(.networkUnavailable)
+            }
+        )
     }
     #expect(nonConflictAttempts == 1)
 
@@ -66,11 +68,12 @@ private func makeCKError(_ code: CKError.Code, userInfo: [String: Any] = [:]) ->
     await #expect(throws: CKError.self) {
         try await PrivateCloudSyncManager.withConflictRetry(
             maxAttempts: 3,
-            retryDelay: { _ in }
-        ) {
-            exhaustedAttempts += 1
-            throw makeCKError(.serverRecordChanged)
-        }
+            retryDelay: { _ in },
+            operation: {
+                exhaustedAttempts += 1
+                throw makeCKError(.serverRecordChanged)
+            }
+        )
     }
     #expect(exhaustedAttempts == 3)
 }
@@ -176,4 +179,20 @@ private func makeCKError(_ code: CKError.Code, userInfo: [String: Any] = [:]) ->
     }
     try await followUpTask.value
     #expect(runs == 2)
+}
+
+@Test func syncTombstonesMergeAndPrune() {
+    let now = Date.now
+    let stale = Date(timeIntervalSinceNow: -45 * 86_400)
+    var local = SyncTombstones(unbookmarkedIDs: [601: now, 999: stale], unmutedDomains: ["spam.test": now])
+    let remote = SyncTombstones(unbookmarkedIDs: [602: now], deletedHighlightIDs: ["abc": now])
+    var merged = local.merged(with: remote)
+    merged.prune(olderThan: Date(timeIntervalSinceNow: -30 * 86_400))
+    #expect(merged.unbookmarkedIDs[601] != nil)
+    #expect(merged.unbookmarkedIDs[602] != nil)
+    #expect(merged.unbookmarkedIDs[999] == nil)
+    #expect(merged.deletedHighlightIDs["abc"] != nil)
+    #expect(merged.unmutedDomains["spam.test"] != nil)
+    local.prune(olderThan: Date(timeIntervalSinceNow: -30 * 86_400))
+    #expect(local.unbookmarkedIDs[999] == nil)
 }

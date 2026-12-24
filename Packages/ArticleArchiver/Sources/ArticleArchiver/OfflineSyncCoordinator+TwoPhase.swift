@@ -342,17 +342,8 @@ extension OfflineSyncCoordinator {
         settings: DownloadSettings,
         allowWebArchive: Bool
     ) async -> StagedProcessOutcome {
-        var cachedEmbedded = 0
-        for link in item.stagedEmbeddedLinks {
-            if Task.isCancelled { return .paused }
-            if let (archive, status) = try? await archiver.processStagedArticleOffline(
-                storyID: link.syntheticID, settings: settings, allowOnlineWebArchive: false
-            ), let archive, status.isAvailableOffline {
-                try? await repository.saveEmbeddedLinkArchive(
-                    syntheticID: link.syntheticID, url: link.url, archive: archive, status: status
-                )
-                cachedEmbedded += 1
-            }
+        guard await processStagedEmbeddedLinks(item.stagedEmbeddedLinks, settings: settings) else {
+            return .paused
         }
 
         if item.hasStagedPrimary {

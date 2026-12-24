@@ -12,23 +12,11 @@ public extension AppContainer {
     func startListening(to story: Story) {
         let dir = fileStore.storyDirectoryURL(for: story.id)
         if let cached = repository.fetchArchiveSync(storyID: story.id) {
-            audioReader.playNow(
-                storyID: story.id,
-                storyTitle: story.title,
-                plainText: cached.plainText,
-                sourceDomain: story.domain,
-                artworkDirectory: dir
-            )
+            audioReader.playNow(storyID: story.id, storyTitle: story.title, plainText: cached.plainText, sourceDomain: story.domain, artworkDirectory: dir)
             return
         }
         if let selfText = story.textHTML, !selfText.isEmpty, story.url == nil {
-            audioReader.playNow(
-                storyID: story.id,
-                storyTitle: story.title,
-                plainText: selfText,
-                sourceDomain: story.domain,
-                artworkDirectory: dir
-            )
+            audioReader.playNow(storyID: story.id, storyTitle: story.title, plainText: selfText, sourceDomain: story.domain, artworkDirectory: dir)
             return
         }
         if !isOnline {
@@ -60,23 +48,11 @@ public extension AppContainer {
     func enqueueForListening(_ story: Story) {
         let dir = fileStore.storyDirectoryURL(for: story.id)
         if let cached = repository.fetchArchiveSync(storyID: story.id) {
-            audioReader.enqueue(
-                storyID: story.id,
-                storyTitle: story.title,
-                plainText: cached.plainText,
-                sourceDomain: story.domain,
-                artworkDirectory: dir
-            )
+            audioReader.enqueue(storyID: story.id, storyTitle: story.title, plainText: cached.plainText, sourceDomain: story.domain, artworkDirectory: dir)
             return
         }
         if let selfText = story.textHTML, !selfText.isEmpty, story.url == nil {
-            audioReader.enqueue(
-                storyID: story.id,
-                storyTitle: story.title,
-                plainText: selfText,
-                sourceDomain: story.domain,
-                artworkDirectory: dir
-            )
+            audioReader.enqueue(storyID: story.id, storyTitle: story.title, plainText: selfText, sourceDomain: story.domain, artworkDirectory: dir)
             return
         }
         if !isOnline {

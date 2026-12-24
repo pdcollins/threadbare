@@ -159,6 +159,51 @@ public extension StoryRepository {
         return downloadedIDs.count
     }
 
+    /// Updates `offlineStatus` ONLY when no archive row already exists for `storyID`.
+    /// If an archive row already exists (e.g. another concurrent task finished archiving first),
+    /// heals `stories.offlineStatus` to match that archive and returns the preserved status.
+    @discardableResult
+    func updateOfflineStatusIfUnarchived(storyID: Int, status: OfflineStatus) async throws -> OfflineStatus {
+        try await database.dbPool.write { dbConn in
+            if let row = try Row.fetchOne(
+                dbConn,
+                sql: "SELECT readerHTMLPath, webArchivePath, pdfPath FROM archives WHERE storyID = ?",
+                arguments: [storyID]
+            ) {
+                let preserved = Self.resolvedArchiveStatus(
+                    pdfPath: row["pdfPath"],
+                    readerHTMLPath: row["readerHTMLPath"],
+                    webArchivePath: row["webArchivePath"]
+                )
+                try dbConn.execute(
+                    sql: "UPDATE stories SET offlineStatus = ? WHERE id = ?",
+                    arguments: [preserved.rawValue, storyID]
+                )
+                return preserved
+            }
+            try dbConn.execute(
+                sql: "UPDATE stories SET offlineStatus = ? WHERE id = ?",
+                arguments: [status.rawValue, storyID]
+            )
+            return status
+        }
+    }
+
+    static func resolvedArchiveStatus(
+        pdfPath: String?,
+        readerHTMLPath: String?,
+        webArchivePath: String?
+    ) -> OfflineStatus {
+        if pdfPath != nil {
+            return .pdfCached
+        } else if readerHTMLPath != nil {
+            return webArchivePath != nil ? .webArchiveCached : .readerCached
+        } else if webArchivePath != nil {
+            return .webArchiveOnly
+        }
+        return .readerCached
+    }
+
     /// Clears any stale `.downloading` rows left behind after a crash or cancelled sync,
     /// promoting any row that already has a staged `raw_manifest.json` on disk to `.stagedPendingProcessing`
     /// and healing any story that already has a valid row in `archives` back to its true archived status.

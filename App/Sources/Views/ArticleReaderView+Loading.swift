@@ -83,35 +83,11 @@ extension ArticleReaderView {
     }
 
     func resolveMissingArchive(targetStoryID: Int) async {
-        if archive == nil, let inFlight = container.inFlightStoryTasks[targetStoryID] {
-            await inFlight.value
-            guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
-            let fetched = try? await container.repository.fetchArchive(storyID: targetStoryID)
-            let dir = container.fileStore.storyDirectoryURL(for: targetStoryID)
-            if let fetched, Self.archiveHasLocalFile(fetched, in: dir, allowPlainTextFallback: !container.isOnline) {
-                archive = fetched
-                selectDefaultViewMode(for: fetched)
-                await syncLoadedStoryStatus(validArchive: fetched, targetStoryID: targetStoryID)
-            }
-        }
-        var didAttemptStagedProcessing = false
-        if archive == nil, container.archiver.hasStagedRawPayload(storyID: targetStoryID) {
-            didAttemptStagedProcessing = true
-            isProcessingStaged = true
-            defer { isProcessingStaged = false }
-            var interactiveSettings = container.downloadSettings
-            interactiveSettings.wifiOnly = false
-            interactiveSettings.respectLowDataMode = false
-            if let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(story, settings: interactiveSettings) {
-                guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
-                currentStatus = offlineStatus
-                let fetched = try? await container.repository.fetchArchive(storyID: targetStoryID)
-                let dir = container.fileStore.storyDirectoryURL(for: targetStoryID)
-                archive = Self.archiveHasLocalFile(fetched, in: dir, allowPlainTextFallback: !container.isOnline) ? fetched : nil
-                selectDefaultViewMode(for: archive)
-                container.notifyLibraryChanged()
-            }
-        }
+        guard await awaitInFlightArchiveIfNeeded(targetStoryID: targetStoryID) else { return }
+        let stagedResult = await processStagedPayloadIfNeeded(targetStoryID: targetStoryID)
+        guard stagedResult.shouldContinue else { return }
+        let didAttemptStagedProcessing = stagedResult.didAttempt
+
         if archive == nil, let freshlyCached = try? await container.repository.fetchArchive(storyID: targetStoryID) {
             guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
             if Self.archiveHasLocalFile(freshlyCached, in: container.fileStore.storyDirectoryURL(for: targetStoryID), allowPlainTextFallback: !container.isOnline) {
@@ -128,6 +104,41 @@ extension ArticleReaderView {
         } else if !embeddedLinks.isEmpty {
             await prefetchMissingEmbeddedLinks()
         }
+    }
+
+    private func awaitInFlightArchiveIfNeeded(targetStoryID: Int) async -> Bool {
+        guard archive == nil, let inFlight = container.inFlightStoryTasks[targetStoryID] else { return true }
+        await inFlight.value
+        guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return false }
+        let fetched = try? await container.repository.fetchArchive(storyID: targetStoryID)
+        let dir = container.fileStore.storyDirectoryURL(for: targetStoryID)
+        if let fetched, Self.archiveHasLocalFile(fetched, in: dir, allowPlainTextFallback: !container.isOnline) {
+            archive = fetched
+            selectDefaultViewMode(for: fetched)
+            await syncLoadedStoryStatus(validArchive: fetched, targetStoryID: targetStoryID)
+        }
+        return true
+    }
+
+    private func processStagedPayloadIfNeeded(targetStoryID: Int) async -> (didAttempt: Bool, shouldContinue: Bool) {
+        guard archive == nil, container.archiver.hasStagedRawPayload(storyID: targetStoryID) else {
+            return (false, true)
+        }
+        isProcessingStaged = true
+        defer { isProcessingStaged = false }
+        var interactiveSettings = container.downloadSettings
+        interactiveSettings.wifiOnly = false
+        interactiveSettings.respectLowDataMode = false
+        if let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(story, settings: interactiveSettings) {
+            guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return (true, false) }
+            currentStatus = offlineStatus
+            let fetched = try? await container.repository.fetchArchive(storyID: targetStoryID)
+            let dir = container.fileStore.storyDirectoryURL(for: targetStoryID)
+            archive = Self.archiveHasLocalFile(fetched, in: dir, allowPlainTextFallback: !container.isOnline) ? fetched : nil
+            selectDefaultViewMode(for: archive)
+            container.notifyLibraryChanged()
+        }
+        return (true, true)
     }
 
     func reloadCachedArchiveIfAvailable() {

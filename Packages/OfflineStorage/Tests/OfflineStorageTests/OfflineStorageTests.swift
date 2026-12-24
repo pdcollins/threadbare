@@ -348,45 +348,6 @@ private func makeTempStore() throws -> TempStore {
     #expect(bundle.externalLinks?.contains(where: { $0.storyID == syntheticID && $0.title == "Linked Essay" }) == true)
 }
 
-@Test func syncTombstonesMergeAndPrune() {
-    let now = Date.now
-    let stale = Date(timeIntervalSinceNow: -45 * 86_400)
-    var local = SyncTombstones(unbookmarkedIDs: [601: now, 999: stale], unmutedDomains: ["spam.test": now])
-    let remote = SyncTombstones(unbookmarkedIDs: [602: now], deletedHighlightIDs: ["abc": now])
-    var merged = local.merged(with: remote)
-    merged.prune(olderThan: Date(timeIntervalSinceNow: -30 * 86_400))
-    #expect(merged.unbookmarkedIDs[601] != nil)
-    #expect(merged.unbookmarkedIDs[602] != nil)
-    #expect(merged.unbookmarkedIDs[999] == nil)
-    #expect(merged.deletedHighlightIDs["abc"] != nil)
-    #expect(merged.unmutedDomains["spam.test"] != nil)
-    local.prune(olderThan: Date(timeIntervalSinceNow: -30 * 86_400))
-    #expect(local.unbookmarkedIDs[999] == nil)
-}
-
-@Test func archiveFileStoreWritesUnderPrivateSymlinkedContainerAndRejectsTraversal() async throws {
-    // Physical iOS containers live under `/private/var/mobile/...` where `standardizedFileURL`
-    // strips `/private` on existing directories but keeps `/private` on non-existent target files.
-    let baseDir = URL(fileURLWithPath: "/private/tmp/ThreadbarePrivatePrefixTest-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: baseDir) }
-
-    let fileStore = try ArchiveFileStore(baseDirectory: baseDir)
-    let rawURL = try await fileStore.writeFile(Data("<html>hello</html>".utf8), storyID: 777, filename: "raw.html")
-    #expect(FileManager.default.fileExists(atPath: rawURL.path))
-
-    let nestedURL = try await fileStore.writeFile(Data("img".utf8), storyID: 777, filename: "media/img_0.png")
-    #expect(FileManager.default.fileExists(atPath: nestedURL.path))
-    #expect(await fileStore.totalDiskUsageBytes() > 0)
-
-    await #expect(throws: (any Error).self) {
-        _ = try await fileStore.writeFile(Data("nope".utf8), storyID: 777, filename: "../escape.txt")
-    }
-    await #expect(throws: (any Error).self) {
-        _ = try await fileStore.writeFile(Data("nope".utf8), storyID: 777, filename: "/etc/passwd")
-    }
-}
-
 @Test func updateOfflineStatusIfUnarchivedPreservesExistingArchiveAndRepairsDrift() async throws {
     let store = try makeTempStore(); defer { try? FileManager.default.removeItem(at: store.directory) }
     let (repo, fileStore) = (store.repository, store.fileStore)

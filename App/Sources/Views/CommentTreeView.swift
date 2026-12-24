@@ -157,11 +157,8 @@ struct CommentTreeView: View {
             if canSwapSide, let onSwapSide {
                 Button(action: onSwapSide) {
                     Image(systemName: commentsSide == .leading ? "sidebar.right" : "sidebar.left")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 36, height: 36)
-                        .background(Color(.tertiarySystemFill), in: Circle())
-                        .contentShape(Circle())
+                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
+                        .frame(width: 36, height: 36).background(Color(.tertiarySystemFill), in: Circle()).contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(commentsSide == .leading ? "Move comments to right side" : "Move comments to left side")
@@ -170,11 +167,8 @@ struct CommentTreeView: View {
             if !topLevelComments.isEmpty {
                 Button { toggleCollapseAllTopLevel() } label: {
                     Image(systemName: allTopLevelCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 36, height: 36)
-                        .background(Color(.tertiarySystemFill), in: Circle())
-                        .contentShape(Circle())
+                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
+                        .frame(width: 36, height: 36).background(Color(.tertiarySystemFill), in: Circle()).contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(allTopLevelCollapsed ? "Expand all threads" : "Collapse all threads")
@@ -185,14 +179,10 @@ struct CommentTreeView: View {
                     Button(action: onAddToQueue) { Label("Add to Queue", systemImage: "text.badge.plus") }
                 } label: {
                     Image(systemName: "headphones")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(comments.isEmpty ? .tertiary : .primary)
-                        .frame(width: 36, height: 36)
-                        .background(Color(.tertiarySystemFill), in: Circle())
-                        .contentShape(Circle())
+                        .font(.system(size: 15, weight: .semibold)).foregroundStyle(comments.isEmpty ? .tertiary : .primary)
+                        .frame(width: 36, height: 36).background(Color(.tertiarySystemFill), in: Circle()).contentShape(Circle())
                 }
-                .disabled(comments.isEmpty)
-                .accessibilityLabel("Listen to comments")
+                .disabled(comments.isEmpty).accessibilityLabel("Listen to comments")
             }
             if let onRefresh {
                 Button(action: onRefresh) {
@@ -202,12 +192,9 @@ struct CommentTreeView: View {
                         }
                     }
                     .foregroundStyle(container.isOnline ? .primary : .tertiary)
-                    .frame(width: 36, height: 36)
-                    .background(Color(.tertiarySystemFill), in: Circle())
-                    .contentShape(Circle())
+                    .frame(width: 36, height: 36).background(Color(.tertiarySystemFill), in: Circle()).contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .disabled(!container.isOnline || isRefreshing)
+                .buttonStyle(.plain).disabled(!container.isOnline || isRefreshing)
                 .accessibilityLabel(container.isOnline ? "Refresh comments" : "Refresh comments unavailable offline")
             }
             if let onClose {
