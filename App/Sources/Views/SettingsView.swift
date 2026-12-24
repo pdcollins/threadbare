@@ -333,7 +333,21 @@ private extension SettingsView {
                 }
             }
             ForEach(container.downloadSettings.mutedDomains, id: \.self) { domain in
-                Text(domain)
+                HStack {
+                    Text(domain)
+                    Spacer()
+                    Button(role: .destructive) {
+                        withAnimation {
+                            container.downloadSettings.mutedDomains.removeAll { $0 == domain }
+                        }
+                        container.notifyLibraryChanged()
+                    } label: {
+                        Image(systemName: "minus.circle.fill")
+                            .foregroundStyle(.red)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove \(domain)")
+                }
             }
             .onDelete { offsets in
                 container.downloadSettings.mutedDomains.remove(atOffsets: offsets)
