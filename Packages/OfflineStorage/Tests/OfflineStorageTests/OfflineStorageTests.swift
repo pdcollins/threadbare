@@ -319,4 +319,19 @@ private func makeTempStore() throws -> TempStore {
     )
     #expect(bundle.syncedSettingsJSON == settingsBlob)
     #expect(bundle.externalLinks?.contains(where: { $0.storyID == syntheticID && $0.title == "Linked Essay" }) == true)
+
+    // Tombstone merge & pruning
+    let now = Date.now
+    let stale = Date(timeIntervalSinceNow: -45 * 86_400)
+    var local = SyncTombstones(unbookmarkedIDs: [601: now, 999: stale], unmutedDomains: ["spam.test": now])
+    let remote = SyncTombstones(unbookmarkedIDs: [602: now], deletedHighlightIDs: ["abc": now])
+    var merged = local.merged(with: remote)
+    merged.prune(olderThan: Date(timeIntervalSinceNow: -30 * 86_400))
+    #expect(merged.unbookmarkedIDs[601] != nil)
+    #expect(merged.unbookmarkedIDs[602] != nil)
+    #expect(merged.unbookmarkedIDs[999] == nil)
+    #expect(merged.deletedHighlightIDs["abc"] != nil)
+    #expect(merged.unmutedDomains["spam.test"] != nil)
+    local.prune(olderThan: Date(timeIntervalSinceNow: -30 * 86_400))
+    #expect(local.unbookmarkedIDs[999] == nil)
 }

@@ -21,6 +21,7 @@ struct DuoStoryDetailView: View {
     @State var isSwappingSide = false
     @State var isPortraitExpanded = false
     @State var targetCommentID: Int?
+    @State var targetHighlightQuote: String?
     @GestureState var headerDragOffset: CGFloat = 0
     @GestureState var portraitDragOffset: CGFloat = 0
     @State var comments: [Comment] = []
@@ -74,6 +75,8 @@ struct DuoStoryDetailView: View {
                     archive: $archive, storyDirectory: $storyDirectory,
                     findController: findController,
                     savedHighlightQuotes: storyHighlightQuotes,
+                    targetHighlightQuote: targetHighlightQuote,
+                    onDidScrollToHighlight: { targetHighlightQuote = nil },
                     onHighlightSelection: { selectedText in
                         highlightDraft = HighlightDraft(quote: selectedText)
                     },
@@ -110,9 +113,9 @@ struct DuoStoryDetailView: View {
         }
         .sheet(isPresented: $showHighlightsLibrary) {
             NavigationStack {
-                HighlightsListView { targetID in
+                HighlightsListView { targetID, quote in
                     showHighlightsLibrary = false
-                    container.navigateToStory(id: targetID, openComments: false)
+                    container.navigateToStory(id: targetID, openComments: false, targetHighlightQuote: quote)
                 }
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {

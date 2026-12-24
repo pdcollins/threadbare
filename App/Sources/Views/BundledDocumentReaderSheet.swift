@@ -27,8 +27,16 @@ enum BundledAboutDocument: String, Identifiable {
     var fallbackTitle: String {
         switch self {
         case .privacyPolicy: "Privacy Policy"
-        case .sourceCode: "Threadbare Reader"
+        case .sourceCode: "pdcollins/threadbare"
         case .thirdPartyNotices: "Third-Party Open-Source Notices"
+        }
+    }
+
+    var byline: String {
+        switch self {
+        case .privacyPolicy: "Threadbare Reader · Zero Data Collection"
+        case .sourceCode: "GitHub · pdcollins · Swift · MPL-2.0"
+        case .thirdPartyNotices: "Open-Source Attributions"
         }
     }
 
@@ -53,7 +61,7 @@ enum BundledAboutDocument: String, Identifiable {
 }
 
 /// Presents bundled repository Markdown documents (Privacy Policy, README, Third-Party Licenses)
-/// inside Threadbare's themed clean Reader view with a direct Open in Browser button.
+/// inside Threadbare's themed first-class Reader view with a direct Open in Browser button.
 struct BundledDocumentReaderSheet: View {
     let document: BundledAboutDocument
 
@@ -65,6 +73,14 @@ struct BundledDocumentReaderSheet: View {
         container.typography.theme.swiftUIBackgroundColor.map { UIColor($0) } ?? .systemBackground
     }
 
+    private var documentBaseDirectory: URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ThreadbareAboutDocs", isDirectory: true)
+            .appendingPathComponent(document.rawValue, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     var body: some View {
         NavigationStack {
             Group {
@@ -72,7 +88,7 @@ struct BundledDocumentReaderSheet: View {
                     OfflineHTMLWebView(
                         content: .readerHTML(
                             html: styledHTML,
-                            baseDirectory: FileManager.default.temporaryDirectory,
+                            baseDirectory: documentBaseDirectory,
                             bodyKey: "about-\(document.rawValue)"
                         ),
                         backgroundColor: themeBackgroundUIColor,
@@ -117,7 +133,9 @@ struct BundledDocumentReaderSheet: View {
         return container.typography.wrapReaderHTML(
             metadata: ReaderArticleMetadata(
                 title: parsed.title,
-                domain: document.eyebrow
+                domain: document.eyebrow,
+                byline: document.byline,
+                excerpt: parsed.excerpt
             ),
             bodyHTML: parsed.bodyHTML
         )
@@ -127,9 +145,16 @@ struct BundledDocumentReaderSheet: View {
 private enum BundledMarkdownRenderer {
     private static let repoBlobBase = "https://github.com/pdcollins/threadbare/blob/main/"
 
-    static func render(_ markdown: String, fallbackTitle: String) -> (title: String, bodyHTML: String) {
+    struct RenderedDocument {
+        let title: String
+        let excerpt: String?
+        let bodyHTML: String
+    }
+
+    static func render(_ markdown: String, fallbackTitle: String) -> RenderedDocument {
         let lines = markdown.components(separatedBy: .newlines)
         var title = fallbackTitle
+        var excerpt: String?
         var consumedTitle = false
         var html: [String] = []
         var inCodeBlock = false
@@ -137,6 +162,8 @@ private enum BundledMarkdownRenderer {
         var inUnorderedList = false
         var inOrderedList = false
         var tableLines: [String] = []
+        var insideCenteredHTMLBlock = false
+        var centeredBuffer: [String] = []
 
         func closeLists() {
             if inUnorderedList { html.append("</ul>"); inUnorderedList = false }
@@ -151,6 +178,7 @@ private enum BundledMarkdownRenderer {
 
         for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+
             if trimmed.hasPrefix("```") {
                 flushTable()
                 closeLists()
@@ -165,6 +193,47 @@ private enum BundledMarkdownRenderer {
                 codeLines.append(rawLine)
                 continue
             }
+
+            // Handle GitHub README centered HTML header/badge blocks cleanly without leaking raw tags
+            if insideCenteredHTMLBlock {
+                centeredBuffer.append(trimmed)
+                if trimmed.lowercased().contains("</p>") || trimmed.lowercased().contains("</div>") {
+                    insideCenteredHTMLBlock = false
+                    let joined = centeredBuffer.joined(separator: " ")
+                    centeredBuffer.removeAll()
+                    if !joined.lowercased().contains("<img") {
+                        let plain = stripHTMLTags(joined).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !plain.isEmpty && excerpt == nil {
+                            excerpt = plain
+                        }
+                    }
+                }
+                continue
+            }
+            if trimmed.lowercased().hasPrefix("<p align=") || trimmed.lowercased().hasPrefix("<div align=") {
+                if trimmed.lowercased().contains("</p>") || trimmed.lowercased().contains("</div>") {
+                    if !trimmed.lowercased().contains("<img") {
+                        let plain = stripHTMLTags(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !plain.isEmpty && excerpt == nil { excerpt = plain }
+                    }
+                } else {
+                    insideCenteredHTMLBlock = true
+                    centeredBuffer = [trimmed]
+                }
+                continue
+            }
+            if trimmed.lowercased().hasPrefix("<h1") {
+                let headingText = stripHTMLTags(trimmed).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !headingText.isEmpty && !consumedTitle {
+                    title = headingText
+                    consumedTitle = true
+                }
+                continue
+            }
+            if trimmed.lowercased().hasPrefix("<img ") || trimmed.lowercased().hasPrefix("<a ") && trimmed.lowercased().contains("<img ") {
+                continue
+            }
+
             if trimmed.hasPrefix("|") && trimmed.hasSuffix("|") {
                 closeLists()
                 tableLines.append(trimmed)
@@ -172,20 +241,21 @@ private enum BundledMarkdownRenderer {
             } else {
                 flushTable()
             }
+
             if trimmed.isEmpty {
                 closeLists()
                 continue
             }
-            // Skip raw HTML image/centering tags in README (e.g. centered social preview banner)
-            if trimmed.hasPrefix("<p align=") || trimmed.hasPrefix("<img ") || trimmed == "</p>" || trimmed.hasPrefix("<div") || trimmed == "</div>" {
-                continue
-            }
+
             if !consumedTitle, trimmed.hasPrefix("# ") {
                 title = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
                 consumedTitle = true
                 continue
             }
-            if trimmed.hasPrefix("### ") {
+            if trimmed.hasPrefix("#### ") {
+                closeLists()
+                html.append("<h4>\(inline(String(trimmed.dropFirst(5))))</h4>")
+            } else if trimmed.hasPrefix("### ") {
                 closeLists()
                 html.append("<h3>\(inline(String(trimmed.dropFirst(4))))</h3>")
             } else if trimmed.hasPrefix("## ") {
@@ -218,7 +288,11 @@ private enum BundledMarkdownRenderer {
         if inCodeBlock && !codeLines.isEmpty {
             html.append("<pre><code>\(escapeHTML(codeLines.joined(separator: "\n")))</code></pre>")
         }
-        return (title, html.joined(separator: "\n"))
+        return RenderedDocument(title: title, excerpt: excerpt, bodyHTML: html.joined(separator: "\n"))
+    }
+
+    private static func stripHTMLTags(_ raw: String) -> String {
+        raw.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
     }
 
     private static func renderTable(_ rows: [String]) -> String {
@@ -246,9 +320,7 @@ private enum BundledMarkdownRenderer {
 
     private static func inline(_ text: String) -> String {
         var result = escapeHTML(text)
-        // Strip markdown images that point to relative local repo paths
         result = result.replacingOccurrences(of: #"!\[[^\]]*\]\([^)\s]+\)"#, with: "", options: .regularExpression)
-        // Markdown links [label](href)
         if let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)\s]+)\)"#) {
             let ns = result as NSString
             let matches = regex.matches(in: result, range: NSRange(location: 0, length: ns.length))

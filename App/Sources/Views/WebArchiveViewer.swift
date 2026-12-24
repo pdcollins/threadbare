@@ -17,6 +17,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     var backgroundColor: UIColor = .systemBackground
     var themeCSS: String?
     var savedHighlightQuotes: [String] = []
+    var targetHighlightQuote: String?
     var initialScrollProgress: Double = 0
     var extraBottomInset: CGFloat = 0
     var findController: ReaderFindController?
@@ -24,6 +25,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     var onImageTapped: ((ExpandedImageItem) -> Void)?
     var onHighlightSelection: ((String) -> Void)?
     var onScrollProgressChanged: ((Double) -> Void)?
+    var onDidScrollToHighlight: (() -> Void)?
     var onFirstPaint: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -49,15 +51,22 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         coordinator.onLinkTapped = onLinkTapped
         coordinator.onImageTapped = onImageTapped
         coordinator.onScrollProgressChanged = onScrollProgressChanged
+        coordinator.onDidScrollToHighlight = onDidScrollToHighlight
         coordinator.onFirstPaint = onFirstPaint
         coordinator.initialScrollProgress = initialScrollProgress
+        coordinator.pendingHighlightQuotes = savedHighlightQuotes
+        if let targetHighlightQuote, !targetHighlightQuote.isEmpty {
+            coordinator.pendingHighlightScrollQuote = targetHighlightQuote
+        }
         if let readerWebView = entry.webView as? ReaderWKWebView {
             readerWebView.onHighlightSelection = onHighlightSelection
+            coordinator.readerWebView = readerWebView
         }
         findController?.bind(to: entry.webView)
 
         if coordinator.handleLiveCSSUpdateIfPossible(content: content, themeCSS: themeCSS, webView: entry.webView) {
             coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: entry.webView)
+            coordinator.scrollToPendingHighlightIfReady(in: entry.webView)
             return
         }
 
@@ -65,6 +74,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
             guard let webView else { return }
             Self.loadContentIfNeeded(content, into: webView, coordinator: coordinator)
             coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: webView)
+            coordinator.scrollToPendingHighlightIfReady(in: webView)
         }
         host.onReadyInWindow = { [weak webView = entry.webView] in
             guard let webView else { return }
@@ -74,6 +84,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
                 Self.verifyLiveDOMOrReload(content, in: webView, coordinator: coordinator)
             }
             coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: webView)
+            coordinator.scrollToPendingHighlightIfReady(in: webView)
         }
 
         if host.window != nil && host.bounds.width > 0 {
@@ -194,6 +205,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         case .reader:
             let handler = WeakMessageHandler(delegate: coordinator)
             config.userContentController.add(handler, name: ReaderWebViewScripts.imageTapHandlerName)
+            config.userContentController.add(handler, name: ReaderWebViewScripts.selectionChangeHandlerName)
             config.userContentController.addUserScript(
                 WKUserScript(source: ReaderWebViewScripts.readerBridgeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
             )
@@ -228,6 +240,9 @@ extension OfflineHTMLWebView {
         var lastBodyKey: String = ""
         var lastThemeCSS: String?
         var lastAppliedHighlights: [String] = []
+        var pendingHighlightQuotes: [String] = []
+        var pendingHighlightScrollQuote: String?
+        weak var readerWebView: ReaderWKWebView?
         var hasCompletedInitialPaint = false
         var needsReloadOnAttach = false
         var didRestoreInitialScroll = false
@@ -248,6 +263,7 @@ extension OfflineHTMLWebView {
         var onLinkTapped: ((URL) -> Void)?
         var onImageTapped: ((ExpandedImageItem) -> Void)?
         var onScrollProgressChanged: ((Double) -> Void)?
+        var onDidScrollToHighlight: (() -> Void)?
         var onFirstPaint: (() -> Void)?
 
         init(onLinkTapped: ((URL) -> Void)?, onImageTapped: ((ExpandedImageItem) -> Void)?) {
@@ -311,14 +327,35 @@ extension OfflineHTMLWebView {
         }
 
         func syncHighlightsIfNeeded(_ quotes: [String], in webView: WKWebView) {
-            guard hasCompletedInitialPaint, quotes != lastAppliedHighlights else { return }
-            lastAppliedHighlights = quotes
-            guard let data = try? JSONEncoder().encode(quotes),
+            guard hasCompletedInitialPaint else { return }
+            var merged = quotes
+            if let target = pendingHighlightScrollQuote, !target.isEmpty, !merged.contains(target) {
+                merged.append(target)
+            }
+            guard merged != lastAppliedHighlights else { return }
+            lastAppliedHighlights = merged
+            guard let data = try? JSONEncoder().encode(merged),
                   let json = String(data: data, encoding: .utf8) else { return }
             webView.evaluateJavaScript("window.__tbApplyHighlights && window.__tbApplyHighlights(\(json))")
         }
 
+        func scrollToPendingHighlightIfReady(in webView: WKWebView) {
+            guard hasCompletedInitialPaint, let target = pendingHighlightScrollQuote, !target.isEmpty else { return }
+            pendingHighlightScrollQuote = nil
+            syncHighlightsIfNeeded(pendingHighlightQuotes, in: webView)
+            guard let encoded = try? JSONEncoder().encode(target),
+                  let literal = String(data: encoded, encoding: .utf8) else { return }
+            webView.evaluateJavaScript("window.__tbScrollToHighlight && window.__tbScrollToHighlight(\(literal))")
+            onDidScrollToHighlight?()
+        }
+
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == ReaderWebViewScripts.selectionChangeHandlerName,
+               let dict = message.body as? [String: String],
+               let text = dict["text"] {
+                readerWebView?.recordSelection(text)
+                return
+            }
             if message.name == ReaderWebViewScripts.scrollProgressHandlerName,
                let dict = message.body as? [String: Any],
                let progress = dict["progress"] as? Double {
@@ -360,14 +397,14 @@ extension OfflineHTMLWebView {
         private func finishInitialPaint(in webView: WKWebView) {
             hasCompletedInitialPaint = true
             processTerminateRetries = 0
-            if !didRestoreInitialScroll && initialScrollProgress > 0.01 {
+            lastAppliedHighlights = []
+            syncHighlightsIfNeeded(pendingHighlightQuotes, in: webView)
+            if let target = pendingHighlightScrollQuote, !target.isEmpty {
+                didRestoreInitialScroll = true
+                scrollToPendingHighlightIfReady(in: webView)
+            } else if !didRestoreInitialScroll && initialScrollProgress > 0.01 {
                 didRestoreInitialScroll = true
                 webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(initialScrollProgress))")
-            }
-            if !lastAppliedHighlights.isEmpty {
-                let quotes = lastAppliedHighlights
-                lastAppliedHighlights = []
-                syncHighlightsIfNeeded(quotes, in: webView)
             }
             onFirstPaint?()
         }

@@ -49,12 +49,48 @@ public struct LocalBackupBundle: Codable, Sendable {
     }
 }
 
+public struct SyncTombstones: Codable, Sendable, Equatable {
+    public var unbookmarkedIDs: [Int: Date]
+    public var unreadIDs: [Int: Date]
+    public var deletedHighlightIDs: [String: Date]
+    public var unmutedDomains: [String: Date]
+
+    public init(
+        unbookmarkedIDs: [Int: Date] = [:],
+        unreadIDs: [Int: Date] = [:],
+        deletedHighlightIDs: [String: Date] = [:],
+        unmutedDomains: [String: Date] = [:]
+    ) {
+        self.unbookmarkedIDs = unbookmarkedIDs
+        self.unreadIDs = unreadIDs
+        self.deletedHighlightIDs = deletedHighlightIDs
+        self.unmutedDomains = unmutedDomains
+    }
+
+    public mutating func prune(olderThan cutoff: Date) {
+        unbookmarkedIDs = unbookmarkedIDs.filter { $0.value >= cutoff }
+        unreadIDs = unreadIDs.filter { $0.value >= cutoff }
+        deletedHighlightIDs = deletedHighlightIDs.filter { $0.value >= cutoff }
+        unmutedDomains = unmutedDomains.filter { $0.value >= cutoff }
+    }
+
+    public func merged(with other: SyncTombstones) -> SyncTombstones {
+        var result = self
+        for (k, v) in other.unbookmarkedIDs { result.unbookmarkedIDs[k] = max(result.unbookmarkedIDs[k] ?? .distantPast, v) }
+        for (k, v) in other.unreadIDs { result.unreadIDs[k] = max(result.unreadIDs[k] ?? .distantPast, v) }
+        for (k, v) in other.deletedHighlightIDs { result.deletedHighlightIDs[k] = max(result.deletedHighlightIDs[k] ?? .distantPast, v) }
+        for (k, v) in other.unmutedDomains { result.unmutedDomains[k] = max(result.unmutedDomains[k] ?? .distantPast, v) }
+        return result
+    }
+}
+
 public struct CloudMetadataSnapshot: Sendable {
     public let bookmarkedIDs: [Int]
     public let readStoryIDs: [Int]
     public let highlights: [ReadingHighlight]
     public let mutedDomains: [String]
     public let externalLinks: [SyncedExternalLinkRecord]
+    public let tombstones: SyncTombstones
     public let syncedSettingsJSON: Data?
     public let settingsUpdatedAt: Date?
     public let readStateResetAt: Date?
@@ -84,6 +120,7 @@ public actor PrivateCloudSyncManager {
         highlights: [ReadingHighlight],
         mutedDomains: [String] = [],
         externalLinks: [SyncedExternalLinkRecord] = [],
+        tombstones: SyncTombstones = SyncTombstones(),
         syncedSettingsJSON: Data? = nil,
         settingsUpdatedAt: Date? = nil,
         readStateResetAt: Date? = nil
@@ -99,6 +136,7 @@ public actor PrivateCloudSyncManager {
         record["mutedDomains"] = mutedDomains as CKRecordValue
         record["highlightsJSON"] = try JSONEncoder().encode(highlights) as CKRecordValue
         record["externalLinksJSON"] = try JSONEncoder().encode(externalLinks) as CKRecordValue
+        record["tombstonesJSON"] = try JSONEncoder().encode(tombstones) as CKRecordValue
         if let syncedSettingsJSON {
             record["syncedSettingsJSON"] = syncedSettingsJSON as CKRecordValue
         }
@@ -126,6 +164,8 @@ public actor PrivateCloudSyncManager {
         let highlights = (try? JSONDecoder().decode([ReadingHighlight].self, from: highlightsData)) ?? []
         let externalLinksData = (record["externalLinksJSON"] as? Data) ?? Data()
         let externalLinks = (try? JSONDecoder().decode([SyncedExternalLinkRecord].self, from: externalLinksData)) ?? []
+        let tombstonesData = (record["tombstonesJSON"] as? Data) ?? Data()
+        let tombstones = (try? JSONDecoder().decode(SyncTombstones.self, from: tombstonesData)) ?? SyncTombstones()
         let syncedSettingsJSON = record["syncedSettingsJSON"] as? Data
         let settingsUpdatedAt = record["settingsUpdatedAt"] as? Date
         let readStateResetAt = record["readStateResetAt"] as? Date
@@ -136,6 +176,7 @@ public actor PrivateCloudSyncManager {
             highlights: highlights,
             mutedDomains: mutedDomains,
             externalLinks: externalLinks,
+            tombstones: tombstones,
             syncedSettingsJSON: syncedSettingsJSON,
             settingsUpdatedAt: settingsUpdatedAt,
             readStateResetAt: readStateResetAt,

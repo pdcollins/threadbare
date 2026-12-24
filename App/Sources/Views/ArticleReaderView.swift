@@ -54,6 +54,8 @@ struct ArticleReaderView: View {
     @Binding var storyDirectory: URL?
     var findController: ReaderFindController?
     var savedHighlightQuotes: [String] = []
+    var targetHighlightQuote: String?
+    var onDidScrollToHighlight: (() -> Void)?
     var onHighlightSelection: ((String) -> Void)?
     var onOpenComments: (() -> Void)?
 
@@ -83,11 +85,13 @@ struct ArticleReaderView: View {
         story: Story, viewMode: Binding<ReaderDisplayMode>, hasWebArchive: Binding<Bool>,
         archive: Binding<ArchivedArticle?>, storyDirectory: Binding<URL?>,
         findController: ReaderFindController? = nil, savedHighlightQuotes: [String] = [],
+        targetHighlightQuote: String? = nil, onDidScrollToHighlight: (() -> Void)? = nil,
         onHighlightSelection: ((String) -> Void)? = nil, onOpenComments: (() -> Void)? = nil
     ) {
         self.story = story; self._viewMode = viewMode; self._hasWebArchive = hasWebArchive
         self._archive = archive; self._storyDirectory = storyDirectory
         self.findController = findController; self.savedHighlightQuotes = savedHighlightQuotes
+        self.targetHighlightQuote = targetHighlightQuote; self.onDidScrollToHighlight = onDidScrollToHighlight
         self.onHighlightSelection = onHighlightSelection; self.onOpenComments = onOpenComments
         let initialKey = "\(story.id)-\(viewMode.wrappedValue.rawValue)"
         let isSameUnfold = ReaderWebViewPool.shared.activeVisibleRenderKey == initialKey
@@ -301,6 +305,7 @@ private extension ArticleReaderView {
             backgroundColor: themeBackgroundUIColor,
             themeCSS: ReaderStylesheet.css(for: container.typography),
             savedHighlightQuotes: savedHighlightQuotes,
+            targetHighlightQuote: targetHighlightQuote,
             initialScrollProgress: initialScrollProgress,
             extraBottomInset: readerExtraBottomInset,
             findController: findController,
@@ -308,6 +313,7 @@ private extension ArticleReaderView {
             onImageTapped: { expandedImage = $0 },
             onHighlightSelection: onHighlightSelection,
             onScrollProgressChanged: { handleScrollProgress($0) },
+            onDidScrollToHighlight: onDidScrollToHighlight,
             onFirstPaint: { markPainted(for: currentRenderKey) }
         )
     }
@@ -323,12 +329,14 @@ private extension ArticleReaderView {
             backgroundColor: themeBackgroundUIColor,
             themeCSS: ReaderStylesheet.css(for: container.typography),
             savedHighlightQuotes: savedHighlightQuotes,
+            targetHighlightQuote: targetHighlightQuote,
             initialScrollProgress: initialScrollProgress,
             extraBottomInset: readerExtraBottomInset,
             findController: findController,
             onLinkTapped: { handleReaderLinkTap($0) },
             onHighlightSelection: onHighlightSelection,
             onScrollProgressChanged: { handleScrollProgress($0) },
+            onDidScrollToHighlight: onDidScrollToHighlight,
             onFirstPaint: { markPainted(for: currentRenderKey) }
         )
     }

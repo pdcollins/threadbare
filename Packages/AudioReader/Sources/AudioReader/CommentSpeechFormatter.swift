@@ -111,7 +111,6 @@ public extension AudioReaderController {
             if !isPlaying { resume() }
             return
         }
-        let isSwitchingToDifferentStory = currentStoryID != nil && currentStoryID != storyID
         let item = AudioQueueItem(
             storyID: storyID,
             storyTitle: storyTitle,
@@ -119,7 +118,7 @@ public extension AudioReaderController {
             sourceDomain: sourceDomain,
             artworkDirectory: artworkDirectory
         )
-        loadItem(item, autoplay: true, startFromBeginning: isSwitchingToDifferentStory)
+        loadItem(item, autoplay: true, startFromBeginning: true)
         isPlayerVisible = true
     }
 
@@ -133,7 +132,6 @@ public extension AudioReaderController {
         statusText: String = "Downloading post...",
         resolveText: @escaping @Sendable () async -> String?
     ) {
-        let isSwitchingToDifferentStory = currentStoryID != nil && currentStoryID != storyID
         activeLoadTask?.cancel()
         saveCurrentPosition()
         stopCurrentUtteranceOnly(deactivateSession: false)
@@ -175,7 +173,7 @@ public extension AudioReaderController {
                 sourceDomain: sourceDomain,
                 artworkDirectory: artworkDirectory
             )
-            self.loadItem(item, autoplay: true, startFromBeginning: isSwitchingToDifferentStory)
+            self.loadItem(item, autoplay: true, startFromBeginning: true)
         }
     }
 
@@ -218,7 +216,6 @@ public extension AudioReaderController {
             if !isPlaying { resume() }
             return
         }
-        let isSwitchingToDifferentStory = currentStoryID != nil && currentStoryID != commentsID
         let item = AudioQueueItem(
             storyID: commentsID,
             storyTitle: "Comments: \(storyTitle)",
@@ -228,7 +225,7 @@ public extension AudioReaderController {
             sourceDomain: sourceDomain ?? "Hacker News",
             artworkDirectory: artworkDirectory
         )
-        loadItem(item, autoplay: true, startFromBeginning: isSwitchingToDifferentStory)
+        loadItem(item, autoplay: true, startFromBeginning: true)
         isPlayerVisible = true
     }
 

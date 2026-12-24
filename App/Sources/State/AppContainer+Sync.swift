@@ -203,15 +203,18 @@ public extension AppContainer {
     }
 
     /// Two-way opt-in CloudKit Private DB merge (fetch remote -> merge locally -> push combined).
-    /// Syncs bookmarks, read history, highlights, muted domains, saved external links, and
-    /// cross-device reading/feed/AI/audio preferences while keeping device-specific storage & network limits local.
+    /// Respects timestamped local & remote tombstones so removing a bookmark, marking unread,
+    /// deleting a highlight, or unmuting a domain never snaps back on sync.
     func syncWithPrivateCloud() async throws {
         guard iCloudSyncEnabled else { return }
         await cloudSync.setEnabled(true)
         let localReset = localReadStateResetAt
         var effectiveResetAt = localReset
+        let localTombstones = loadSyncTombstones()
+        var mergedTombstones = localTombstones
 
         if let remote = try await cloudSync.fetchMetadataSnapshot() {
+            mergedTombstones = localTombstones.merged(with: remote.tombstones)
             let localResetIsNewer = (localReset ?? .distantPast) > remote.updatedAt
             let remoteResetIsNewer = (remote.readStateResetAt ?? .distantPast) > (lastCloudSyncDate ?? .distantPast)
                 && (remote.readStateResetAt ?? .distantPast) > (localReset ?? .distantPast)
@@ -219,21 +222,60 @@ public extension AppContainer {
                 effectiveResetAt = remoteReset
             }
 
+            // Filter remote additions against local removals so deleted bookmarks/reads/highlights don't resurrect
+            let filteredRemoteBookmarks = remote.bookmarkedIDs.filter { localTombstones.unbookmarkedIDs[$0] == nil }
+            let filteredRemoteReads = localResetIsNewer
+                ? []
+                : remote.readStoryIDs.filter { localTombstones.unreadIDs[$0] == nil }
+            let filteredRemoteHighlights = remote.highlights.filter { localTombstones.deletedHighlightIDs[$0.id.uuidString] == nil }
+            let filteredRemoteExternalLinks = remote.externalLinks.map { link in
+                if localTombstones.unbookmarkedIDs[link.storyID] != nil {
+                    return SyncedExternalLinkRecord(
+                        storyID: link.storyID, url: link.url, title: link.title,
+                        isBookmarked: false, isSavedExternal: link.isSavedExternal
+                    )
+                }
+                return link
+            }
+
             try await repository.applyRestoredMetadata(
-                bookmarkedStoryIDs: remote.bookmarkedIDs,
-                readStoryIDs: localResetIsNewer ? [] : remote.readStoryIDs,
-                highlights: remote.highlights,
-                externalLinks: remote.externalLinks,
+                bookmarkedStoryIDs: filteredRemoteBookmarks,
+                readStoryIDs: filteredRemoteReads,
+                highlights: filteredRemoteHighlights,
+                externalLinks: filteredRemoteExternalLinks,
                 replaceReadState: remoteResetIsNewer
             )
+
+            // Propagate remote removals made since our last sync onto this device
+            let syncCutoff = lastCloudSyncDate ?? .distantPast
+            let remoteUnbookmarked = remote.tombstones.unbookmarkedIDs.filter { $0.value > syncCutoff }.map(\.key)
+            if !remoteUnbookmarked.isEmpty {
+                try? await repository.setStoriesBookmarked(ids: remoteUnbookmarked, isBookmarked: false)
+            }
+            let remoteUnread = remote.tombstones.unreadIDs.filter { $0.value > syncCutoff }.map(\.key)
+            if !remoteUnread.isEmpty {
+                try? await repository.markStoriesRead(ids: remoteUnread, isRead: false)
+            }
+            let remoteDeletedHighlights = remote.tombstones.deletedHighlightIDs.filter { $0.value > syncCutoff }.compactMap { UUID(uuidString: $0.key) }
+            for hid in remoteDeletedHighlights {
+                try? await repository.deleteHighlight(id: hid)
+            }
+
             if remoteResetIsNewer, let remoteReset = remote.readStateResetAt {
                 UserDefaults.standard.set(remoteReset.timeIntervalSince1970, forKey: "threadbare.readStateResetAt")
             }
 
             isApplyingCloudSync = true
             defer { isApplyingCloudSync = false }
-            for domain in remote.mutedDomains where !downloadSettings.mutedDomains.contains(domain) {
-                downloadSettings.mutedDomains.append(domain)
+            let remoteUnmuted = Set(remote.tombstones.unmutedDomains.filter { $0.value > syncCutoff }.map(\.key))
+            if !remoteUnmuted.isEmpty {
+                downloadSettings.mutedDomains.removeAll { remoteUnmuted.contains($0.lowercased()) }
+            }
+            for domain in remote.mutedDomains {
+                let lower = domain.lowercased()
+                if localTombstones.unmutedDomains[lower] == nil && !downloadSettings.mutedDomains.contains(domain) {
+                    downloadSettings.mutedDomains.append(domain)
+                }
             }
             if let remoteSettingsData = remote.syncedSettingsJSON,
                let remoteUpdatedAt = remote.settingsUpdatedAt,
@@ -243,6 +285,7 @@ public extension AppContainer {
             }
         }
 
+        saveSyncTombstones(mergedTombstones)
         let currentSettingsData = encodeCurrentSyncedSettings()
         let currentSettingsDate = localSyncedSettingsUpdatedAt == .distantPast ? Date.now : localSyncedSettingsUpdatedAt
         let localBundle = try await repository.buildBackupBundle(
@@ -256,6 +299,7 @@ public extension AppContainer {
             highlights: localBundle.highlights,
             mutedDomains: localBundle.mutedDomains,
             externalLinks: localBundle.externalLinks ?? [],
+            tombstones: mergedTombstones,
             syncedSettingsJSON: currentSettingsData,
             settingsUpdatedAt: currentSettingsDate,
             readStateResetAt: effectiveResetAt

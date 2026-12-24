@@ -95,7 +95,7 @@ extension DuoStoryDetailView {
             Label(isBookmarked ? "Remove Bookmark" : "Bookmark", systemImage: isBookmarked ? "bookmark.fill" : "bookmark")
         }
         Button { Task { await toggleStoryReadState() } } label: {
-            Label(isRead ? "Mark as Unread" : "Mark as Read", systemImage: isRead ? "envelope.badge" : "checkmark.circle")
+            Label(isRead ? "Mark as Unread" : "Mark as Read", systemImage: isRead ? "envelope.badge" : "envelope.open")
         }
         Divider()
         Button {
@@ -208,6 +208,7 @@ extension DuoStoryDetailView {
         try? await container.repository.ensureStoryExists(story)
         if let updated = try? await container.repository.toggleBookmark(storyID: story.id) {
             isBookmarked = updated
+            container.recordBookmarkChange(storyIDs: [story.id], isBookmarked: updated)
             container.notifyLibraryChanged()
             container.scheduleAutoCloudSync()
         }
@@ -218,6 +219,7 @@ extension DuoStoryDetailView {
         try? await container.repository.ensureStoryExists(story)
         try? await container.repository.markRead(storyID: story.id, isRead: next)
         isRead = next
+        container.recordReadChange(storyIDs: [story.id], isRead: next)
         container.notifyLibraryChanged()
         container.scheduleAutoCloudSync()
     }
@@ -226,6 +228,10 @@ extension DuoStoryDetailView {
         guard let target = container.pendingNavigationTarget, target.storyID == story.id else { return }
         container.pendingNavigationTarget = nil
         targetCommentID = target.targetCommentID
+        if let quote = target.targetHighlightQuote, !quote.isEmpty {
+            readerMode = .reader
+            targetHighlightQuote = quote
+        }
         toggleComments(open: target.openComments)
     }
 

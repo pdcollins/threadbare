@@ -154,7 +154,7 @@ struct RootNavigationView: View {
             if feedMultiSelect.isActive {
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button { feedMultiSelect.onMarkRead?() } label: {
-                        Label("Mark Read", systemImage: "checkmark.circle")
+                        Label("Mark Read", systemImage: "envelope.open")
                     }
                     .disabled(!feedMultiSelect.hasAnyUnreadSelected)
                     Spacer()
@@ -163,15 +163,11 @@ struct RootNavigationView: View {
                     }
                     .disabled(!feedMultiSelect.hasAnyReadSelected)
                     Spacer()
-                    Button { feedMultiSelect.onAddBookmarks?() } label: {
-                        Label("Add to Bookmarks", systemImage: "bookmark.fill")
+                    Button { feedMultiSelect.onDownloadSelected?() } label: {
+                        Label("Download Selected", systemImage: "arrow.down.circle")
+                            .foregroundStyle(feedMultiSelect.selectedDownloadableCount > 0 ? Color.orange : Color.secondary)
                     }
-                    .disabled(!feedMultiSelect.hasAnyUnbookmarkedSelected)
-                    Spacer()
-                    Button { feedMultiSelect.onRemoveBookmarks?() } label: {
-                        Label("Remove from Bookmarks", systemImage: "bookmark.slash")
-                    }
-                    .disabled(!feedMultiSelect.hasAnyBookmarkedSelected)
+                    .disabled(feedMultiSelect.selectedDownloadableCount == 0)
                     Spacer()
                     Button(role: .destructive) { feedMultiSelect.onRequestDeleteLocal?() } label: {
                         Label("Delete Local Copies", systemImage: "trash")

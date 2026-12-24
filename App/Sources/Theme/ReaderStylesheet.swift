@@ -141,6 +141,11 @@ enum ReaderStylesheet {
         color: inherit;
         padding: 1px 2px;
         border-radius: 4px;
+        transition: background-color 0.35s ease;
+      }
+      mark.tb-highlight.tb-highlight-focus {
+        background: color-mix(in srgb, var(--accent) 52%, transparent);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
       }
       mark.tb-find-match {
         background: rgba(255, 214, 10, 0.45);

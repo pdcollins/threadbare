@@ -68,8 +68,13 @@ final class ReaderFindController {
         }
         onFetchSelection = { [weak webView] in
             guard let webView else { return "" }
-            let raw = try? await webView.evaluateJavaScript("window.getSelection ? window.getSelection().toString().trim() : ''")
-            return (raw as? String) ?? ""
+            let js = "((window.getSelection && window.getSelection().toString().trim()) || window.__tbLastNonEmptySelection || '').trim()"
+            let raw = (try? await webView.evaluateJavaScript(js)) as? String ?? ""
+            if !raw.isEmpty { return raw }
+            if let readerWebView = webView as? ReaderWKWebView {
+                return readerWebView.recentCachedSelection()
+            }
+            return ""
         }
     }
 
@@ -87,6 +92,23 @@ final class ReaderFindController {
 /// `WKWebView` subclass that adds a native "Highlight" action to the iOS text-selection edit menu.
 final class ReaderWKWebView: WKWebView {
     var onHighlightSelection: ((String) -> Void)?
+    private var lastNonEmptySelection: String = ""
+    private var lastSelectionDate: Date = .distantPast
+
+    func recordSelection(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lastNonEmptySelection = trimmed
+        lastSelectionDate = .now
+    }
+
+    func recentCachedSelection(maxAgeSeconds: TimeInterval = 15) -> String {
+        guard !lastNonEmptySelection.isEmpty,
+              Date.now.timeIntervalSince(lastSelectionDate) <= maxAgeSeconds else {
+            return ""
+        }
+        return lastNonEmptySelection
+    }
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
@@ -109,10 +131,15 @@ final class ReaderWKWebView: WKWebView {
     }
 
     private func triggerHighlightSelection() {
-        evaluateJavaScript("window.getSelection ? window.getSelection().toString().trim() : ''") { [weak self] result, _ in
-            guard let text = result as? String, !text.isEmpty else { return }
+        let cachedFallback = recentCachedSelection()
+        let js = "((window.getSelection && window.getSelection().toString().trim()) || window.__tbLastNonEmptySelection || '').trim()"
+        evaluateJavaScript(js) { [weak self] result, _ in
             Task { @MainActor [weak self] in
-                self?.onHighlightSelection?(text)
+                guard let self else { return }
+                let liveText = (result as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let chosen = !liveText.isEmpty ? liveText : cachedFallback
+                guard !chosen.isEmpty else { return }
+                self.onHighlightSelection?(chosen)
             }
         }
     }
@@ -121,9 +148,21 @@ final class ReaderWKWebView: WKWebView {
 enum ReaderWebViewScripts {
     static let imageTapHandlerName = "threadbareImageTap"
     static let scrollProgressHandlerName = "threadbareScrollProgress"
+    static let selectionChangeHandlerName = "threadbareSelectionChange"
 
     static let readerBridgeScript = """
     (function() {
+      window.__tbLastNonEmptySelection = '';
+      document.addEventListener('selectionchange', function() {
+        const sel = window.getSelection ? window.getSelection().toString().trim() : '';
+        if (sel.length > 0) {
+          window.__tbLastNonEmptySelection = sel;
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.threadbareSelectionChange) {
+            window.webkit.messageHandlers.threadbareSelectionChange.postMessage({ text: sel });
+          }
+        }
+      });
+
       document.addEventListener('click', function(event) {
         const img = event.target.closest('img');
         if (!img) { return; }
@@ -161,6 +200,10 @@ enum ReaderWebViewScripts {
         styleEl.textContent = cssText;
       };
 
+      function normalizeText(str) {
+        return (str || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      }
+
       window.__tbApplyHighlights = function(quotes) {
         document.querySelectorAll('mark.tb-highlight').forEach(function(mark) {
           const parent = mark.parentNode;
@@ -172,41 +215,85 @@ enum ReaderWebViewScripts {
         if (!quotes || !quotes.length) { return; }
         const root = document.querySelector('.tb-body') || document.body;
         if (!root) { return; }
-        function wrapTextSlice(node, start, end) {
-          const range = document.createRange();
-          range.setStart(node, start);
-          range.setEnd(node, end);
-          const mark = document.createElement('mark');
-          mark.className = 'tb-highlight';
-          try { range.surroundContents(mark); } catch (_) {}
-        }
+
         quotes.forEach(function(rawQuote) {
-          const quote = (rawQuote || '').replace(/\\s+/g, ' ').trim();
-          if (quote.length < 3) { return; }
-          const needle = quote.toLowerCase();
+          const needle = normalizeText(rawQuote);
+          if (needle.length < 3) { return; }
+
           const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-          const segments = [];
-          let fullLower = '';
+          const map = [];
+          let norm = '';
+          let prevSpace = true;
           let node;
           while ((node = walker.nextNode())) {
             const raw = node.nodeValue || '';
-            if (!raw) { continue; }
-            segments.push({ node: node, raw: raw, start: fullLower.length, end: fullLower.length + raw.length });
-            fullLower += raw.toLowerCase();
-          }
-          let idx = fullLower.indexOf(needle);
-          if (idx < 0) { return; }
-          const matchEnd = idx + needle.length;
-          const overlapping = segments.filter(function(s) { return s.end > idx && s.start < matchEnd; });
-          for (let i = overlapping.length - 1; i >= 0; i--) {
-            const seg = overlapping[i];
-            const localStart = Math.max(0, idx - seg.start);
-            const localEnd = Math.min(seg.raw.length, matchEnd - seg.start);
-            if (localEnd > localStart) {
-              wrapTextSlice(seg.node, localStart, localEnd);
+            for (let i = 0; i < raw.length; i++) {
+              const ch = raw[i];
+              if (/\\s/.test(ch)) {
+                if (!prevSpace) {
+                  norm += ' ';
+                  map.push({ node: node, offset: i });
+                  prevSpace = true;
+                }
+              } else {
+                norm += ch.toLowerCase();
+                map.push({ node: node, offset: i });
+                prevSpace = false;
+              }
             }
           }
+
+          const idx = norm.indexOf(needle);
+          if (idx < 0) { return; }
+          const endIdx = idx + needle.length - 1;
+          if (endIdx >= map.length) { return; }
+
+          // Group contiguous character offsets per text node
+          const nodeRanges = [];
+          for (let k = idx; k <= endIdx; k++) {
+            const entry = map[k];
+            const last = nodeRanges.length ? nodeRanges[nodeRanges.length - 1] : null;
+            if (last && last.node === entry.node) {
+              last.end = entry.offset + 1;
+            } else {
+              nodeRanges.push({ node: entry.node, start: entry.offset, end: entry.offset + 1 });
+            }
+          }
+
+          for (let i = nodeRanges.length - 1; i >= 0; i--) {
+            const nr = nodeRanges[i];
+            try {
+              const range = document.createRange();
+              range.setStart(nr.node, nr.start);
+              range.setEnd(nr.node, Math.min(nr.end, (nr.node.nodeValue || '').length));
+              const mark = document.createElement('mark');
+              mark.className = 'tb-highlight';
+              mark.dataset.tbQuote = needle;
+              range.surroundContents(mark);
+            } catch (_) {}
+          }
         });
+      };
+
+      window.__tbScrollToHighlight = function(rawQuote) {
+        const needle = normalizeText(rawQuote);
+        if (!needle) { return false; }
+        const marks = Array.from(document.querySelectorAll('mark.tb-highlight'));
+        let target = marks.find(function(m) { return m.dataset.tbQuote === needle; });
+        if (!target) {
+          const prefix = needle.slice(0, 40);
+          target = marks.find(function(m) { return (m.dataset.tbQuote || '').indexOf(prefix) >= 0; });
+        }
+        if (!target) { return false; }
+        requestAnimationFrame(function() {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const group = marks.filter(function(m) { return m.dataset.tbQuote === target.dataset.tbQuote; });
+          group.forEach(function(m) { m.classList.add('tb-highlight-focus'); });
+          setTimeout(function() {
+            group.forEach(function(m) { m.classList.remove('tb-highlight-focus'); });
+          }, 1600);
+        });
+        return true;
       };
     })();
     """

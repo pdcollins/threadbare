@@ -37,7 +37,7 @@ public extension AudioReaderController {
         guard !queue[index].isLoading else { return }
         let item = queue.remove(at: index)
         persistQueue()
-        loadItem(item, autoplay: isPlaying)
+        loadItem(item, autoplay: isPlaying, startFromBeginning: true)
     }
 
     func setPlaybackSpeed(_ multiplier: Float) {
@@ -137,7 +137,7 @@ public extension AudioReaderController {
         }
         let next = queue.remove(at: readyIndex)
         persistQueue()
-        loadItem(next, autoplay: true)
+        loadItem(next, autoplay: true, startFromBeginning: true)
     }
 
     private func jumpToSegment(index: Int) {

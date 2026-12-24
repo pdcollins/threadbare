@@ -193,7 +193,7 @@ public final class AudioReaderController {
         if !isPlayerVisible, currentStoryTitle == nil, let first = queue.first {
             queue.removeFirst()
             persistQueue()
-            loadItem(first, autoplay: false)
+            loadItem(first, autoplay: false, startFromBeginning: true)
         }
         isPlayerVisible.toggle()
     }
@@ -235,7 +235,7 @@ public final class AudioReaderController {
 
     internal func enqueueItem(_ item: AudioQueueItem) {
         if currentStoryTitle == nil && !item.isLoading {
-            loadItem(item, autoplay: false)
+            loadItem(item, autoplay: false, startFromBeginning: true)
             isPlayerVisible = true
         } else {
             queue.append(item)

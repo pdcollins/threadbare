@@ -36,6 +36,7 @@ struct CommentTreeView: View {
     @State private var threadFilter = ""
     @State private var visibleRowIDs: Set<Int> = []
     @State private var topInViewRowIDs: Set<Int> = []
+    @State private var listTopGlobalY: CGFloat = 0
 
     private var topLevelComments: [Comment] {
         comments.filter { $0.depth == 0 }
@@ -83,7 +84,7 @@ struct CommentTreeView: View {
                             topInViewRowIDs.remove(entry.comment.id)
                         }
                         .onGeometryChange(for: Bool.self) { proxy in
-                            proxy.frame(in: .named("commentListSpace")).minY >= -8
+                            proxy.frame(in: .global).minY >= listTopGlobalY - 8
                         } action: { isTopInView in
                             if isTopInView {
                                 topInViewRowIDs.insert(entry.comment.id)
@@ -95,7 +96,11 @@ struct CommentTreeView: View {
                     }
                 }
                 .listStyle(.plain)
-                .coordinateSpace(name: "commentListSpace")
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.frame(in: .global).minY
+                } action: { newTopY in
+                    listTopGlobalY = newTopY
+                }
                 .scrollContentBackground(.hidden)
                 .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.92), value: collapsedIDs)
                 .contentMargins(.bottom, audioReader.isPlayerVisible ? 156 : 64, for: .scrollContent)
@@ -368,10 +373,12 @@ private extension CommentTreeView {
             if isCollapsing { collapsedIDs.insert(id) } else { collapsedIDs.remove(id) }
         }
         if reduceMotion { performToggle() } else { withAnimation(.spring(response: 0.28, dampingFraction: 0.92), performToggle) }
-        if topWasClippedOffscreen {
+        if isCollapsing {
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(35))
-                scrollTo(id: id, using: scrollProxy)
+                try? await Task.sleep(for: .milliseconds(90))
+                if topWasClippedOffscreen || !topInViewRowIDs.contains(id) {
+                    scrollTo(id: id, using: scrollProxy)
+                }
             }
         }
         persistCollapsedState()

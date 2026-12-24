@@ -16,15 +16,20 @@ struct SettingsView: View {
     @State private var showExporter = false
     @State private var showImporter = false
     @State private var showClearArticlesConfirm = false
+    @State private var isEnforcingBudget = false
+    @State private var isClearingPosts = false
+    @State private var storageFeedback: String?
     @State private var showMarkAllUnreadConfirm = false
     @State private var isMarkingAllUnread = false
     @State private var markAllUnreadFeedback: String?
     @State private var showVoicePicker = false
     @State private var showThemeSheet = false
-    @State private var statusBanner: String?
+    @State private var activeAboutDocument: BundledAboutDocument?
     @State private var isSyncingCloud = false
     @State private var cloudSyncMessage: String?
     @State private var cloudSyncFailed = false
+    @State private var backupFeedback: String?
+    @State private var backupFailed = false
 
     private static let commentLimitChoices = [500, 1_000, 2_500, 5_000, 10_000]
 
@@ -32,12 +37,6 @@ struct SettingsView: View {
         @Bindable var bindable = container
         NavigationStack {
             Form {
-                if let statusBanner {
-                    Section {
-                        Text(statusBanner).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-
                 backgroundDownloadsSection(bindable: $bindable)
                 storageAndPrivacySection(bindable: $bindable)
                 feedsToPrefetchSection
@@ -53,7 +52,9 @@ struct SettingsView: View {
                     LabeledContent("App Store Privacy Label", value: "Data Not Collected")
                 }
 
-                SettingsAboutSection()
+                SettingsAboutSection { doc in
+                    activeAboutDocument = doc
+                }
             }
             .navigationTitle("Settings")
             .toolbar {
@@ -63,22 +64,10 @@ struct SettingsView: View {
             }
             .alert("Clear Offline Posts?", isPresented: $showClearArticlesConfirm) {
                 Button("Clear Non-Bookmarked Posts", role: .destructive) {
-                    Task {
-                        try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: true)
-                        diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
-                        container.notifyLibraryChanged()
-                        container.scheduleWidgetReload()
-                        statusBanner = "Cleared non-bookmarked offline posts."
-                    }
+                    Task { await performClearOfflinePosts(preserveBookmarked: true) }
                 }
                 Button("Clear All Offline Posts", role: .destructive) {
-                    Task {
-                        try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: false)
-                        diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
-                        container.notifyLibraryChanged()
-                        container.scheduleWidgetReload()
-                        statusBanner = "Cleared all offline posts."
-                    }
+                    Task { await performClearOfflinePosts(preserveBookmarked: false) }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
@@ -97,15 +86,26 @@ struct SettingsView: View {
                 document: backupDocument,
                 contentType: .json,
                 defaultFilename: "Threadbare-Backup.json"
-            ) { _ in }
+            ) { result in
+                switch result {
+                case .success:
+                    backupFailed = false
+                    backupFeedback = "Backup exported successfully."
+                case let .failure(error):
+                    backupFailed = true
+                    backupFeedback = "Export failed: \(error.localizedDescription)"
+                }
+            }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
                 if case let .success(url) = result {
                     Task {
                         do {
                             try await container.restoreJSONBackup(from: url)
-                            statusBanner = "Backup restored successfully."
+                            backupFailed = false
+                            backupFeedback = "Backup restored successfully."
                         } catch {
-                            statusBanner = "Restore failed: \(error.localizedDescription)"
+                            backupFailed = true
+                            backupFeedback = "Restore failed: \(error.localizedDescription)"
                         }
                     }
                 }
@@ -115,6 +115,9 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showThemeSheet) {
                 ReaderThemeSheet()
+            }
+            .sheet(item: $activeAboutDocument) { doc in
+                BundledDocumentReaderSheet(document: doc)
             }
             .task {
                 container.refreshIntelligenceAvailabilityIfNeeded()
@@ -128,8 +131,8 @@ private extension SettingsView {
     func readingAndLibrarySection(bindable: Bindable<AppContainer>) -> some View {
         Section {
             NavigationLink {
-                HighlightsListView { storyID in
-                    container.navigateToStory(id: storyID, openComments: false)
+                HighlightsListView { storyID, quote in
+                    container.navigateToStory(id: storyID, openComments: false, targetHighlightQuote: quote)
                     dismiss()
                 }
             } label: {
@@ -331,20 +334,66 @@ private extension SettingsView {
                 step: 100
             )
             Toggle("Strip URL Trackers & Block Ads", isOn: bindable.downloadSettings.stripTrackersBeforeArchive)
-            Button("Enforce Storage Budget Now") {
-                Task {
-                    try? await container.fileStore.enforceStorageBudget(
-                        maxBytes: container.downloadSettings.maxStorageBytes,
-                        database: container.database
-                    )
-                    diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
-                    container.notifyLibraryChanged()
+            Button {
+                Task { await performEnforceStorageBudget() }
+            } label: {
+                HStack {
+                    Text(isEnforcingBudget ? "Enforcing Storage Budget..." : "Enforce Storage Budget Now")
+                    Spacer()
+                    if isEnforcingBudget { ProgressView() }
                 }
             }
-            Button("Clear Offline Posts...", role: .destructive) {
+            .disabled(isEnforcingBudget || isClearingPosts)
+            Button(role: .destructive) {
                 showClearArticlesConfirm = true
+            } label: {
+                HStack {
+                    Text(isClearingPosts ? "Clearing Offline Posts..." : "Clear Offline Posts...")
+                    Spacer()
+                    if isClearingPosts { ProgressView() }
+                }
+            }
+            .disabled(isEnforcingBudget || isClearingPosts)
+            if let storageFeedback {
+                Label(storageFeedback, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
             }
         }
+    }
+
+    func performEnforceStorageBudget() async {
+        guard !isEnforcingBudget else { return }
+        isEnforcingBudget = true
+        storageFeedback = nil
+        defer { isEnforcingBudget = false }
+        let before = diskUsageBytes
+        try? await container.fileStore.enforceStorageBudget(
+            maxBytes: container.downloadSettings.maxStorageBytes,
+            database: container.database
+        )
+        diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
+        container.notifyLibraryChanged()
+        if diskUsageBytes < before {
+            let freed = ByteCountFormatter.string(fromByteCount: before - diskUsageBytes, countStyle: .file)
+            storageFeedback = "Freed \(freed) to stay within storage cap."
+        } else {
+            storageFeedback = "Storage is already within your cap."
+        }
+    }
+
+    func performClearOfflinePosts(preserveBookmarked: Bool) async {
+        guard !isClearingPosts else { return }
+        isClearingPosts = true
+        storageFeedback = nil
+        defer { isClearingPosts = false }
+        try? await container.fileStore.clearAllArchives(database: container.database, preserveBookmarked: preserveBookmarked)
+        diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
+        container.notifyLibraryChanged()
+        container.scheduleWidgetReload()
+        storageFeedback = preserveBookmarked
+            ? "Cleared non-bookmarked offline posts."
+            : "Cleared all offline posts."
     }
 
     func iCloudAndBackupsSection(bindable: Bindable<AppContainer>) -> some View {
@@ -385,6 +434,11 @@ private extension SettingsView {
             }
             Button("Restore Backup") {
                 showImporter = true
+            }
+            if let backupFeedback {
+                Label(backupFeedback, systemImage: backupFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(backupFailed ? .red : .green)
             }
         } header: {
             Text("iCloud & Local Backups")

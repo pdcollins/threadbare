@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsAboutSection: View {
-    @State private var activeDocument: BundledAboutDocument?
+    let onOpenDocument: (BundledAboutDocument) -> Void
 
     private var appVersionLabel: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
@@ -18,14 +18,11 @@ struct SettingsAboutSection: View {
             aboutRow("Source Code on GitHub", document: .sourceCode)
             aboutRow("Third-Party Licenses", document: .thirdPartyNotices)
         }
-        .sheet(item: $activeDocument) { doc in
-            BundledDocumentReaderSheet(document: doc)
-        }
     }
 
     private func aboutRow(_ title: String, document: BundledAboutDocument) -> some View {
         Button {
-            activeDocument = document
+            onOpenDocument(document)
         } label: {
             HStack {
                 Text(title).foregroundStyle(.primary)
@@ -52,6 +49,7 @@ struct SettingsMutedDomainsSection: View {
                     let clean = newMutedDomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     if !clean.isEmpty && !container.downloadSettings.mutedDomains.contains(clean) {
                         container.downloadSettings.mutedDomains.append(clean)
+                        container.recordDomainMuteChange(domain: clean, isMuted: true)
                         newMutedDomain = ""
                         container.notifyLibraryChanged()
                         container.scheduleAutoCloudSync()
@@ -66,6 +64,7 @@ struct SettingsMutedDomainsSection: View {
                         withAnimation {
                             container.downloadSettings.mutedDomains.removeAll { $0 == domain }
                         }
+                        container.recordDomainMuteChange(domain: domain, isMuted: false)
                         container.notifyLibraryChanged()
                         container.scheduleAutoCloudSync()
                     } label: {
@@ -77,7 +76,11 @@ struct SettingsMutedDomainsSection: View {
                 }
             }
             .onDelete { offsets in
+                let removed = offsets.map { container.downloadSettings.mutedDomains[$0] }
                 container.downloadSettings.mutedDomains.remove(atOffsets: offsets)
+                for domain in removed {
+                    container.recordDomainMuteChange(domain: domain, isMuted: false)
+                }
                 container.notifyLibraryChanged()
                 container.scheduleAutoCloudSync()
             }

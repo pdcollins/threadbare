@@ -17,17 +17,16 @@ enum FeedFilter: String, CaseIterable, Identifiable {
 final class FeedMultiSelectState {
     var editMode: EditMode = .inactive
     var selectedIDs: Set<Int> = []
+    var hadNonEmptySelection = false
     var showDeleteConfirm = false
     var selectedDownloadedCount: Int = 0
+    var selectedDownloadableCount: Int = 0
     var hasAnyUnreadSelected: Bool = false
     var hasAnyReadSelected: Bool = false
-    var hasAnyUnbookmarkedSelected: Bool = false
-    var hasAnyBookmarkedSelected: Bool = false
 
     @ObservationIgnored var onMarkRead: (() -> Void)?
     @ObservationIgnored var onMarkUnread: (() -> Void)?
-    @ObservationIgnored var onAddBookmarks: (() -> Void)?
-    @ObservationIgnored var onRemoveBookmarks: (() -> Void)?
+    @ObservationIgnored var onDownloadSelected: (() -> Void)?
     @ObservationIgnored var onRequestDeleteLocal: (() -> Void)?
 
     var isActive: Bool { editMode == .active }
@@ -35,6 +34,7 @@ final class FeedMultiSelectState {
 
     func finish() {
         selectedIDs.removeAll()
+        hadNonEmptySelection = false
         showDeleteConfirm = false
         editMode = .inactive
     }
@@ -42,18 +42,16 @@ final class FeedMultiSelectState {
     func updateCapabilities(from stories: [Story]) {
         guard !selectedIDs.isEmpty else {
             selectedDownloadedCount = 0
+            selectedDownloadableCount = 0
             hasAnyUnreadSelected = false
             hasAnyReadSelected = false
-            hasAnyUnbookmarkedSelected = false
-            hasAnyBookmarkedSelected = false
             return
         }
         let selected = stories.filter { selectedIDs.contains($0.id) }
         selectedDownloadedCount = selected.filter { $0.offlineStatus.isAvailableOffline }.count
+        selectedDownloadableCount = selected.filter { !$0.offlineStatus.isAvailableOffline || $0.offlineStatus == .failed }.count
         hasAnyUnreadSelected = selected.contains { !$0.isRead }
         hasAnyReadSelected = selected.contains { $0.isRead }
-        hasAnyUnbookmarkedSelected = selected.contains { !$0.isBookmarked }
-        hasAnyBookmarkedSelected = selected.contains { $0.isBookmarked }
     }
 }
 
@@ -207,12 +205,20 @@ struct StoryFeedView: View {
             Text("Remove offline files for \(count) \(count == 1 ? "post" : "posts")? Posts that aren't downloaded will be skipped.")
         }
         .onAppear { bindMultiSelectHandlers() }
-        .onChange(of: multiSelect.selectedIDs) { _, _ in
-            multiSelect.updateCapabilities(from: displayedStories)
+        .onChange(of: multiSelect.selectedIDs) { _, newValue in
+            if !newValue.isEmpty {
+                multiSelect.hadNonEmptySelection = true
+                multiSelect.updateCapabilities(from: displayedStories)
+            } else if multiSelect.isActive && multiSelect.hadNonEmptySelection {
+                multiSelect.finish()
+            } else {
+                multiSelect.updateCapabilities(from: displayedStories)
+            }
         }
         .onChange(of: multiSelect.editMode) { _, newMode in
-            if newMode != .active && !multiSelect.selectedIDs.isEmpty {
+            if newMode != .active {
                 multiSelect.selectedIDs.removeAll()
+                multiSelect.hadNonEmptySelection = false
             }
             multiSelect.updateCapabilities(from: displayedStories)
         }
@@ -260,6 +266,7 @@ struct StoryFeedView: View {
     private func storyRow(for story: Story) -> some View {
         rowButton(for: story)
             .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 14))
+            .listRowSeparator(story.id == displayedStories.last?.id ? .hidden : .visible, edges: .bottom)
             .listRowBackground(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(isSplitSidebar && !multiSelect.isActive && selectedStory?.id == story.id
@@ -271,7 +278,7 @@ struct StoryFeedView: View {
             .contextMenu { storyContextMenu(for: story) }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 Button { Task { await toggleReadState(story) } } label: {
-                    Label(story.isRead ? "Unread" : "Read", systemImage: story.isRead ? "envelope.badge" : "checkmark.circle")
+                    Label(story.isRead ? "Unread" : "Read", systemImage: story.isRead ? "envelope.badge" : "envelope.open")
                 }.tint(.blue)
                 Button { container.enqueueForListening(story) } label: { Label("Queue Audio", systemImage: "headphones") }.tint(.indigo)
             }
@@ -334,8 +341,7 @@ struct StoryFeedView: View {
     private func bindMultiSelectHandlers() {
         multiSelect.onMarkRead = { Task { await performBatchMarkRead(true) } }
         multiSelect.onMarkUnread = { Task { await performBatchMarkRead(false) } }
-        multiSelect.onAddBookmarks = { Task { await performBatchBookmark(true) } }
-        multiSelect.onRemoveBookmarks = { Task { await performBatchBookmark(false) } }
+        multiSelect.onDownloadSelected = { performBatchDownload() }
         multiSelect.onRequestDeleteLocal = {
             if multiSelect.selectedDownloadedCount > 0 {
                 multiSelect.showDeleteConfirm = true
@@ -347,18 +353,22 @@ struct StoryFeedView: View {
         let ids = Array(multiSelect.selectedIDs)
         guard !ids.isEmpty else { return }
         try? await container.repository.markStoriesRead(ids: ids, isRead: isRead)
+        container.recordReadChange(storyIDs: ids, isRead: isRead)
         multiSelect.finish()
         container.notifyLibraryChanged()
         container.scheduleAutoCloudSync()
     }
 
-    private func performBatchBookmark(_ isBookmarked: Bool) async {
-        let ids = Array(multiSelect.selectedIDs)
-        guard !ids.isEmpty else { return }
-        try? await container.repository.setStoriesBookmarked(ids: ids, isBookmarked: isBookmarked)
+    private func performBatchDownload() {
+        let ids = multiSelect.selectedIDs
+        let targets = displayedStories.filter {
+            ids.contains($0.id) && (!$0.offlineStatus.isAvailableOffline || $0.offlineStatus == .failed)
+        }
         multiSelect.finish()
-        container.notifyLibraryChanged()
-        container.scheduleAutoCloudSync()
+        for story in targets {
+            let shouldForce = story.offlineStatus == .failed || story.offlineStatus == .commentsOnlyPaywalled
+            container.ensureStoryDownloadStarted(story, force: shouldForce)
+        }
     }
 
     private func performBatchDeleteLocal() async {
@@ -386,7 +396,7 @@ private struct FeedMultiSelectActionBar: View {
             Button {
                 multiSelect.onMarkRead?()
             } label: {
-                Image(systemName: "checkmark.circle")
+                Image(systemName: "envelope.open")
                     .font(.system(size: 18, weight: .medium))
                     .frame(maxWidth: .infinity, minHeight: 38)
             }
@@ -404,24 +414,15 @@ private struct FeedMultiSelectActionBar: View {
             .accessibilityLabel("Mark Unread")
 
             Button {
-                multiSelect.onAddBookmarks?()
+                multiSelect.onDownloadSelected?()
             } label: {
-                Image(systemName: "bookmark.fill")
-                    .font(.system(size: 17, weight: .medium))
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(multiSelect.selectedDownloadableCount > 0 ? Color.orange : Color.secondary.opacity(0.45))
                     .frame(maxWidth: .infinity, minHeight: 38)
             }
-            .disabled(!multiSelect.hasAnyUnbookmarkedSelected)
-            .accessibilityLabel("Add to Bookmarks")
-
-            Button {
-                multiSelect.onRemoveBookmarks?()
-            } label: {
-                Image(systemName: "bookmark.slash")
-                    .font(.system(size: 17, weight: .medium))
-                    .frame(maxWidth: .infinity, minHeight: 38)
-            }
-            .disabled(!multiSelect.hasAnyBookmarkedSelected)
-            .accessibilityLabel("Remove from Bookmarks")
+            .disabled(multiSelect.selectedDownloadableCount == 0)
+            .accessibilityLabel("Download Selected Posts")
 
             Button(role: .destructive) {
                 multiSelect.onRequestDeleteLocal?()
@@ -470,6 +471,7 @@ private extension StoryFeedView {
         let clean = domain.lowercased()
         if !container.downloadSettings.mutedDomains.contains(clean) {
             container.downloadSettings.mutedDomains.append(clean)
+            container.recordDomainMuteChange(domain: clean, isMuted: true)
             container.notifyLibraryChanged()
             container.scheduleAutoCloudSync()
         }
@@ -515,13 +517,17 @@ private extension StoryFeedView {
     }
 
     func toggleBookmark(_ story: Story) async {
-        _ = try? await container.repository.toggleBookmark(storyID: story.id)
+        if let updated = try? await container.repository.toggleBookmark(storyID: story.id) {
+            container.recordBookmarkChange(storyIDs: [story.id], isBookmarked: updated)
+        }
         container.scheduleAutoCloudSync()
         await reloadLocal(preserveOrder: filterMode == .all, animated: filterMode != .all)
     }
 
     func toggleReadState(_ story: Story) async {
-        try? await container.repository.markRead(storyID: story.id, isRead: !story.isRead)
+        let next = !story.isRead
+        try? await container.repository.markRead(storyID: story.id, isRead: next)
+        container.recordReadChange(storyIDs: [story.id], isRead: next)
         container.scheduleAutoCloudSync()
         await reloadLocal(preserveOrder: filterMode == .all, animated: false)
     }
@@ -577,7 +583,7 @@ private extension StoryFeedView {
         }
 
         if animated && !reduceMotion {
-            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+            withAnimation(.easeInOut(duration: 0.22)) {
                 stories = resolved
             }
         } else {

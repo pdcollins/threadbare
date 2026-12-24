@@ -224,6 +224,7 @@ struct LinkedArticleReaderSheet: View {
         guard archive != nil else { return }
         if let updated = try? await container.repository.toggleBookmark(storyID: syntheticStoryID) {
             isBookmarked = updated
+            container.recordBookmarkChange(storyIDs: [syntheticStoryID], isBookmarked: updated)
             if updated && !isSavedOffline {
                 try? await container.repository.setSavedExternalFlag(storyID: syntheticStoryID, isSaved: true)
                 isSavedOffline = true

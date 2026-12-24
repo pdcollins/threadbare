@@ -13,12 +13,20 @@ public struct StoryNavigationTarget: Equatable, Sendable {
     public let storyID: Int
     public let openComments: Bool
     public let targetCommentID: Int?
+    public let targetHighlightQuote: String?
     public let nonce: UUID
 
-    public init(storyID: Int, openComments: Bool, targetCommentID: Int? = nil, nonce: UUID = UUID()) {
+    public init(
+        storyID: Int,
+        openComments: Bool,
+        targetCommentID: Int? = nil,
+        targetHighlightQuote: String? = nil,
+        nonce: UUID = UUID()
+    ) {
         self.storyID = storyID
         self.openComments = openComments
         self.targetCommentID = targetCommentID
+        self.targetHighlightQuote = targetHighlightQuote
         self.nonce = nonce
     }
 }
@@ -228,11 +236,17 @@ public final class AppContainer {
         }
     }
 
-    public func navigateToStory(id storyID: Int, openComments: Bool, targetCommentID: Int? = nil) {
+    public func navigateToStory(
+        id storyID: Int,
+        openComments: Bool,
+        targetCommentID: Int? = nil,
+        targetHighlightQuote: String? = nil
+    ) {
         pendingNavigationTarget = StoryNavigationTarget(
             storyID: storyID,
             openComments: openComments,
-            targetCommentID: targetCommentID
+            targetCommentID: targetCommentID,
+            targetHighlightQuote: targetHighlightQuote
         )
     }
 
@@ -297,6 +311,71 @@ public final class AppContainer {
 
     public func recordLocalReadStateReset() {
         UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: "threadbare.readStateResetAt")
+    }
+
+    // MARK: - Sync Tombstones (prevent iCloud merge from resurrecting local removals)
+
+    private static let tombstonesDefaultsKey = "threadbare.syncTombstones.v1"
+
+    public func loadSyncTombstones() -> SyncTombstones {
+        guard let data = UserDefaults.standard.data(forKey: Self.tombstonesDefaultsKey),
+              var decoded = try? JSONDecoder().decode(SyncTombstones.self, from: data) else {
+            return SyncTombstones()
+        }
+        decoded.prune(olderThan: Date(timeIntervalSinceNow: -30 * 86_400))
+        return decoded
+    }
+
+    public func saveSyncTombstones(_ tombstones: SyncTombstones) {
+        var pruned = tombstones
+        pruned.prune(olderThan: Date(timeIntervalSinceNow: -30 * 86_400))
+        if let data = try? JSONEncoder().encode(pruned) {
+            UserDefaults.standard.set(data, forKey: Self.tombstonesDefaultsKey)
+        }
+    }
+
+    public func recordBookmarkChange(storyIDs: [Int], isBookmarked: Bool) {
+        var tombstones = loadSyncTombstones()
+        for id in storyIDs {
+            if isBookmarked {
+                tombstones.unbookmarkedIDs.removeValue(forKey: id)
+            } else {
+                tombstones.unbookmarkedIDs[id] = .now
+            }
+        }
+        saveSyncTombstones(tombstones)
+    }
+
+    public func recordReadChange(storyIDs: [Int], isRead: Bool) {
+        var tombstones = loadSyncTombstones()
+        for id in storyIDs {
+            if isRead {
+                tombstones.unreadIDs.removeValue(forKey: id)
+            } else {
+                tombstones.unreadIDs[id] = .now
+            }
+        }
+        saveSyncTombstones(tombstones)
+    }
+
+    public func recordHighlightsDeleted(ids: [UUID]) {
+        var tombstones = loadSyncTombstones()
+        for id in ids {
+            tombstones.deletedHighlightIDs[id.uuidString] = .now
+        }
+        saveSyncTombstones(tombstones)
+    }
+
+    public func recordDomainMuteChange(domain: String, isMuted: Bool) {
+        let clean = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !clean.isEmpty else { return }
+        var tombstones = loadSyncTombstones()
+        if isMuted {
+            tombstones.unmutedDomains.removeValue(forKey: clean)
+        } else {
+            tombstones.unmutedDomains[clean] = .now
+        }
+        saveSyncTombstones(tombstones)
     }
 }
 
