@@ -208,3 +208,48 @@ private func makeTempStore() throws -> TempStore {
     #expect(FileManager.default.fileExists(atPath: downloadingURL.path))
     await fileStore.endProtecting(storyID: 402)
 }
+
+@Test func persistsReadingProgressPDFPageAndScopedSearch() async throws {
+    let store = try makeTempStore()
+    defer { try? FileManager.default.removeItem(at: store.directory) }
+    let repo = store.repository
+
+    let cachedBookmarked = Story(
+        id: 501, title: "Rust Compiler Internals", url: URL(string: "https://example.com/rust"),
+        author: "alice", score: 150, commentCount: 25, createdAt: .now
+    )
+    let uncachedStory = Story(
+        id: 502, title: "Rust Async Runtime", url: URL(string: "https://example.com/rust2"),
+        author: "bob", score: 80, commentCount: 10, createdAt: .now
+    )
+    try await repo.upsertStories([cachedBookmarked, uncachedStory], for: .top)
+    _ = try await repo.toggleBookmark(storyID: 501)
+    try await repo.saveArchive(
+        ArchivedArticle(
+            storyID: 501, sourceURL: cachedBookmarked.url!, extractedTitle: cachedBookmarked.title,
+            plainText: "Borrow checker details.", estimatedReadingMinutes: 5, byteSize: 256
+        ),
+        status: .readerCached
+    )
+
+    try await repo.saveReadingProgress(0.64, for: 501)
+    try await repo.savePDFPage(7, for: 501)
+    #expect(abs(repo.fetchReadingProgressSync(for: 501) - 0.64) < 0.001)
+    #expect(repo.fetchPDFPageSync(for: 501) == 7)
+
+    let comments = [
+        Comment(id: 5010, storyID: 501, parentID: nil, author: "u1", textHTML: "Great post", createdAt: .now, depth: 0, sortOrder: 0)
+    ]
+    try await repo.saveComments(comments, for: 501)
+    let loaded = try await repo.fetchStory(id: 501)
+    #expect(loaded?.lastKnownCommentCount == 1)
+
+    let allRust = try await repo.searchOfflineStories(query: "Rust")
+    #expect(Set(allRust.map(\.id)) == [501, 502])
+
+    let offlineRust = try await repo.searchOfflineStories(query: "Rust", onlyOfflineReady: true)
+    #expect(offlineRust.map(\.id) == [501])
+
+    let bookmarkedRust = try await repo.searchOfflineStories(query: "Rust", onlyBookmarked: true)
+    #expect(bookmarkedRust.map(\.id) == [501])
+}

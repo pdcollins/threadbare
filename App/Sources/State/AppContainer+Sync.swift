@@ -30,6 +30,10 @@ public extension AppContainer {
             )
             return
         }
+        if !isOnline {
+            audioReader.showPlaybackNotice("Download this article while online to listen offline.")
+            return
+        }
         let statusText = stageAnimator.currentStage(for: story.id) != nil ? "Processing..." : "Downloading..."
         audioReader.prepareAndPlay(
             storyID: story.id,
@@ -41,7 +45,13 @@ public extension AppContainer {
             guard let self else { return nil }
             await self.archiveStoryImmediately(story)
             let fetched = try? await self.repository.fetchArchive(storyID: story.id)
-            return fetched?.plainText ?? story.textHTML ?? story.title
+            if let text = fetched?.plainText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
+            }
+            if let selfText = story.textHTML, !selfText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return selfText
+            }
+            return nil
         }
     }
 
@@ -66,6 +76,10 @@ public extension AppContainer {
                 sourceDomain: story.domain,
                 artworkDirectory: dir
             )
+            return
+        }
+        if !isOnline {
+            audioReader.showPlaybackNotice("Download this article while online to queue offline audio.")
             return
         }
         let initialStatus = stageAnimator.currentStage(for: story.id) != nil ? "Processing..." : "Downloading..."
@@ -102,9 +116,15 @@ public extension AppContainer {
             }
         }
         let fetched = try? await repository.fetchArchive(storyID: story.id)
-        let text = fetched?.plainText ?? story.textHTML ?? story.title
+        let resolvedText = fetched?.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackSelf = story.textHTML?.trimmingCharacters(in: .whitespacesAndNewlines)
         await MainActor.run {
-            self.audioReader.completeQueuedItem(id: placeholderID, plainText: text, artworkDirectory: dir)
+            if let text = (resolvedText?.isEmpty == false ? resolvedText : (fallbackSelf?.isEmpty == false ? fallbackSelf : nil)) {
+                self.audioReader.completeQueuedItem(id: placeholderID, plainText: text, artworkDirectory: dir)
+            } else {
+                self.audioReader.removeQueueItem(id: placeholderID)
+                self.audioReader.showPlaybackNotice("Couldn't download \"\(story.title)\" for audio queue.")
+            }
         }
     }
 

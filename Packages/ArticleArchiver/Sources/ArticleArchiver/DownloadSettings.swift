@@ -99,6 +99,7 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
     public var maxStorageBudgetMB: Int = 500
     public var searchLookbackWindow: SearchLookbackWindow = .last24Hours
     public var hideReadStories: Bool = false
+    public var openLinksInAppReader: Bool = true
     public var mutedDomains: [String] = []
 
     public init() {}
@@ -125,6 +126,7 @@ public struct DownloadSettings: Codable, Sendable, Equatable {
         maxStorageBudgetMB = try container.decodeIfPresent(Int.self, forKey: .maxStorageBudgetMB) ?? 500
         searchLookbackWindow = try container.decodeIfPresent(SearchLookbackWindow.self, forKey: .searchLookbackWindow) ?? .last24Hours
         hideReadStories = try container.decodeIfPresent(Bool.self, forKey: .hideReadStories) ?? false
+        openLinksInAppReader = try container.decodeIfPresent(Bool.self, forKey: .openLinksInAppReader) ?? true
         mutedDomains = try container.decodeIfPresent([String].self, forKey: .mutedDomains) ?? []
     }
 

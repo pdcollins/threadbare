@@ -59,4 +59,46 @@ public extension StoryRepository {
     func setBookmark(storyID: Int, isBookmarked: Bool) async throws {
         try await updateBookmarkFlag(storyID: storyID, isBookmarked: isBookmarked)
     }
+
+    // MARK: - Reading Progress & PDF Page
+
+    func saveReadingProgress(_ progress: Double, for storyID: Int) async throws {
+        let clamped = min(1.0, max(0.0, progress))
+        try await database.dbPool.write { dbConn in
+            try dbConn.execute(
+                sql: "UPDATE stories SET readingProgress = ? WHERE id = ?",
+                arguments: [clamped, storyID]
+            )
+        }
+    }
+
+    nonisolated func fetchReadingProgressSync(for storyID: Int) -> Double {
+        (try? database.dbPool.read { dbConn in
+            try Double.fetchOne(
+                dbConn,
+                sql: "SELECT readingProgress FROM stories WHERE id = ?",
+                arguments: [storyID]
+            )
+        }) ?? 0.0
+    }
+
+    func savePDFPage(_ page: Int, for storyID: Int) async throws {
+        guard page >= 1 else { return }
+        try await database.dbPool.write { dbConn in
+            try dbConn.execute(
+                sql: "UPDATE stories SET lastPDFPage = ? WHERE id = ?",
+                arguments: [page, storyID]
+            )
+        }
+    }
+
+    nonisolated func fetchPDFPageSync(for storyID: Int) -> Int? {
+        try? database.dbPool.read { dbConn in
+            try Int.fetchOne(
+                dbConn,
+                sql: "SELECT lastPDFPage FROM stories WHERE id = ?",
+                arguments: [storyID]
+            )
+        }
+    }
 }

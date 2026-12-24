@@ -77,6 +77,7 @@ public struct Story: Identifiable, Codable, Sendable, Hashable {
     public var isRead: Bool
     public var isBookmarked: Bool
     public var offlineStatus: OfflineStatus
+    public var lastKnownCommentCount: Int
 
     public var domain: String? {
         url?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
@@ -98,7 +99,8 @@ public struct Story: Identifiable, Codable, Sendable, Hashable {
         feedTypes: Set<FeedType> = [],
         isRead: Bool = false,
         isBookmarked: Bool = false,
-        offlineStatus: OfflineStatus = .notDownloaded
+        offlineStatus: OfflineStatus = .notDownloaded,
+        lastKnownCommentCount: Int = 0
     ) {
         self.id = id
         self.title = title
@@ -112,6 +114,7 @@ public struct Story: Identifiable, Codable, Sendable, Hashable {
         self.isRead = isRead
         self.isBookmarked = isBookmarked
         self.offlineStatus = offlineStatus
+        self.lastKnownCommentCount = lastKnownCommentCount
     }
 }
 

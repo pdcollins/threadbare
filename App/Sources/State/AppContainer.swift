@@ -48,6 +48,9 @@ public final class AppContainer {
         didSet {
             UserDefaults.standard.set(iCloudSyncEnabled, forKey: "iCloudSyncEnabled")
             Task { await cloudSync.setEnabled(iCloudSyncEnabled) }
+            if iCloudSyncEnabled {
+                scheduleAutoCloudSync(delaySeconds: 0.5)
+            }
         }
     }
 
@@ -69,6 +72,8 @@ public final class AppContainer {
     var libraryNotifyDebounceTask: Task<Void, Never>?
     var settingsPersistWorkItem: DispatchWorkItem?
     var predictivePrefetchTask: Task<Void, Never>?
+    var autoCloudSyncTask: Task<Void, Never>?
+    var widgetReloadTask: Task<Void, Never>?
     private let pathMonitor = NWPathMonitor()
     nonisolated private static let systemWorkQueue = DispatchQueue(label: "com.threadbare.system-work", qos: .utility)
 
@@ -320,6 +325,7 @@ public extension AppContainer {
                 self.inFlightStoryTasks.removeValue(forKey: storyID)
                 self.stageAnimator.reportCompleted(for: storyID)
                 self.notifyLibraryChanged()
+                self.scheduleWidgetReload()
             }
         }
     }
@@ -382,5 +388,8 @@ public extension AppContainer {
             stageAnimator.finishBulkAlreadyUpToDate()
         }
         notifyLibraryChanged()
+        if syncedCount > 0 {
+            scheduleWidgetReload()
+        }
     }
 }

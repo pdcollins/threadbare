@@ -19,14 +19,20 @@ extension OfflineSyncCoordinator {
     func fetchPendingTopStories(settings: DownloadSettings) async throws -> [Story] {
         var targets: [Story] = []
         let feeds = settings.feedsToSync.isEmpty ? [FeedType.top] : Array(settings.feedsToSync)
-        let feedRefreshLimit = max(50, settings.storiesPerSync)
+        let feedRefreshLimit = max(60, settings.storiesPerSync * 2)
 
         for feed in feeds {
             // When the user already has this feed loaded locally, preserve their visible list order
             // instead of silently refreshing and reordering posts while they look at the screen.
-            let local = (try? await repository.fetchStories(feed: feed, mutedDomains: settings.mutedDomains)) ?? []
-            if local.count >= min(settings.storiesPerSync, 10) {
-                targets.append(contentsOf: local)
+            let local = (try? await repository.fetchStories(
+                feed: feed,
+                hideRead: settings.hideReadStories,
+                mutedDomains: settings.mutedDomains,
+                limit: feedRefreshLimit
+            )) ?? []
+            let localPending = local.filter { !$0.offlineStatus.isAvailableOffline }
+            if localPending.count >= settings.storiesPerSync || local.count >= feedRefreshLimit {
+                targets.append(contentsOf: localPending)
             } else {
                 let fetched = try await refreshFeed(
                     feed,
@@ -34,13 +40,16 @@ extension OfflineSyncCoordinator {
                     allowsExpensiveNetworkAccess: !settings.wifiOnly,
                     allowsConstrainedNetworkAccess: !settings.respectLowDataMode
                 )
-                targets.append(contentsOf: fetched)
+                let filtered = fetched.filter { story in
+                    (!settings.hideReadStories || !story.isRead) && !story.offlineStatus.isAvailableOffline
+                }
+                targets.append(contentsOf: filtered)
             }
         }
 
         var seen = Set<Int>()
-        let topN = targets.filter { seen.insert($0.id).inserted }.prefix(settings.storiesPerSync)
-        return topN.filter { !$0.offlineStatus.isAvailableOffline }
+        let deduplicated = targets.filter { seen.insert($0.id).inserted }
+        return Array(deduplicated.prefix(settings.storiesPerSync))
     }
 
     func downloadPhaseConcurrently(

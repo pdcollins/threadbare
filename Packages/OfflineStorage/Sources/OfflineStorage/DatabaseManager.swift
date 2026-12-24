@@ -35,6 +35,12 @@ public final class DatabaseManager: Sendable {
                 table.column("textHTML")
             }
         }
+        migrator.registerMigration("v3_reading_progress") { database in
+            try database.alter(table: "stories") { table in
+                table.add(column: "readingProgress", .double).notNull().defaults(to: 0.0)
+                table.add(column: "lastPDFPage", .integer)
+            }
+        }
         return migrator
     }
 

@@ -28,11 +28,15 @@ struct ThreadbareApp: App {
                     if phase == .background {
                         container.scheduleBackgroundTasksAsync()
                     } else if phase == .active {
-                        Task.detached(priority: .background) {
-                            // Let initial feed render and user scrolling settle completely before background recovery.
-                            try? await Task.sleep(for: .seconds(6.0))
+                        Task.detached(priority: .userInitiated) {
+                            try? await Task.sleep(for: .milliseconds(400))
                             await processShareExtensionQueue()
+                        }
+                        Task.detached(priority: .background) {
+                            // Let initial feed render and user scrolling settle before background recovery & cloud sync.
+                            try? await Task.sleep(for: .seconds(4.0))
                             await container.resumePendingOfflineProcessing()
+                            await container.scheduleAutoCloudSync(delaySeconds: 0.5)
                         }
                     }
                 }
@@ -166,12 +170,15 @@ struct ThreadbareApp: App {
                 createdAt: item.addedAt,
                 isBookmarked: true
             )
-            try? await container.repository.upsertStories([syntheticStory], for: .top)
+            try? await container.repository.ensureStoryExists(syntheticStory)
+            try? await container.repository.updateBookmarkFlag(storyID: syntheticStory.id, isBookmarked: true)
             _ = try? await container.syncCoordinator.archiveSingleStory(
                 syntheticStory,
                 settings: container.downloadSettings
             )
         }
         container.notifyLibraryChanged()
+        container.scheduleWidgetReload()
+        container.scheduleAutoCloudSync()
     }
 }

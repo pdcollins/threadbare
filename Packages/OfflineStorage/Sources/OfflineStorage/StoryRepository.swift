@@ -228,20 +228,33 @@ public extension StoryRepository {
         return (sql, args)
     }
 
-    func searchOfflineStories(query: String, since: Date? = nil, limit: Int = 50) async throws -> [Story] {
-        let ids = try await database.searchOfflineStoryIDs(matching: query, limit: limit)
+    func searchOfflineStories(
+        query: String,
+        since: Date? = nil,
+        onlyOfflineReady: Bool = false,
+        onlyBookmarked: Bool = false,
+        limit: Int = 50
+    ) async throws -> [Story] {
+        let ids = try await database.searchOfflineStoryIDs(matching: query, limit: limit * 2)
         guard !ids.isEmpty else { return [] }
         return try await database.dbPool.read { dbConn in
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
+            var clauses = ["id IN (\(placeholders))"]
+            if onlyOfflineReady {
+                clauses.append("offlineStatus IN ('readerCached', 'webArchiveCached', 'pdfCached', 'commentsOnlyPaywalled')")
+            }
+            if onlyBookmarked {
+                clauses.append("isBookmarked = 1")
+            }
             let rows = try Row.fetchAll(
                 dbConn,
-                sql: "SELECT * FROM stories WHERE id IN (\(placeholders))",
+                sql: "SELECT * FROM stories WHERE \(clauses.joined(separator: " AND "))",
                 arguments: StatementArguments(ids)
             )
             let byID = Dictionary(uniqueKeysWithValues: rows.compactMap(Self.storyFromRow).map { ($0.id, $0) })
             let matched = ids.compactMap { byID[$0] }
-            guard let since else { return matched }
-            return matched.filter { $0.createdAt >= since }
+            let filtered = since.map { cutoff in matched.filter { $0.createdAt >= cutoff } } ?? matched
+            return Array(filtered.prefix(limit))
         }
     }
 
@@ -319,7 +332,8 @@ public extension StoryRepository {
             feedTypes: feeds,
             isRead: row["isRead"],
             isBookmarked: row["isBookmarked"],
-            offlineStatus: OfflineStatus(rawValue: row["offlineStatus"]) ?? .notDownloaded
+            offlineStatus: OfflineStatus(rawValue: row["offlineStatus"]) ?? .notDownloaded,
+            lastKnownCommentCount: row["lastKnownCommentCount"] ?? 0
         )
     }
 }
