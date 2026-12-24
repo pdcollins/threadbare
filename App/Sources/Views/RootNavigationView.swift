@@ -13,6 +13,7 @@ struct RootNavigationView: View {
     @Environment(AudioReaderController.self) private var audioReader
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedFeed: FeedType = .top
+    @State private var searchText: String = ""
     @State private var compactPath: [Story] = []
     @State private var isShowingComments = false
     @State private var showSettings = false
@@ -21,7 +22,7 @@ struct RootNavigationView: View {
         Group {
             if horizontalSizeClass == .compact {
                 NavigationStack(path: $compactPath) {
-                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, isSplitSidebar: false)
+                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, searchText: $searchText, isSplitSidebar: false)
                         .toolbar { primaryFeedToolbar }
                         .navigationDestination(for: Story.self) { story in
                             DuoStoryDetailView(
@@ -33,7 +34,7 @@ struct RootNavigationView: View {
                 }
             } else {
                 NavigationSplitView {
-                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, isSplitSidebar: true)
+                    StoryFeedView(selectedFeed: $selectedFeed, selectedStory: $selectedStory, searchText: $searchText, isSplitSidebar: true)
                         .toolbar { primaryFeedToolbar }
                 } detail: {
                     if let story = selectedStory {

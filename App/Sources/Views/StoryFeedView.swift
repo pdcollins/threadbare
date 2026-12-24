@@ -14,6 +14,7 @@ enum FeedFilter: String, CaseIterable, Identifiable {
 struct StoryFeedView: View {
     @Binding var selectedFeed: FeedType
     @Binding var selectedStory: Story?
+    @Binding var searchText: String
     var isSplitSidebar: Bool = false
 
     @Environment(AppContainer.self) private var container
@@ -21,7 +22,6 @@ struct StoryFeedView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var stories: [Story] = []
     @State private var readingMinutesByStoryID: [Int: Int] = [:]
-    @State private var searchText = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var filterMode: FeedFilter = .all
     @State private var isRefreshing = false
@@ -100,27 +100,31 @@ struct StoryFeedView: View {
         .task(id: selectedFeed) {
             container.activeFeed = selectedFeed
             hasMorePages = true
+            if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if stories.isEmpty { performSearch(query: searchText) } else { await refreshDisplayedStoryStatesFromDisk() }
+                return
+            }
             await reloadLocal(preserveOrder: false, animated: false)
-            // Only auto-refresh a feed on its first load in this session (or if empty) so posts
-            // never silently reorder while the user is reading unless they manually pull to refresh.
             if !container.loadedFeedsInSession.contains(selectedFeed) || stories.isEmpty {
                 container.loadedFeedsInSession.insert(selectedFeed)
                 await refreshFromNetwork(animated: !stories.isEmpty)
             }
         }
-        .onChange(of: filterMode) { _, _ in Task { await reloadLocal(preserveOrder: false, animated: true) } }
+        .onChange(of: filterMode) { _, _ in
+            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Task { await reloadLocal(preserveOrder: false, animated: true) }
+            } else { performSearch(query: searchText) }
+        }
         .onChange(of: container.libraryRevision) { _, _ in
             if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
                 Task { await reloadLocal(preserveOrder: filterMode == .all, animated: filterMode != .all) }
-            } else {
-                Task { await refreshDisplayedStoryStatesFromDisk() }
-            }
+            } else { Task { await refreshDisplayedStoryStatesFromDisk() } }
         }
         .onChange(of: container.downloadSettings.searchLookbackWindow) { _, _ in
             if !searchText.trimmingCharacters(in: .whitespaces).isEmpty { performSearch(query: searchText) }
         }
         .onChange(of: container.downloadSettings.hideReadStories) { _, _ in
-            Task { await reloadLocal(preserveOrder: false, animated: true) }
+            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Task { await reloadLocal(preserveOrder: false, animated: true) } }
         }
         .onChange(of: searchText) { _, newValue in performSearch(query: newValue) }
         .sheet(item: $sharePayload) { ActivityShareSheet(items: $0.items).presentationDetents([.medium, .large]) }
