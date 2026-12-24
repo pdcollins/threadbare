@@ -136,6 +136,22 @@ enum ReaderStylesheet {
       tr:last-child td { border-bottom: none; }
       hr { border: 0; border-top: 1px solid var(--hairline); margin: 1.8em 0; }
       a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; word-break: break-word; }
+      mark.tb-highlight {
+        background: color-mix(in srgb, var(--accent) 24%, transparent);
+        color: inherit;
+        padding: 1px 2px;
+        border-radius: 4px;
+      }
+      mark.tb-find-match {
+        background: rgba(255, 214, 10, 0.45);
+        color: inherit;
+        border-radius: 3px;
+      }
+      mark.tb-find-current {
+        background: var(--accent);
+        color: #FFFFFF;
+        border-radius: 3px;
+      }
     """
 }
 

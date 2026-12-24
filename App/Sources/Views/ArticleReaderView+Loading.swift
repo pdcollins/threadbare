@@ -1,0 +1,173 @@
+import ArticleArchiver
+import HNCore
+import OfflineStorage
+import SwiftUI
+
+extension ArticleReaderView {
+    func loadOrDownloadOnTheFly() async {
+        let targetStoryID = story.id
+        currentStatus = story.offlineStatus
+        downloadFailedOffline = false
+        let restoredProgress = container.repository.fetchReadingProgressSync(for: targetStoryID)
+        initialScrollProgress = restoredProgress
+        readingProgress = restoredProgress
+        savedPDFPage = container.repository.fetchPDFPageSync(for: targetStoryID)
+        embeddedLinks = EmbeddedLinkExtractor.extractArticleLinks(from: story.textHTML, excluding: story.url)
+
+        let syncArchive = try? await container.repository.fetchArchive(storyID: targetStoryID)
+        guard !Task.isCancelled, story.id == targetStoryID else { return }
+        let dir = container.fileStore.storyDirectoryURL(for: targetStoryID)
+        let validArchive = Self.archiveHasLocalFile(syncArchive, in: dir, allowPlainTextFallback: !container.isOnline) ? syncArchive : nil
+        archive = validArchive
+        storyDirectory = dir
+        if validArchive == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline) {
+            liveWebStoryID = targetStoryID
+            hasWebArchive = true
+            viewMode = .webArchive
+        } else {
+            liveWebStoryID = nil
+            selectDefaultViewMode(for: validArchive)
+        }
+        await syncLoadedStoryStatus(validArchive: validArchive, targetStoryID: targetStoryID)
+
+        await refreshEmbeddedArchives()
+        guard !Task.isCancelled, story.id == targetStoryID else { return }
+        try? await container.repository.markRead(storyID: targetStoryID)
+        container.schedulePredictivePrefetch(afterReading: story)
+        await resolveMissingArchive(targetStoryID: targetStoryID)
+        guard !Task.isCancelled, story.id == targetStoryID else { return }
+        checkedStoryID = targetStoryID
+    }
+
+    func syncLoadedStoryStatus(validArchive: ArchivedArticle?, targetStoryID: Int) async {
+        if let validArchive {
+            checkedStoryID = targetStoryID
+            if !story.offlineStatus.isAvailableOffline {
+                let repaired: OfflineStatus = validArchive.pdfPath != nil
+                    ? .pdfCached : (validArchive.webArchivePath != nil ? .webArchiveCached : .readerCached)
+                try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: repaired)
+                container.notifyLibraryChanged()
+            }
+        } else if story.url == nil {
+            checkedStoryID = targetStoryID
+            if !story.offlineStatus.isAvailableOffline {
+                try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: .readerCached)
+                container.notifyLibraryChanged()
+            }
+        } else {
+            visibleRenderKey = nil
+        }
+    }
+
+    func resolveMissingArchive(targetStoryID: Int) async {
+        if archive == nil, let offlineStatus = await container.syncCoordinator.processStagedStoryIfPresent(story, settings: container.downloadSettings) {
+            guard !Task.isCancelled, story.id == targetStoryID else { return }
+            currentStatus = offlineStatus; archive = try? await container.repository.fetchArchive(storyID: targetStoryID)
+            selectDefaultViewMode(for: archive); container.notifyLibraryChanged()
+        }
+        if archive == nil, let freshlyCached = try? await container.repository.fetchArchive(storyID: targetStoryID) {
+            guard !Task.isCancelled, story.id == targetStoryID else { return }
+            if Self.archiveHasLocalFile(freshlyCached, in: container.fileStore.storyDirectoryURL(for: targetStoryID), allowPlainTextFallback: !container.isOnline) {
+                archive = freshlyCached; selectDefaultViewMode(for: freshlyCached)
+            }
+        }
+        if archive == nil, story.url != nil { await downloadOnDemand() } else if !embeddedLinks.isEmpty { await prefetchMissingEmbeddedLinks() }
+    }
+
+    func reloadCachedArchiveIfAvailable() {
+        let dir = container.fileStore.storyDirectoryURL(for: story.id)
+        guard let freshlyCached = container.repository.fetchArchiveSync(storyID: story.id),
+              Self.archiveHasLocalFile(freshlyCached, in: dir, allowPlainTextFallback: !container.isOnline) else { return }
+        guard archive?.storyID != story.id || archive?.archivedAt != freshlyCached.archivedAt else { return }
+        archive = freshlyCached; storyDirectory = dir; selectDefaultViewMode(for: freshlyCached); checkedStoryID = story.id
+    }
+
+    func refreshEmbeddedArchives() async {
+        var found: [URL: ArchivedArticle] = [:]
+        for link in embeddedLinks {
+            if let cached = try? await container.repository.fetchArchive(storyID: URLSanitizer.stableSyntheticID(for: link)) { found[link] = cached }
+        }
+        embeddedArchives = found
+    }
+
+    func prefetchMissingEmbeddedLinks() async {
+        guard embeddedArchives.count < embeddedLinks.count else { return }
+        var settings = container.downloadSettings
+        settings.wifiOnly = false; settings.respectLowDataMode = false; settings.includeComments = true
+        await container.syncCoordinator.archiveEmbeddedLinks(in: story, settings: settings); await refreshEmbeddedArchives()
+    }
+
+    func downloadOnDemand() async {
+        let targetStoryID = story.id
+        guard !isDownloading else { return }
+        if let articleURL = story.url, SocialPostArchiver.parseTarget(from: articleURL) == nil,
+           SocialPostArchiver.unsupportedPlatformName(for: articleURL) != nil {
+            currentStatus = .commentsOnlyPaywalled; checkedStoryID = targetStoryID
+            try? await container.repository.ensureStoryExists(story)
+            try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: .commentsOnlyPaywalled)
+            container.notifyLibraryChanged(); return
+        }
+        isDownloading = true; downloadFailedOffline = false
+        defer { isDownloading = false }
+
+        ReaderWebViewPool.shared.invalidate(for: targetStoryID)
+        container.ensureStoryDownloadStarted(story, force: true)
+        if let inFlight = container.inFlightStoryTasks[targetStoryID] { await inFlight.value }
+        guard !Task.isCancelled, story.id == targetStoryID else { return }
+        let refreshedStory = try? await container.repository.fetchStory(id: targetStoryID)
+        let fetchedArchive = try? await container.repository.fetchArchive(storyID: targetStoryID)
+        let dir = (try? await container.fileStore.storyDirectory(for: targetStoryID)) ?? container.fileStore.storyDirectoryURL(for: targetStoryID)
+        guard !Task.isCancelled, story.id == targetStoryID else { return }
+        currentStatus = refreshedStory?.offlineStatus ?? story.offlineStatus
+        archive = Self.archiveHasLocalFile(fetchedArchive, in: dir) ? fetchedArchive : nil
+        storyDirectory = dir
+        selectDefaultViewMode(for: archive)
+        if archive == nil {
+            if !container.isOnline { downloadFailedOffline = true }
+            if currentStatus != .failed && currentStatus != .commentsOnlyPaywalled {
+                currentStatus = .failed
+                try? await container.repository.ensureStoryExists(story)
+                try? await container.repository.updateOfflineStatus(storyID: targetStoryID, status: .failed)
+                container.notifyLibraryChanged()
+            }
+        }
+    }
+
+    func handleReaderLinkTap(_ url: URL) {
+        if let hnItemID = URLSanitizer.extractHackerNewsItemID(from: url) {
+            container.navigateToStory(id: hnItemID, openComments: false)
+        } else if container.downloadSettings.openLinksInAppReader {
+            tappedLinkURL = url
+        } else {
+            openURL(url)
+        }
+    }
+
+    func handleScrollProgress(_ progress: Double) {
+        let clamped = min(1.0, max(0.0, progress))
+        readingProgress = clamped
+        let targetStoryID = story.id
+        scrollSaveTask?.cancel()
+        scrollSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            try? await container.repository.saveReadingProgress(clamped, for: targetStoryID)
+        }
+    }
+
+    func persistPDFPage(_ page: Int) {
+        savedPDFPage = page
+        let targetStoryID = story.id
+        Task { try? await container.repository.savePDFPage(page, for: targetStoryID) }
+    }
+
+    func selectDefaultViewMode(for resolved: ArchivedArticle?) {
+        let hasValidWeb = Self.existingWebArchiveURL(for: resolved, in: activeDirectory) != nil
+        if liveWebStoryID == story.id && viewMode == .webArchive && resolved?.pdfPath == nil {
+            hasWebArchive = hasValidWeb || Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline)
+            return
+        }
+        hasWebArchive = hasValidWeb
+        if resolved?.pdfPath != nil { viewMode = .pdf } else if resolved?.readerHTMLPath != nil { viewMode = .reader } else { viewMode = hasValidWeb ? .webArchive : .reader }
+    }
+}

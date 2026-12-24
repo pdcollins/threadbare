@@ -7,7 +7,14 @@ struct CommentRowView: View {
     let isOP: Bool
     let isCollapsed: Bool
     let hiddenDescendantCount: Int
+    var isHighlightedTarget: Bool = false
+    var isContextOnly: Bool = false
+    var searchQuery: String = ""
     let onToggleCollapse: () -> Void
+    var onOpenExternalURL: ((URL) -> Void)?
+    var onSaveAsHighlight: ((String, String) -> Void)?
+    var onSharePermalink: ((URL) -> Void)?
+    var onListenFromHere: (() -> Void)?
 
     @Environment(AppContainer.self) private var container
     @Environment(\.openURL) private var openURL
@@ -19,6 +26,10 @@ struct CommentRowView: View {
         if seconds < 3600 { return "\(max(1, seconds / 60))m" }
         if seconds < 86_400 { return "\(seconds / 3600)h" }
         return "\(seconds / 86_400)d"
+    }
+
+    private var permalinkURL: URL {
+        URL(string: "https://news.ycombinator.com/item?id=\(comment.id)")!
     }
 
     var body: some View {
@@ -65,10 +76,13 @@ struct CommentRowView: View {
                     SelectableCommentTextView(
                         html: comment.textHTML,
                         isDeleted: comment.isDeleted,
+                        searchQuery: searchQuery,
                         onTapCollapse: onToggleCollapse,
                         onOpenLink: { url in
                             if let hnID = URLSanitizer.extractHackerNewsItemID(from: url) {
                                 container.navigateToStory(id: hnID, openComments: false)
+                            } else if container.downloadSettings.openLinksInAppReader, let onOpenExternalURL {
+                                onOpenExternalURL(url)
                             } else {
                                 openURL(url)
                             }
@@ -81,9 +95,49 @@ struct CommentRowView: View {
             }
             .clipped()
         }
+        .opacity(isContextOnly ? 0.62 : 1.0)
+        .padding(isHighlightedTarget ? 8 : 0)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isHighlightedTarget ? Color.orange.opacity(0.14) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(isHighlightedTarget ? Color.orange.opacity(0.45) : Color.clear, lineWidth: 1)
+        )
+        .contextMenu { commentContextMenu }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilitySummary)
         .accessibilityHint("Double-tap to \(isCollapsed ? "expand" : "collapse") thread")
+    }
+
+    @ViewBuilder
+    private var commentContextMenu: some View {
+        let plain = CommentHTMLParser.plainText(from: comment.textHTML)
+        if !comment.isDeleted && !plain.isEmpty {
+            Button { UIPasteboard.general.string = plain } label: {
+                Label("Copy Comment", systemImage: "doc.on.doc")
+            }
+            if let onSaveAsHighlight {
+                Button { onSaveAsHighlight(plain, "HN comment by \(comment.author)") } label: {
+                    Label("Save as Highlight", systemImage: "highlighter")
+                }
+            }
+            if let onListenFromHere {
+                Button(action: onListenFromHere) {
+                    Label("Listen from Here", systemImage: "headphones")
+                }
+            }
+            Divider()
+        }
+        if let onSharePermalink {
+            Button { onSharePermalink(permalinkURL) } label: {
+                Label("Share Comment Link", systemImage: "square.and.arrow.up")
+            }
+        }
+        Button { openURL(permalinkURL) } label: {
+            Label("Open Comment on HN", systemImage: "arrow.up.right.square")
+        }
     }
 
     private var accessibilitySummary: String {
@@ -95,13 +149,10 @@ struct CommentRowView: View {
     }
 }
 
-/// Non-scrolling read-only `UITextView` that delivers:
-/// - **0ms instant single-tap collapse** (no SwiftUI `.textSelection` double-tap disambiguation delay!)
-/// - **Native long-press text selection** with smooth draggable handles across all lines & paragraphs
-/// - **Instant tappable links** opening directly in the user's default browser
 private struct SelectableCommentTextView: UIViewRepresentable {
     let html: String
     let isDeleted: Bool
+    let searchQuery: String
     let onTapCollapse: () -> Void
     let onOpenLink: (URL) -> Void
 
@@ -136,10 +187,17 @@ private struct SelectableCommentTextView: UIViewRepresentable {
     func updateUIView(_ textView: UITextView, context: Context) {
         context.coordinator.onTapCollapse = onTapCollapse
         context.coordinator.onOpenLink = onOpenLink
-        if context.coordinator.lastHTML != html || context.coordinator.lastIsDeleted != isDeleted {
+        if context.coordinator.lastHTML != html
+            || context.coordinator.lastIsDeleted != isDeleted
+            || context.coordinator.lastSearchQuery != searchQuery {
             context.coordinator.lastHTML = html
             context.coordinator.lastIsDeleted = isDeleted
-            textView.attributedText = CommentHTMLParser.nsAttributedString(from: html, isDeleted: isDeleted)
+            context.coordinator.lastSearchQuery = searchQuery
+            textView.attributedText = CommentHTMLParser.nsAttributedString(
+                from: html,
+                isDeleted: isDeleted,
+                searchQuery: searchQuery
+            )
         }
     }
 
@@ -154,6 +212,7 @@ private struct SelectableCommentTextView: UIViewRepresentable {
         weak var textView: UITextView?
         var lastHTML: String?
         var lastIsDeleted: Bool?
+        var lastSearchQuery: String?
         var onTapCollapse: () -> Void
         var onOpenLink: (URL) -> Void
 
@@ -209,104 +268,5 @@ private struct SelectableCommentTextView: UIViewRepresentable {
             }
             return nil
         }
-    }
-}
-
-private enum CommentHTMLParser {
-    private static let linkRegex = try? NSRegularExpression(
-        pattern: "(?is)<a\\s+[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>"
-    )
-
-    static func nsAttributedString(from html: String, isDeleted: Bool) -> NSAttributedString {
-        let normalized = html
-            .replacingOccurrences(of: "(?i)<p>", with: "\n\n", options: .regularExpression)
-            .replacingOccurrences(of: "(?i)</p>", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
-
-        let baseFont = UIFont.preferredFont(forTextStyle: .subheadline)
-        let italicFont: UIFont = {
-            if let desc = baseFont.fontDescriptor.withSymbolicTraits(.traitItalic) {
-                return UIFont(descriptor: desc, size: baseFont.pointSize)
-            }
-            return baseFont
-        }()
-        let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.lineSpacing = 3.5
-
-        let result = NSMutableAttributedString()
-        let rawParagraphs = normalized
-            .components(separatedBy: "\n\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        for (index, rawPara) in rawParagraphs.enumerated() {
-            if index > 0 {
-                result.append(NSAttributedString(string: "\n\n", attributes: [.font: baseFont, .paragraphStyle: paragraphStyle]))
-            }
-            let plainCheck = decodeEntities(stripTags(rawPara)).trimmingCharacters(in: .whitespaces)
-            let isQuote = plainCheck.hasPrefix(">")
-            let textColor: UIColor = (isQuote || isDeleted) ? .secondaryLabel : .label
-            let font = isQuote ? italicFont : baseFont
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: textColor,
-                .paragraphStyle: paragraphStyle
-            ]
-            result.append(parseInline(rawPara, baseAttributes: attrs))
-        }
-        return result
-    }
-
-    static func plainText(from html: String) -> String {
-        let normalized = html
-            .replacingOccurrences(of: "<p>", with: "\n\n")
-            .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
-        return decodeEntities(stripTags(normalized))
-    }
-
-    private static func parseInline(_ fragment: String, baseAttributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
-        guard let regex = linkRegex else {
-            return NSAttributedString(string: decodeEntities(stripTags(fragment)), attributes: baseAttributes)
-        }
-        let output = NSMutableAttributedString()
-        let nsText = fragment as NSString
-        var cursor = 0
-        for match in regex.matches(in: fragment, range: NSRange(location: 0, length: nsText.length)) {
-            if match.range.location > cursor {
-                let before = nsText.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
-                output.append(NSAttributedString(string: decodeEntities(stripTags(before)), attributes: baseAttributes))
-            }
-            let href = decodeEntities(nsText.substring(with: match.range(at: 1)))
-            let label = decodeEntities(stripTags(nsText.substring(with: match.range(at: 2))))
-            var linkAttrs = baseAttributes
-            if let url = URL(string: href) {
-                linkAttrs[.link] = url
-                linkAttrs[.foregroundColor] = UIColor.systemOrange
-                linkAttrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-            }
-            output.append(NSAttributedString(string: label.isEmpty ? href : label, attributes: linkAttrs))
-            cursor = match.range.location + match.range.length
-        }
-        if cursor < nsText.length {
-            let tail = nsText.substring(from: cursor)
-            output.append(NSAttributedString(string: decodeEntities(stripTags(tail)), attributes: baseAttributes))
-        }
-        return output
-    }
-
-    private static func stripTags(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-    }
-
-    private static func decodeEntities(_ raw: String) -> String {
-        raw
-            .replacingOccurrences(of: "&#x27;", with: "'")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&#x2F;", with: "/")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&nbsp;", with: " ")
     }
 }

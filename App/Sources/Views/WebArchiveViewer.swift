@@ -2,15 +2,12 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// Renders either:
-/// - Offline `.webarchive` files (full-page fidelity), OR
-/// - Local Reader Mode HTML via `loadFileURL(_:allowingReadAccessTo:)` so WebKit's sandboxed
-///   WebContent process has explicit read access to local images in Airplane Mode.
-/// When `poolKey` is set (main article reader), reuses warm `WKWebView` instances across fold/unfold
-/// and recent article switches for instant Frame-0 rendering with zero black screen.
+/// Renders offline `.webarchive` files, live web previews, or local Reader Mode HTML via `loadFileURL`
+/// with warm `WKWebView` pooling, live CSS typography updates (preserving scroll), scroll persistence,
+/// inline highlight rendering, text-selection "Highlight", and Find-in-Page support.
 struct OfflineHTMLWebView: UIViewRepresentable {
     enum Content: Equatable {
-        case readerHTML(html: String, baseDirectory: URL)
+        case readerHTML(html: String, baseDirectory: URL, bodyKey: String = "")
         case webArchive(fileURL: URL, originalURL: URL, revision: TimeInterval = 0)
         case liveURL(url: URL)
     }
@@ -18,29 +15,16 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     let content: Content
     var poolKey: ReaderWebViewPoolKey?
     var backgroundColor: UIColor = .systemBackground
+    var themeCSS: String?
+    var savedHighlightQuotes: [String] = []
+    var initialScrollProgress: Double = 0
+    var extraBottomInset: CGFloat = 0
+    var findController: ReaderFindController?
     var onLinkTapped: ((URL) -> Void)?
     var onImageTapped: ((ExpandedImageItem) -> Void)?
+    var onHighlightSelection: ((String) -> Void)?
+    var onScrollProgressChanged: ((Double) -> Void)?
     var onFirstPaint: (() -> Void)?
-
-    private static let imageTapHandlerName = "threadbareImageTap"
-
-    private static let imageTapScript = """
-    document.addEventListener('click', function(event) {
-        const img = event.target.closest('img');
-        if (!img) { return; }
-        const src = img.getAttribute('src') || '';
-        if (!src || src.startsWith('http://') || src.startsWith('https://')) { return; }
-        event.preventDefault();
-        event.stopPropagation();
-        const figure = img.closest('figure');
-        const figcaption = figure ? figure.querySelector('figcaption') : null;
-        window.webkit.messageHandlers.threadbareImageTap.postMessage({
-            src: src,
-            alt: img.getAttribute('alt') || '',
-            caption: figcaption ? figcaption.innerText.trim() : ''
-        });
-    }, true);
-    """
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onLinkTapped: onLinkTapped, onImageTapped: onImageTapped)
@@ -50,7 +34,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         let host = WebViewHostContainerView()
         host.backgroundColor = backgroundColor
         let entry = resolveEntry(fallbackCoordinator: context.coordinator)
-        applyBackground(backgroundColor, to: entry.webView)
+        applyVisualState(to: entry.webView)
         host.attach(entry.webView)
         return host
     }
@@ -58,17 +42,29 @@ struct OfflineHTMLWebView: UIViewRepresentable {
     func updateUIView(_ host: WebViewHostContainerView, context: Context) {
         host.backgroundColor = backgroundColor
         let entry = resolveEntry(fallbackCoordinator: context.coordinator)
-        applyBackground(backgroundColor, to: entry.webView)
+        applyVisualState(to: entry.webView)
         host.attach(entry.webView)
 
         let coordinator = entry.coordinator
         coordinator.onLinkTapped = onLinkTapped
         coordinator.onImageTapped = onImageTapped
+        coordinator.onScrollProgressChanged = onScrollProgressChanged
         coordinator.onFirstPaint = onFirstPaint
+        coordinator.initialScrollProgress = initialScrollProgress
+        if let readerWebView = entry.webView as? ReaderWKWebView {
+            readerWebView.onHighlightSelection = onHighlightSelection
+        }
+        findController?.bind(to: entry.webView)
+
+        if coordinator.handleLiveCSSUpdateIfPossible(content: content, themeCSS: themeCSS, webView: entry.webView) {
+            coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: entry.webView)
+            return
+        }
 
         let performLoadIfNeeded: () -> Void = { [weak webView = entry.webView] in
             guard let webView else { return }
             Self.loadContentIfNeeded(content, into: webView, coordinator: coordinator)
+            coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: webView)
         }
         host.onReadyInWindow = { [weak webView = entry.webView] in
             guard let webView else { return }
@@ -77,13 +73,12 @@ struct OfflineHTMLWebView: UIViewRepresentable {
             } else if coordinator.hasCompletedInitialPaint {
                 Self.verifyLiveDOMOrReload(content, in: webView, coordinator: coordinator)
             }
+            coordinator.syncHighlightsIfNeeded(savedHighlightQuotes, in: webView)
         }
 
         if host.window != nil && host.bounds.width > 0 {
             performLoadIfNeeded()
         } else {
-            // Defer initial load until the host view has a live window & non-zero frame so WebKit
-            // never commits an empty 0x0 black backing tile.
             coordinator.needsReloadOnAttach = true
         }
     }
@@ -97,19 +92,12 @@ struct OfflineHTMLWebView: UIViewRepresentable {
                 }
                 return
             }
-            if webView.isLoading {
-                return
-            }
+            if webView.isLoading { return }
         }
-        coordinator.needsReloadOnAttach = false
-        coordinator.lastContent = content
-        coordinator.hasCompletedInitialPaint = false
-        coordinator.fallbackHTML = nil
-        coordinator.didAttemptInlineFallback = false
-        coordinator.domReloadRetries = 0
+        coordinator.prepareForNewLoad(content)
 
         switch content {
-        case let .readerHTML(html, baseDirectory):
+        case let .readerHTML(html, baseDirectory, _):
             loadReaderHTML(html, baseDirectory: baseDirectory, into: webView, coordinator: coordinator)
         case let .webArchive(fileURL, originalURL, _):
             coordinator.currentBaseDirectory = nil; coordinator.currentRenderedFileURL = nil
@@ -142,7 +130,6 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         }
     }
 
-    /// Detects jetsamed / blank WebContent processes on pooled `WKWebView`s and reloads transparently.
     private static func verifyLiveDOMOrReload(_ content: Content, in webView: WKWebView, coordinator: Coordinator) {
         if case .liveURL = content { return }
         guard !coordinator.isVerifyingDOM, coordinator.domReloadRetries < 2 else { return }
@@ -154,7 +141,7 @@ struct OfflineHTMLWebView: UIViewRepresentable {
                 let hasContent = (result as? Bool) ?? false
                 if error != nil || !hasContent {
                     coordinator.domReloadRetries += 1
-                    if case let .readerHTML(html, baseDir) = content, !coordinator.didAttemptInlineFallback {
+                    if case let .readerHTML(html, baseDir, _) = content, !coordinator.didAttemptInlineFallback {
                         coordinator.didAttemptInlineFallback = true
                         webView.loadHTMLString(html, baseURL: baseDir)
                     } else {
@@ -180,18 +167,20 @@ struct OfflineHTMLWebView: UIViewRepresentable {
                 return ReaderWebViewPool.Entry(webView: webView, coordinator: coordinator)
             }
         }
-        if let unpooled = fallbackCoordinator.unpooledEntry {
-            return unpooled
-        }
+        if let unpooled = fallbackCoordinator.unpooledEntry { return unpooled }
         let webView = Self.makeWebView(coordinator: fallbackCoordinator, slot: slot)
         let entry = ReaderWebViewPool.Entry(webView: webView, coordinator: fallbackCoordinator)
         fallbackCoordinator.unpooledEntry = entry
         return entry
     }
 
-    private func applyBackground(_ color: UIColor, to webView: WKWebView) {
-        webView.backgroundColor = color
-        webView.scrollView.backgroundColor = color
+    private func applyVisualState(to webView: WKWebView) {
+        webView.backgroundColor = backgroundColor
+        webView.scrollView.backgroundColor = backgroundColor
+        if webView.scrollView.contentInset.bottom != extraBottomInset {
+            webView.scrollView.contentInset.bottom = extraBottomInset
+            webView.scrollView.verticalScrollIndicatorInsets.bottom = extraBottomInset
+        }
     }
 
     private static func makeWebView(coordinator: Coordinator, slot: ReaderWebViewSlot) -> WKWebView {
@@ -201,17 +190,27 @@ struct OfflineHTMLWebView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = .all
         switch slot {
         case .webArchive:
-            // Keep offline WebArchives static so archived anti-adblock overlays/redirects cannot hijack the page.
             config.defaultWebpagePreferences.allowsContentJavaScript = false
         case .reader:
-            config.userContentController.add(WeakMessageHandler(delegate: coordinator), name: imageTapHandlerName)
+            let handler = WeakMessageHandler(delegate: coordinator)
+            config.userContentController.add(handler, name: ReaderWebViewScripts.imageTapHandlerName)
+            config.userContentController.add(handler, name: ReaderWebViewScripts.scrollProgressHandlerName)
             config.userContentController.addUserScript(
-                WKUserScript(source: imageTapScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+                WKUserScript(source: ReaderWebViewScripts.readerBridgeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            )
+            config.userContentController.addUserScript(
+                WKUserScript(source: ReaderWebViewScripts.findInPageScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
             )
         case .liveWeb:
             config.defaultWebpagePreferences.allowsContentJavaScript = true
+            config.userContentController.addUserScript(
+                WKUserScript(source: ReaderWebViewScripts.findInPageScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            )
         }
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        let frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let webView: WKWebView = slot == .reader
+            ? ReaderWKWebView(frame: frame, configuration: config)
+            : WKWebView(frame: frame, configuration: config)
         webView.isOpaque = slot == .liveWeb
         webView.backgroundColor = slot == .liveWeb ? .systemBackground : .clear
         webView.scrollView.backgroundColor = slot == .liveWeb ? .systemBackground : .clear
@@ -224,9 +223,14 @@ struct OfflineHTMLWebView: UIViewRepresentable {
 extension OfflineHTMLWebView {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var lastContent: Content?
+        var lastBodyKey: String = ""
+        var lastThemeCSS: String?
+        var lastAppliedHighlights: [String] = []
         var hasCompletedInitialPaint = false
         var needsReloadOnAttach = false
+        var didRestoreInitialScroll = false
         var isVerifyingDOM = false
+        var initialScrollProgress: Double = 0
         var currentBaseDirectory: URL?
         var currentRenderedFileURL: URL?
         var currentWebArchiveURL: URL?
@@ -239,6 +243,7 @@ extension OfflineHTMLWebView {
         var unpooledEntry: ReaderWebViewPool.Entry?
         var onLinkTapped: ((URL) -> Void)?
         var onImageTapped: ((ExpandedImageItem) -> Void)?
+        var onScrollProgressChanged: ((Double) -> Void)?
         var onFirstPaint: (() -> Void)?
 
         init(onLinkTapped: ((URL) -> Void)?, onImageTapped: ((ExpandedImageItem) -> Void)?) {
@@ -246,51 +251,102 @@ extension OfflineHTMLWebView {
             self.onImageTapped = onImageTapped
         }
 
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == OfflineHTMLWebView.imageTapHandlerName,
-                  let dict = message.body as? [String: String],
-                  let src = dict["src"],
-                  !src.isEmpty,
-                  let baseDir = currentBaseDirectory else { return }
-
-            let fileURL = baseDir.appendingPathComponent(src)
-            guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
-        let item = ExpandedImageItem(fileURL: fileURL, altText: dict["alt"], caption: dict["caption"])
-        onImageTapped?(item)
-    }
-
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if currentLiveURL != nil {
-            onFirstPaint?()
+        func prepareForNewLoad(_ content: Content) {
+            needsReloadOnAttach = false
+            lastContent = content
+            if case let .readerHTML(_, _, bodyKey) = content { lastBodyKey = bodyKey } else { lastBodyKey = "" }
+            lastAppliedHighlights = []
+            hasCompletedInitialPaint = false
+            didRestoreInitialScroll = false
+            fallbackHTML = nil
+            didAttemptInlineFallback = false
+            domReloadRetries = 0
         }
-    }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if !didAttemptInlineFallback, let html = fallbackHTML {
-            let probe = "Boolean(document.body && (document.body.innerText.trim().length > 0 || document.querySelectorAll('img,video').length > 0))"
-            webView.evaluateJavaScript(probe) { [weak self, weak webView] result, _ in
-                Task { @MainActor in
-                    guard let self, let webView else { return }
-                    if (result as? Bool) == false, !self.didAttemptInlineFallback {
-                        self.didAttemptInlineFallback = true
-                        webView.loadHTMLString(html, baseURL: self.currentBaseDirectory)
-                        return
-                    }
-                    self.hasCompletedInitialPaint = true; self.processTerminateRetries = 0; self.onFirstPaint?()
+        func handleLiveCSSUpdateIfPossible(content: Content, themeCSS: String?, webView: WKWebView) -> Bool {
+            guard case let .readerHTML(_, _, bodyKey) = content,
+                  !bodyKey.isEmpty, bodyKey == lastBodyKey,
+                  hasCompletedInitialPaint, !needsReloadOnAttach,
+                  let themeCSS else { return false }
+            lastContent = content
+            if lastThemeCSS != themeCSS {
+                lastThemeCSS = themeCSS
+                if let encoded = try? JSONEncoder().encode(themeCSS),
+                   let literal = String(data: encoded, encoding: .utf8) {
+                    webView.evaluateJavaScript("window.__tbUpdateThemeCSS && window.__tbUpdateThemeCSS(\(literal))")
                 }
             }
-            return
+            if let onFirstPaint { Task { @MainActor in onFirstPaint() } }
+            return true
         }
-        hasCompletedInitialPaint = true; processTerminateRetries = 0; onFirstPaint?()
-    }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { recoverOrReveal(webView: webView, error: error) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { recoverOrReveal(webView: webView, error: error) }
+        func syncHighlightsIfNeeded(_ quotes: [String], in webView: WKWebView) {
+            guard hasCompletedInitialPaint, quotes != lastAppliedHighlights else { return }
+            lastAppliedHighlights = quotes
+            guard let data = try? JSONEncoder().encode(quotes),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            webView.evaluateJavaScript("window.__tbApplyHighlights && window.__tbApplyHighlights(\(json))")
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == ReaderWebViewScripts.scrollProgressHandlerName,
+               let dict = message.body as? [String: Any],
+               let progress = dict["progress"] as? Double {
+                onScrollProgressChanged?(progress)
+                return
+            }
+            guard message.name == ReaderWebViewScripts.imageTapHandlerName,
+                  let dict = message.body as? [String: String],
+                  let src = dict["src"], !src.isEmpty,
+                  let baseDir = currentBaseDirectory else { return }
+            let fileURL = baseDir.appendingPathComponent(src)
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+            onImageTapped?(ExpandedImageItem(fileURL: fileURL, altText: dict["alt"], caption: dict["caption"]))
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            if currentLiveURL != nil { onFirstPaint?() }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if !didAttemptInlineFallback, let html = fallbackHTML {
+                let probe = "Boolean(document.body && (document.body.innerText.trim().length > 0 || document.querySelectorAll('img,video,svg,canvas').length > 0))"
+                webView.evaluateJavaScript(probe) { [weak self, weak webView] result, _ in
+                    Task { @MainActor in
+                        guard let self, let webView else { return }
+                        if (result as? Bool) == false, !self.didAttemptInlineFallback {
+                            self.didAttemptInlineFallback = true
+                            webView.loadHTMLString(html, baseURL: self.currentBaseDirectory)
+                            return
+                        }
+                        self.finishInitialPaint(in: webView)
+                    }
+                }
+                return
+            }
+            finishInitialPaint(in: webView)
+        }
+
+        private func finishInitialPaint(in webView: WKWebView) {
+            hasCompletedInitialPaint = true
+            processTerminateRetries = 0
+            if !didRestoreInitialScroll && initialScrollProgress > 0.01 {
+                didRestoreInitialScroll = true
+                webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(initialScrollProgress))")
+            }
+            if !lastAppliedHighlights.isEmpty {
+                let quotes = lastAppliedHighlights
+                lastAppliedHighlights = []
+                syncHighlightsIfNeeded(quotes, in: webView)
+            }
+            onFirstPaint?()
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { recoverOrReveal(webView: webView, error: error) }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { recoverOrReveal(webView: webView, error: error) }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            hasCompletedInitialPaint = false
-            needsReloadOnAttach = true
-            lastContent = nil
+            hasCompletedInitialPaint = false; needsReloadOnAttach = true; lastContent = nil
             guard webView.window != nil, processTerminateRetries < 2 else { return }
             processTerminateRetries += 1
             if let fileURL = currentRenderedFileURL, let baseDir = currentBaseDirectory {
@@ -307,9 +363,7 @@ extension OfflineHTMLWebView {
 
         private func recoverOrReveal(webView: WKWebView, error: Error) {
             let nsError = error as NSError
-            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
-                return
-            }
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
             if !didAttemptInlineFallback, let html = fallbackHTML {
                 didAttemptInlineFallback = true
                 webView.loadHTMLString(html, baseURL: currentBaseDirectory)
@@ -319,10 +373,7 @@ extension OfflineHTMLWebView {
             onFirstPaint?()
         }
 
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction
-        ) async -> WKNavigationActionPolicy {
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             if navigationAction.navigationType == .linkActivated,
                let url = navigationAction.request.url,
                let scheme = url.scheme?.lowercased(),
@@ -337,11 +388,7 @@ extension OfflineHTMLWebView {
 
 private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
     weak var delegate: WKScriptMessageHandler?
-
-    init(delegate: WKScriptMessageHandler) {
-        self.delegate = delegate
-    }
-
+    init(delegate: WKScriptMessageHandler) { self.delegate = delegate }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         delegate?.userContentController(userContentController, didReceive: message)
     }

@@ -1,5 +1,4 @@
 import AudioReader
-import ExportKit
 import HNCore
 import SwiftUI
 
@@ -10,57 +9,78 @@ struct DuoStoryDetailView: View {
     @Binding var isShowingComments: Bool
     var expectedSizeClass: UserInterfaceSizeClass?
 
-    @Environment(AppContainer.self) private var container
-    @Environment(AudioReaderController.self) private var audioReader
-    @Environment(\.openURL) private var openURL
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(AppContainer.self) var container
+    @Environment(AudioReaderController.self) var audioReader
+    @Environment(\.openURL) var openURL
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.isStandardCompactPhone) private var isStandardCompactPhone
 
-    @AppStorage("commentsPaneSide") private var commentsSideRaw: String = CommentsPaneSide.trailing.rawValue
-    @State private var containerSize: CGSize = .zero
-    @State private var isSwappingSide = false
-    @State private var isPortraitExpanded = false
-    @State private var targetCommentID: Int?
-    @GestureState private var headerDragOffset: CGFloat = 0
-    @GestureState private var portraitDragOffset: CGFloat = 0
-    @State private var comments: [Comment] = []
-    @State private var isRefreshingComments = false
-    @State private var commentsRefreshTask: Task<Void, Never>?
-    @State private var readerMode: ReaderDisplayMode = .reader
-    @State private var hasWebArchive = false
-    @State private var archive: ArchivedArticle?
-    @State private var storyDirectory: URL?
-    @State private var showThemeSheet = false
-    @State private var showHighlightSheet = false
-    @State private var sharePayload: ShareSheetPayload?
+    @AppStorage("commentsPaneSide") var commentsSideRaw: String = CommentsPaneSide.trailing.rawValue
+    @State var containerSize: CGSize = .zero
+    @State var isSwappingSide = false
+    @State var isPortraitExpanded = false
+    @State var targetCommentID: Int?
+    @GestureState var headerDragOffset: CGFloat = 0
+    @GestureState var portraitDragOffset: CGFloat = 0
+    @State var comments: [Comment] = []
+    @State var isRefreshingComments = false
+    @State var commentsRefreshTask: Task<Void, Never>?
+    @State var readerMode: ReaderDisplayMode = .reader
+    @State var hasWebArchive = false
+    @State var archive: ArchivedArticle?
+    @State var storyDirectory: URL?
+    @State var showThemeSheet = false
+    @State var showFindBar = false
+    @State var showHighlightsLibrary = false
+    @State var highlightDraft: HighlightDraft?
+    @State var storyHighlightQuotes: [String] = []
+    @State var findController = ReaderFindController()
+    @State var isBookmarked = false
+    @State var isRead = true
+    @State var isPolishingWithAI = false
+    @State var tappedCommentURL: URL?
+    @State var sharePayload: ShareSheetPayload?
 
-    private var isLandscapeWide: Bool { containerSize.width > containerSize.height && containerSize.width >= 640 }
-    private var effectiveHasWebArchive: Bool {
+    var isLandscapeWide: Bool { containerSize.width > containerSize.height && containerSize.width >= 640 }
+    var effectiveHasWebArchive: Bool {
         let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
         if hasWebArchive || ArticleReaderView.existingWebArchiveURL(for: resolvedArchive, in: dir) != nil { return true }
         return !ArticleReaderView.archiveHasLocalFile(resolvedArchive, in: dir)
             && ArticleReaderView.canShowLiveWebPreview(for: story, isOnline: container.isOnline)
     }
 
-    private var commentsSide: CommentsPaneSide {
+    var commentsSide: CommentsPaneSide {
         get { CommentsPaneSide(rawValue: commentsSideRaw) ?? .trailing }
         nonmutating set { commentsSideRaw = newValue.rawValue }
     }
 
-    private var displayedCommentCount: Int { max(comments.count, story.commentCount) }
-    private var openDrawerAnim: Animation { .spring(response: 0.30, dampingFraction: 1.0) }
-    private var closeDrawerAnim: Animation { .easeIn(duration: 0.22) }
+    var displayedCommentCount: Int { max(comments.count, story.commentCount) }
+    var openDrawerAnim: Animation { .spring(response: 0.30, dampingFraction: 1.0) }
+    var closeDrawerAnim: Animation { .easeIn(duration: 0.22) }
 
     var body: some View {
         let drawerWidth = min(430, max(320, containerSize.width * 0.45))
 
         ZStack(alignment: isLandscapeWide ? (commentsSide == .leading ? .leading : .trailing) : .bottom) {
-            ArticleReaderView(
-                story: story, viewMode: $readerMode, hasWebArchive: $hasWebArchive,
-                archive: $archive, storyDirectory: $storyDirectory,
-                onOpenComments: { toggleComments(open: true) }
-            )
+            VStack(spacing: 0) {
+                if showFindBar {
+                    FindInPageBar(controller: findController) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { showFindBar = false }
+                    }
+                    Divider()
+                }
+                ArticleReaderView(
+                    story: story, viewMode: $readerMode, hasWebArchive: $hasWebArchive,
+                    archive: $archive, storyDirectory: $storyDirectory,
+                    findController: findController,
+                    savedHighlightQuotes: storyHighlightQuotes,
+                    onHighlightSelection: { selectedText in
+                        highlightDraft = HighlightDraft(quote: selectedText)
+                    },
+                    onOpenComments: { toggleComments(open: true) }
+                )
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Color.black
@@ -82,7 +102,25 @@ struct DuoStoryDetailView: View {
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { containerSize = $0 }
         }
         .sheet(isPresented: $showThemeSheet) { ReaderThemeSheet() }
-        .sheet(isPresented: $showHighlightSheet) { HighlightComposerSheet(storyID: story.id) {} }
+        .sheet(item: $highlightDraft) { draft in
+            HighlightComposerSheet(storyID: story.id, initialQuote: draft.quote, initialNote: draft.note) {
+                await reloadStoryHighlights()
+            }
+        }
+        .sheet(isPresented: $showHighlightsLibrary) {
+            NavigationStack {
+                HighlightsListView { targetID in
+                    showHighlightsLibrary = false
+                    container.navigateToStory(id: targetID, openComments: false)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showHighlightsLibrary = false }
+                    }
+                }
+            }
+        }
+        .sheet(item: $tappedCommentURL) { LinkedArticleReaderSheet(url: $0) }
         .sheet(item: $sharePayload) { ActivityShareSheet(items: $0.items).presentationDetents([.medium, .large]) }
         .navigationTitle(story.domain ?? "Hacker News")
         .navigationBarTitleDisplayMode(.inline)
@@ -115,22 +153,29 @@ struct DuoStoryDetailView: View {
             activity.isEligibleForHandoff = true
         }
         .task(id: story.id) {
-            sharePayload = nil
+            sharePayload = nil; showFindBar = false; findController.clear()
             applyPendingNavigationIfMatching()
+            await reloadStoryFlagsAndHighlights()
             await loadAndCacheCommentsOfflineFirst()
         }
-        .onChange(of: container.libraryRevision) { _, _ in reloadCachedCommentsIfNewer() }
+        .onChange(of: container.libraryRevision) { _, _ in
+            reloadCachedCommentsIfNewer()
+            Task { await reloadStoryFlagsAndHighlights() }
+        }
         .onChange(of: archive?.storyID) { _, _ in reloadCachedCommentsIfNewer() }
         .onChange(of: container.pendingNavigationTarget) { _, _ in applyPendingNavigationIfMatching() }
         .onAppear { syncInitialReaderMode() }
         .onChange(of: story.id) { _, _ in
             commentsRefreshTask?.cancel(); isRefreshingComments = false; sharePayload = nil
+            showFindBar = false; findController.clear()
             syncInitialReaderMode()
             comments = container.repository.fetchCommentsSync(for: story.id)
         }
     }
+}
 
-    private func syncInitialReaderMode() {
+private extension DuoStoryDetailView {
+    func syncInitialReaderMode() {
         let dir = container.fileStore.storyDirectoryURL(for: story.id)
         let cached = container.repository.fetchArchiveSync(storyID: story.id)
         archive = cached; storyDirectory = dir
@@ -143,7 +188,7 @@ struct DuoStoryDetailView: View {
         } else { hasWebArchive = false; readerMode = .reader }
     }
 
-    private func landscapeFloatingDrawer(width: CGFloat, containerWidth: CGFloat) -> some View {
+    func landscapeFloatingDrawer(width: CGFloat, containerWidth: CGFloat) -> some View {
         let trailingClearance: CGFloat = commentsSide == .trailing ? 72 : 12
         let leadingClearance: CGFloat = 12
         let hiddenOffset: CGFloat = commentsSide == .leading ? -(width + leadingClearance + 100) : (width + trailingClearance + 100)
@@ -154,7 +199,12 @@ struct DuoStoryDetailView: View {
             story: story, comments: comments, canSwapSide: true, commentsSide: commentsSide,
             isRefreshing: isRefreshingComments, highlightedCommentID: targetCommentID,
             onRefresh: { triggerManualCommentsRefresh() }, onListenNow: { listenToCommentsNow() },
-            onAddToQueue: { enqueueCommentsForListening() }, onSwapSide: { swapCommentsSide() },
+            onAddToQueue: { enqueueCommentsForListening() },
+            onListenFromComment: { listenToComments(startingAt: $0) },
+            onSaveCommentHighlight: { quote, note in highlightDraft = HighlightDraft(quote: quote, note: note) },
+            onShareCommentPermalink: { sharePayload = ShareSheetPayload(items: [$0]) },
+            onOpenExternalURL: { tappedCommentURL = $0 },
+            onSwapSide: { swapCommentsSide() },
             onClose: { dismissComments() }, headerDragGesture: AnyGesture(headerSwipeDismissGesture.map { _ in () })
         )
         .frame(width: effectiveWidth).background(Color(.secondarySystemBackground))
@@ -170,7 +220,7 @@ struct DuoStoryDetailView: View {
         .animation(reduceMotion ? nil : .interactiveSpring(), value: headerDragOffset)
     }
 
-    private func portraitFloatingDrawer(containerHeight: CGFloat) -> some View {
+    func portraitFloatingDrawer(containerHeight: CGFloat) -> some View {
         let targetHeight = max(420, containerHeight) * (isPortraitExpanded ? 0.90 : 0.72)
         let drawerAnim = isShowingComments ? openDrawerAnim : closeDrawerAnim
         let shape = UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: 24, style: .continuous)
@@ -181,7 +231,12 @@ struct DuoStoryDetailView: View {
                 story: story, comments: comments, canSwapSide: false, commentsSide: commentsSide,
                 isRefreshing: isRefreshingComments, highlightedCommentID: targetCommentID,
                 onRefresh: { triggerManualCommentsRefresh() }, onListenNow: { listenToCommentsNow() },
-                onAddToQueue: { enqueueCommentsForListening() }, onSwapSide: nil,
+                onAddToQueue: { enqueueCommentsForListening() },
+                onListenFromComment: { listenToComments(startingAt: $0) },
+                onSaveCommentHighlight: { quote, note in highlightDraft = HighlightDraft(quote: quote, note: note) },
+                onShareCommentPermalink: { sharePayload = ShareSheetPayload(items: [$0]) },
+                onOpenExternalURL: { tappedCommentURL = $0 },
+                onSwapSide: nil,
                 onClose: { dismissComments() }, headerDragGesture: AnyGesture(portraitDragGesture.map { _ in () })
             )
         }
@@ -196,7 +251,7 @@ struct DuoStoryDetailView: View {
         .animation(reduceMotion ? nil : .interactiveSpring(), value: portraitDragOffset)
     }
 
-    private var portraitDragGesture: some Gesture {
+    var portraitDragGesture: some Gesture {
         DragGesture(minimumDistance: 10)
             .updating($portraitDragOffset) { value, state, _ in state = value.translation.height }
             .onEnded { value in
@@ -205,7 +260,7 @@ struct DuoStoryDetailView: View {
             }
     }
 
-    private var headerSwipeDismissGesture: some Gesture {
+    var headerSwipeDismissGesture: some Gesture {
         DragGesture(minimumDistance: 12)
             .updating($headerDragOffset) { value, state, _ in
                 let delta = value.translation.width
@@ -216,185 +271,5 @@ struct DuoStoryDetailView: View {
                 let shouldDismiss = (commentsSide == .leading && (delta < -80 || predicted < -140)) || (commentsSide == .trailing && (delta > 80 || predicted > 140))
                 if shouldDismiss { dismissComments() }
             }
-    }
-}
-
-private extension DuoStoryDetailView {
-    @ToolbarContentBuilder
-    var standardPhoneArticleBottomToolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .bottomBar) {
-            commentsToggleControl; Spacer(); listenToolbarButton; Spacer(); shareToolbarMenu; Spacer()
-            Menu {
-                if story.url != nil, readerMode != .pdf {
-                    Button { readerMode = readerMode == .reader ? .webArchive : .reader } label: {
-                        Label(readerMode == .reader ? "Switch to Web View" : "Switch to Reader View",
-                              systemImage: readerMode == .reader ? "globe" : "doc.plaintext")
-                    }.disabled(!effectiveHasWebArchive)
-                    Divider()
-                }
-                secondaryArticleMenuItems
-            } label: { Label("More", systemImage: "ellipsis.circle") }
-        }
-    }
-
-    @ToolbarContentBuilder
-    var primaryArticleToolbarItems: some ToolbarContent {
-        #if compiler(>=6.4)
-        if #available(iOS 27.0, *) {
-            ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
-                .visibilityPriority(.high)
-        } else {
-            ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
-        }
-        #else
-        ToolbarItemGroup(placement: .primaryAction) { commentsToggleControl; listenToolbarButton; shareToolbarMenu }
-        #endif
-    }
-
-    var commentsToggleControl: some View {
-        Button { toggleComments(open: !isShowingComments) } label: {
-            Label(isShowingComments ? "Hide Comments" : "Comments (\(displayedCommentCount))",
-                  systemImage: isShowingComments ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
-        }
-        .contextMenu {
-            if isLandscapeWide {
-                Button { openComments(on: .leading) } label: { Label("Open Comments on Left", systemImage: "sidebar.left") }
-                Button { openComments(on: .trailing) } label: { Label("Open Comments on Right", systemImage: "sidebar.right") }
-            }
-        }
-    }
-
-    var resolvedArchive: ArchivedArticle? {
-        if let archive, archive.storyID == story.id { return archive }
-        return container.repository.fetchArchiveSync(storyID: story.id)
-    }
-
-    var listenToolbarButton: some View {
-        Menu {
-            if audioReader.hasLoadedContent && !audioReader.isPlayerVisible {
-                Button { audioReader.togglePlayerVisibility() } label: { Label("Show Audio Player", systemImage: "waveform") }
-                Divider()
-            }
-            Button { container.startListening(to: story) } label: { Label("Listen Now", systemImage: "play.circle") }
-            Button { container.enqueueForListening(story) } label: { Label("Add to Queue", systemImage: "text.badge.plus") }
-        } label: { Label("Listen", systemImage: audioReader.isPlaying ? "waveform" : "headphones") }
-    }
-
-    var shareToolbarMenu: some View {
-        ArticleShareMenu(
-            story: story,
-            onShareArticleLink: { sharePayload = ShareSheetPayload(items: [$0]) },
-            onShareHNLink: { sharePayload = ShareSheetPayload(items: [story.hackerNewsWebURL]) },
-            onExportAsBook: { Task { await exportAsBook() } },
-            onExportMarkdown: { Task { await exportMarkdown() } }
-        )
-    }
-
-    @ViewBuilder
-    var secondaryArticleMenuItems: some View {
-        Button { showThemeSheet = true } label: { Label("Typography & Theme", systemImage: "textformat.size") }
-        Button { showHighlightSheet = true } label: { Label("Highlight", systemImage: "highlighter") }
-        Divider()
-        if let articleURL = story.url {
-            Button { openURL(articleURL) } label: { Label("Open Link in Browser", systemImage: "safari") }
-        }
-        Button { openURL(story.hackerNewsWebURL) } label: { Label("Open Hacker News in Browser", systemImage: "arrow.up.right.square") }
-    }
-
-    func exportAsBook() async {
-        let activeArch = resolvedArchive
-        let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
-        if let pdfPath = activeArch?.pdfPath { sharePayload = ShareSheetPayload(items: [dir.appendingPathComponent(pdfPath)]); return }
-        let html = activeArch?.readerHTMLPath.flatMap { try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) }
-            ?? story.textHTML ?? "<p>Offline article</p>"
-        if let epubURL = try? EPUBBuilder().buildEPUB(story: story, articleHTML: html, comments: comments, mediaDirectory: dir, outputDirectory: FileManager.default.temporaryDirectory) {
-            sharePayload = ShareSheetPayload(items: [epubURL])
-        }
-    }
-
-    func exportMarkdown() async {
-        let storyHighlights = (try? await container.repository.fetchHighlights(storyID: story.id)) ?? []
-        let markdown = MarkdownExporter().exportNotes(story: story, highlights: storyHighlights)
-        sharePayload = ShareSheetPayload(items: [markdown])
-    }
-
-    func dismissComments() { toggleComments(open: false) }
-
-    func toggleComments(open: Bool) {
-        if !open { isPortraitExpanded = false }
-        if reduceMotion { isShowingComments = open } else {
-            withAnimation(open ? openDrawerAnim : closeDrawerAnim) { isShowingComments = open }
-        }
-    }
-
-    func swapCommentsSide() {
-        guard !isSwappingSide else { return }
-        if reduceMotion { commentsSide = commentsSide.toggled; return }
-        isSwappingSide = true
-        withAnimation(.easeIn(duration: 0.16)) { isShowingComments = false }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(175))
-            var noAnimation = Transaction()
-            noAnimation.disablesAnimations = true
-            withTransaction(noAnimation) { commentsSide = commentsSide.toggled }
-            withAnimation(openDrawerAnim) { isShowingComments = true }
-            isSwappingSide = false
-        }
-    }
-
-    func openComments(on side: CommentsPaneSide) {
-        if isShowingComments && commentsSide != side { swapCommentsSide(); return }
-        var noAnimation = Transaction()
-        noAnimation.disablesAnimations = true
-        withTransaction(noAnimation) { commentsSide = side }
-        toggleComments(open: true)
-    }
-
-    func listenToCommentsNow() {
-        let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
-        audioReader.playCommentsNow(storyID: story.id, storyTitle: story.title, storyAuthor: story.author, comments: comments, sourceDomain: story.domain, artworkDirectory: dir)
-    }
-
-    func enqueueCommentsForListening() {
-        let dir = storyDirectory ?? container.fileStore.storyDirectoryURL(for: story.id)
-        audioReader.enqueueComments(storyID: story.id, storyTitle: story.title, storyAuthor: story.author, comments: comments, sourceDomain: story.domain, artworkDirectory: dir)
-    }
-
-    func applyPendingNavigationIfMatching() {
-        guard let target = container.pendingNavigationTarget, target.storyID == story.id else { return }
-        container.pendingNavigationTarget = nil
-        targetCommentID = target.targetCommentID
-        toggleComments(open: target.openComments)
-    }
-
-    func loadAndCacheCommentsOfflineFirst() async {
-        comments = (try? await container.repository.fetchComments(for: story.id)) ?? []
-        if container.isOnline { triggerManualCommentsRefresh() }
-    }
-
-    func reloadCachedCommentsIfNewer() {
-        let cached = container.repository.fetchCommentsSync(for: story.id)
-        if !cached.isEmpty && (comments.isEmpty || cached.count != comments.count) {
-            comments = cached
-        }
-    }
-
-    func triggerManualCommentsRefresh() {
-        guard container.isOnline else { return }
-        commentsRefreshTask?.cancel()
-        let targetStoryID = story.id
-        isRefreshingComments = true
-        commentsRefreshTask = Task {
-            defer { if story.id == targetStoryID { isRefreshingComments = false } }
-            if let fresh = try? await container.algolia.fetchCommentTree(storyID: targetStoryID, maxComments: container.downloadSettings.maxCommentsPerStory), !fresh.isEmpty {
-                guard !Task.isCancelled else { return }
-                if story.id == targetStoryID { comments = fresh }
-                try? await container.repository.ensureStoryExists(story)
-                try? await container.repository.saveComments(fresh, for: targetStoryID)
-            } else {
-                let cached = (try? await container.repository.fetchComments(for: targetStoryID)) ?? []
-                if story.id == targetStoryID && !cached.isEmpty { comments = cached }
-            }
-        }
     }
 }
