@@ -9,6 +9,7 @@ public extension AppContainer {
         autoCloudSyncTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delaySeconds))
             guard !Task.isCancelled, let self, self.iCloudSyncEnabled, self.isOnline else { return }
+            self.autoCloudSyncTask = nil
             try? await self.syncWithPrivateCloud()
         }
     }

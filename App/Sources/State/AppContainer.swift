@@ -106,6 +106,7 @@ public final class AppContainer {
     var settingsPersistWorkItem: DispatchWorkItem?
     var predictivePrefetchTask: Task<Void, Never>?
     var autoCloudSyncTask: Task<Void, Never>?
+    let cloudSyncCoalescer = CloudSyncCoalescer()
     var widgetReloadTask: Task<Void, Never>?
     var isApplyingCloudSync = false
     private let pathMonitor = NWPathMonitor()

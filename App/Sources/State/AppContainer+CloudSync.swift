@@ -132,9 +132,29 @@ public extension AppContainer {
     }
 
     /// Two-way opt-in CloudKit Private DB merge (fetch remote -> merge locally -> push combined).
+    /// Serializes concurrent local triggers (auto + manual) through `cloudSyncCoalescer` and
+    /// automatically retries optimistic-locking conflicts (`CKError.serverRecordChanged`) against
+    /// the latest server snapshot.
     /// Respects timestamped tombstones AND positive local additions so re-bookmarked/re-read/re-muted
     /// items never get reverted by stale remote tombstones after app relaunch.
     func syncWithPrivateCloud() async throws {
+        guard iCloudSyncEnabled else { return }
+        autoCloudSyncTask?.cancel()
+        autoCloudSyncTask = nil
+        try await cloudSyncCoalescer.run { [weak self] in
+            guard let self else { return }
+            try await self.performCloudSyncWithConflictRetry()
+        }
+    }
+
+    private func performCloudSyncWithConflictRetry() async throws {
+        guard iCloudSyncEnabled else { return }
+        try await PrivateCloudSyncManager.withConflictRetry(maxAttempts: 3) {
+            try await self.performSingleCloudSyncPass()
+        }
+    }
+
+    private func performSingleCloudSyncPass() async throws {
         guard iCloudSyncEnabled else { return }
         await cloudSync.setEnabled(true)
         let localReset = localReadStateResetAt
@@ -143,7 +163,8 @@ public extension AppContainer {
         let localAdditions = loadLocalSyncAdditions()
         var mergedTombstones = localTombstones
 
-        if let remote = try await cloudSync.fetchMetadataSnapshot() {
+        let fetched = try await cloudSync.fetchMetadataSnapshotForSync()
+        if let remote = fetched?.snapshot {
             mergedTombstones = reconcileTombstones(
                 local: localTombstones,
                 remote: remote.tombstones,
@@ -160,7 +181,6 @@ public extension AppContainer {
             )
         }
 
-        saveSyncTombstones(mergedTombstones)
         let currentSettingsData = encodeCurrentSyncedSettings()
         let currentSettingsDate = localSyncedSettingsUpdatedAt == .distantPast ? Date.now : localSyncedSettingsUpdatedAt
         let localBundle = try await repository.buildBackupBundle(
@@ -177,8 +197,10 @@ public extension AppContainer {
             tombstones: mergedTombstones,
             syncedSettingsJSON: currentSettingsData,
             settingsUpdatedAt: currentSettingsDate,
-            readStateResetAt: effectiveResetAt
+            readStateResetAt: effectiveResetAt,
+            syncToken: fetched?.syncToken
         )
+        saveSyncTombstones(mergedTombstones)
         lastCloudSyncDate = .now
         notifyLibraryChanged()
     }

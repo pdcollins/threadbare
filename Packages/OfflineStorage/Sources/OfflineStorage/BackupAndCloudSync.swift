@@ -105,13 +105,76 @@ public struct CloudMetadataSnapshot: Sendable {
     public let updatedAt: Date
 }
 
+public struct CloudSnapshotFetch: Sendable {
+    public let snapshot: CloudMetadataSnapshot?
+    public let syncToken: UUID
+
+    public init(snapshot: CloudMetadataSnapshot?, syncToken: UUID) {
+        self.snapshot = snapshot
+        self.syncToken = syncToken
+    }
+}
+
+/// Ensures only one CloudKit sync runs at a time on a device.
+/// Additional sync triggers arriving mid-flight coalesce into a single follow-up pass
+/// that starts only after the active sync finishes.
+@MainActor
+public final class CloudSyncCoalescer {
+    private var activeRunID: UUID?
+    private var activeTask: Task<Void, Error>?
+    private var followUpTask: Task<Void, Error>?
+
+    public init() {}
+
+    public func run(_ operation: @escaping @MainActor () async throws -> Void) async throws {
+        if let existingFollowUp = followUpTask {
+            return try await existingFollowUp.value
+        }
+
+        if let inFlight = activeTask {
+            let followUp = Task { @MainActor [weak self] in
+                _ = try? await inFlight.value
+                guard let self else { return }
+                self.followUpTask = nil
+                try await self.runNow(operation)
+            }
+            followUpTask = followUp
+            return try await followUp.value
+        }
+
+        try await runNow(operation)
+    }
+
+    private func runNow(_ operation: @escaping @MainActor () async throws -> Void) async throws {
+        let runID = UUID()
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if self?.activeRunID == runID {
+                    self?.activeRunID = nil
+                    self?.activeTask = nil
+                }
+            }
+            try await operation()
+        }
+        activeRunID = runID
+        activeTask = task
+        try await task.value
+    }
+}
+
 /// Opt-in CloudKit Private Database sync for lightweight metadata and reading preferences.
 /// Because records live strictly in the user's private iCloud database and are
 /// never accessible to the developer, this preserves the App Store "Data Not Collected" label.
 public actor PrivateCloudSyncManager {
+    private struct CachedBaseRecord {
+        let token: UUID
+        let record: CKRecord?
+    }
+
     private let containerIdentifier: String
     private var isEnabled: Bool
     private let snapshotRecordName = "user-metadata-snapshot"
+    private var cachedBaseRecord: CachedBaseRecord?
 
     public init(containerIdentifier: String, isEnabled: Bool = false) {
         self.containerIdentifier = containerIdentifier
@@ -120,6 +183,45 @@ public actor PrivateCloudSyncManager {
 
     public func setEnabled(_ enabled: Bool) {
         self.isEnabled = enabled
+        if !enabled {
+            cachedBaseRecord = nil
+        }
+    }
+
+    public static func isRecordConflictError(_ error: any Error) -> Bool {
+        guard let ckError = error as? CKError else { return false }
+        if ckError.code == .serverRecordChanged {
+            return true
+        }
+        if ckError.code == .partialFailure,
+           let partialErrors = ckError.partialErrorsByItemID?.values {
+            return partialErrors.contains { isRecordConflictError($0) }
+        }
+        return false
+    }
+
+    public static func withConflictRetry<T>(
+        isolation: isolated (any Actor)? = #isolation,
+        maxAttempts: Int = 3,
+        retryDelay: (Int) async throws -> Void = { attempt in
+            let baseMs = 250 * attempt
+            let jitterMs = Int.random(in: 50...150)
+            try await Task.sleep(nanoseconds: UInt64(baseMs + jitterMs) * 1_000_000)
+        },
+        operation: () async throws -> T
+    ) async throws -> T {
+        let attempts = max(1, maxAttempts)
+        for attempt in 1...attempts {
+            do {
+                return try await operation()
+            } catch {
+                guard attempt < attempts, isRecordConflictError(error) else {
+                    throw error
+                }
+                try await retryDelay(attempt)
+            }
+        }
+        preconditionFailure("Unreachable")
     }
 
     private struct CloudSnapshotPayload: Codable {
@@ -143,12 +245,13 @@ public actor PrivateCloudSyncManager {
         tombstones: SyncTombstones = SyncTombstones(),
         syncedSettingsJSON: Data? = nil,
         settingsUpdatedAt: Date? = nil,
-        readStateResetAt: Date? = nil
+        readStateResetAt: Date? = nil,
+        syncToken: UUID? = nil
     ) async throws {
         guard isEnabled else { return }
         let privateDB = CKContainer(identifier: containerIdentifier).privateCloudDatabase
         let recordID = CKRecord.ID(recordName: snapshotRecordName)
-        let record = try await fetchExistingOrNewRecord(recordID: recordID, in: privateDB)
+        let record = try await resolveRecordForPush(recordID: recordID, syncToken: syncToken, in: privateDB)
 
         let payload = CloudSnapshotPayload(
             bookmarkedIDs: bookmarkedIDs,
@@ -176,19 +279,30 @@ public actor PrivateCloudSyncManager {
     }
 
     public func fetchMetadataSnapshot() async throws -> CloudMetadataSnapshot? {
+        try await fetchMetadataSnapshotForSync()?.snapshot
+    }
+
+    /// Fetches the current remote snapshot and retains the fetched `CKRecord` (with its
+    /// `recordChangeTag`) under a one-time `syncToken` so the matching `pushMetadata` call
+    /// avoids a redundant fetch and preserves optimistic locking across the fetch-merge-push cycle.
+    public func fetchMetadataSnapshotForSync() async throws -> CloudSnapshotFetch? {
         guard isEnabled else { return nil }
         let privateDB = CKContainer(identifier: containerIdentifier).privateCloudDatabase
         let recordID = CKRecord.ID(recordName: snapshotRecordName)
 
-        guard let record = try await fetchExistingRecordIfPresent(recordID: recordID, in: privateDB) else {
-            return nil
+        let record = try await fetchExistingRecordIfPresent(recordID: recordID, in: privateDB)
+        let token = UUID()
+        cachedBaseRecord = CachedBaseRecord(token: token, record: record)
+
+        guard let record else {
+            return CloudSnapshotFetch(snapshot: nil, syncToken: token)
         }
         let updatedAt = (record["updatedAt"] as? Date) ?? .distantPast
         if let asset = record["payloadAsset"] as? CKAsset,
            let fileURL = asset.fileURL,
            let data = try? Data(contentsOf: fileURL),
            let payload = try? JSONDecoder().decode(CloudSnapshotPayload.self, from: data) {
-            return CloudMetadataSnapshot(
+            let snapshot = CloudMetadataSnapshot(
                 bookmarkedIDs: payload.bookmarkedIDs,
                 readStoryIDs: payload.readStoryIDs,
                 highlights: payload.highlights,
@@ -200,8 +314,22 @@ public actor PrivateCloudSyncManager {
                 readStateResetAt: payload.readStateResetAt,
                 updatedAt: updatedAt
             )
+            return CloudSnapshotFetch(snapshot: snapshot, syncToken: token)
         }
-        return decodeLegacySnapshot(from: record, updatedAt: updatedAt)
+        return CloudSnapshotFetch(snapshot: decodeLegacySnapshot(from: record, updatedAt: updatedAt), syncToken: token)
+    }
+
+    private func resolveRecordForPush(
+        recordID: CKRecord.ID,
+        syncToken: UUID?,
+        in privateDB: CKDatabase
+    ) async throws -> CKRecord {
+        if let syncToken, let cached = cachedBaseRecord, cached.token == syncToken {
+            cachedBaseRecord = nil
+            return cached.record ?? CKRecord(recordType: "MetadataSnapshot", recordID: recordID)
+        }
+        cachedBaseRecord = nil
+        return try await fetchExistingOrNewRecord(recordID: recordID, in: privateDB)
     }
 
     private func fetchExistingRecordIfPresent(recordID: CKRecord.ID, in privateDB: CKDatabase) async throws -> CKRecord? {

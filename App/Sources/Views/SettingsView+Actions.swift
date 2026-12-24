@@ -116,8 +116,9 @@ extension SettingsView {
     }
 
     func triggerManualCloudSync() {
+        guard !isSyncingCloud else { return }
+        isSyncingCloud = true; cloudSyncFailed = false; cloudSyncMessage = nil
         Task {
-            isSyncingCloud = true; cloudSyncFailed = false; cloudSyncMessage = nil
             defer { isSyncingCloud = false }
             do {
                 try await container.syncWithPrivateCloud()
