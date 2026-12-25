@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import os
 import SwiftSoup
 
 /// Post-Readability semantic HTML sanitizer designed to produce Apple News-caliber Reader views:
@@ -37,13 +38,20 @@ public enum ArticleHTMLSanitizer {
         "code": ["class"]
     ]
 
+    private static let combinedChromeSelector = chromeSelectors.joined(separator: ", ")
+
     private static let ignoredImagePattern = #"(?:^|[/._-])(logo|icon|avatar|badge|emoji|spinner|loader|pixel|spacer|1x1|favicon|headshot|profile-pic|author-photo)(?:[/._-]|$)"#
+    private static let ignoredImageRegex = try? NSRegularExpression(pattern: ignoredImagePattern, options: .caseInsensitive)
+    private static let isoTimestampRegex = try? NSRegularExpression(
+        pattern: #"^\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s*$"#
+    )
+    static let nonAlphanumericRegex = try? NSRegularExpression(pattern: "[^a-z0-9 ]")
+
+    private static let timestampFormatterLock = OSAllocatedUnfairLock<TimestampFormatters>(initialState: TimestampFormatters())
 
     /// Pre-cleans raw HTML before Readability or cleans Readability output into pure semantic article HTML.
     public static func cleanDocument(_ doc: Document, articleTitle: String) throws {
-        for selector in chromeSelectors {
-            _ = try? doc.select(selector).remove()
-        }
+        _ = try? doc.select(combinedChromeSelector).remove()
         try stripExternalVideoElements(in: doc)
         _ = try? doc.select("[class*=avatar] img, [class*=byline] img").remove()
         removeChromeByClassTokens(in: doc, keywords: chromeClassTokenKeywords)
@@ -101,7 +109,8 @@ public enum ArticleHTMLSanitizer {
         guard data.count >= 1_024, data.count <= 18_000_000 else { return false }
 
         let fullPath = url.path.lowercased()
-        if fullPath.range(of: ignoredImagePattern, options: .regularExpression) != nil {
+        let pathRange = NSRange(fullPath.startIndex..<fullPath.endIndex, in: fullPath)
+        if ignoredImageRegex?.firstMatch(in: fullPath, range: pathRange) != nil {
             return false
         }
 
@@ -119,17 +128,7 @@ public enum ArticleHTMLSanitizer {
     /// Converts raw ISO-8601 strings (like `2026-12-22T19:40:09.193Z` common on live blogs)
     /// into clean editorial timestamps (`Dec 22, 2026 · 2:40 PM`).
     public static func formatRawISOTimestamps(in doc: Document) throws {
-        guard let body = doc.body() else { return }
-        let isoRegex = try NSRegularExpression(
-            pattern: #"^\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s*$"#
-        )
-        let isoWithFractional = ISO8601DateFormatter()
-        isoWithFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let isoBasic = ISO8601DateFormatter()
-        isoBasic.formatOptions = [.withInternetDateTime]
-
-        let displayFormatter = DateFormatter()
-        displayFormatter.dateFormat = "MMM d, yyyy · h:mm a"
+        guard let body = doc.body(), let isoRegex = isoTimestampRegex else { return }
 
         let candidates = try body.select("time, p, span, div")
         for element in candidates.array() where element.children().isEmpty() {
@@ -137,8 +136,14 @@ public enum ArticleHTMLSanitizer {
             guard text.count >= 19, text.count <= 32 else { continue }
             let range = NSRange(text.startIndex..<text.endIndex, in: text)
             guard isoRegex.firstMatch(in: text, range: range) != nil else { continue }
-            if let date = isoWithFractional.date(from: text) ?? isoBasic.date(from: text) {
-                _ = try? element.text(displayFormatter.string(from: date))
+            let formatted: String? = timestampFormatterLock.withLock { formatters in
+                guard let date = formatters.isoWithFractional.date(from: text) ?? formatters.isoBasic.date(from: text) else {
+                    return nil
+                }
+                return formatters.display.string(from: date)
+            }
+            if let formatted {
+                _ = try? element.text(formatted)
             }
         }
     }
@@ -265,18 +270,45 @@ public enum ArticleHTMLSanitizer {
         guard let body = doc.body() else { return }
         let candidates = try body.select("div, section, p, span, figure, ul, ol").array().reversed()
         for element in candidates {
-            let hasMedia = ((try? element.select("img, video, pre, code, table, hr").isEmpty()) == false)
+            let hasMedia = !element.children().isEmpty()
+                && ((try? element.select("img, video, pre, code, table, hr").isEmpty()) == false)
+            if hasMedia { continue }
             let text = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !hasMedia && text.isEmpty {
+            if text.isEmpty {
                 try? element.remove()
             }
         }
     }
 
-    private static func normalizeForComparison(_ value: String) -> String {
-        value.lowercased()
-            .replacingOccurrences(of: "[^a-z0-9 ]", with: "", options: .regularExpression)
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
+    static func normalizeForComparison(_ value: String) -> String {
+        let lower = value.lowercased()
+        let cleaned: String
+        if let regex = nonAlphanumericRegex {
+            let range = NSRange(lower.startIndex..<lower.endIndex, in: lower)
+            cleaned = regex.stringByReplacingMatches(in: lower, range: range, withTemplate: "")
+        } else {
+            cleaned = lower
+        }
+        return cleaned.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}
+
+private final class TimestampFormatters: @unchecked Sendable {
+    let isoWithFractional: ISO8601DateFormatter
+    let isoBasic: ISO8601DateFormatter
+    let display: DateFormatter
+
+    init() {
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        self.isoWithFractional = frac
+
+        let basic = ISO8601DateFormatter()
+        basic.formatOptions = [.withInternetDateTime]
+        self.isoBasic = basic
+
+        let disp = DateFormatter()
+        disp.dateFormat = "MMM d, yyyy · h:mm a"
+        self.display = disp
     }
 }

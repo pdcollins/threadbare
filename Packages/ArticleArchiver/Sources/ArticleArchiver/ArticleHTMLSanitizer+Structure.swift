@@ -22,19 +22,41 @@ extension ArticleHTMLSanitizer {
         "read more", "continue reading", "view comments", "show comments"
     ]
 
+    private static let durationRegex = try? NSRegularExpression(
+        pattern: #"^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[·•|-]\s*source\s*:.*)?$"#,
+        options: .caseInsensitive
+    )
+
+    private static let editorialTimestampRegexes: [(regex: NSRegularExpression, template: String)] = [
+        (#"(\b\d{4})(Updated|Published|Modified|Posted|Edited)\b"#, "$1 · $2"),
+        (#"(\d{1,2}:\d{2}\s*(?:a\.?m\.?|p\.?m\.?|AM|PM)(?:\s*[A-Z]{2,4})?)(Updated|Published|Modified)\b"#, "$1 · $2"),
+        (#"([A-Z][a-z]{2,8}\.?\s+\d{1,2},\s*\d{4})(\d{1,2}:\d{2})"#, "$1 · $2"),
+        (#"(Updated|Published|Modified)(\d{1,2}:\d{2})"#, "$1 $2")
+    ].compactMap { pattern, template in
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        return (regex, template)
+    }
+
+    private static let trailingColonWhitespaceRegex = try? NSRegularExpression(pattern: #"[:\s]+$"#)
+    private static let formattedTimestampRegex = try? NSRegularExpression(
+        pattern: #"^[A-Z][a-z]{2,8}\.?\s+\d{1,2},\s*\d{4}\s*·\s*\d{1,2}:\d{2}\s*(?:AM|PM|a\.m\.|p\.m\.)$"#
+    )
+
     /// Removes CNN/newsroom video-player UI strings (`Video Ad Feedback`, `Ad Feedback`, bare durations `4:06`,
     /// `4:06 · Source: CNN`) and immediately duplicated short video caption lines.
     public static func stripMediaPlayerAndAdNoise(in doc: Document) throws {
         guard let body = doc.body() else { return }
-        let durationPattern = #"^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[·•|-]\s*source\s*:.*)?$"#
         let candidates = try body.select("p, div, span, figcaption").array()
 
         for element in candidates where element.parent() != nil {
-            guard (try? element.select("img, table, pre, blockquote").isEmpty()) == true else { continue }
+            if !element.children().isEmpty() {
+                guard (try? element.select("img, table, pre, blockquote").isEmpty()) == true else { continue }
+            }
             let raw = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty, raw.count <= 80 else { continue }
             let lower = raw.lowercased()
-            let isDurationOrSource = lower.range(of: durationPattern, options: .regularExpression) != nil
+            let lowerRange = NSRange(lower.startIndex..<lower.endIndex, in: lower)
+            let isDurationOrSource = durationRegex?.firstMatch(in: lower, range: lowerRange) != nil
             let isMediaNoise = mediaNoiseExactStrings.contains(lower)
                 || lower.hasPrefix("video ad feedback")
                 || lower.hasPrefix("ad feedback")
@@ -74,13 +96,6 @@ extension ArticleHTMLSanitizer {
     /// Fixes concatenated dates/times where inline CSS spacing was lost (e.g. `Dec. 22, 2026Updated 9:59 p.m. ET`).
     public static func normalizeEditorialTimestamps(in doc: Document) throws {
         guard let body = doc.body() else { return }
-        let patterns: [(String, String)] = [
-            (#"(\b\d{4})(Updated|Published|Modified|Posted|Edited)\b"#, "$1 · $2"),
-            (#"(\d{1,2}:\d{2}\s*(?:a\.?m\.?|p\.?m\.?|AM|PM)(?:\s*[A-Z]{2,4})?)(Updated|Published|Modified)\b"#, "$1 · $2"),
-            (#"([A-Z][a-z]{2,8}\.?\s+\d{1,2},\s*\d{4})(\d{1,2}:\d{2})"#, "$1 · $2"),
-            (#"(Updated|Published|Modified)(\d{1,2}:\d{2})"#, "$1 $2")
-        ]
-
         let elements = try body.select("p, time, div, span")
         for element in elements.array() {
             // Only mutate leaf text blocks (avoid clobbering links or nested markup)
@@ -90,8 +105,9 @@ extension ArticleHTMLSanitizer {
             let original = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard original.count >= 12, original.count <= 160 else { continue }
             var updated = original
-            for (pattern, replacement) in patterns {
-                updated = updated.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+            for entry in editorialTimestampRegexes {
+                let range = NSRange(updated.startIndex..<updated.endIndex, in: updated)
+                updated = entry.regex.stringByReplacingMatches(in: updated, range: range, withTemplate: entry.template)
             }
             if updated != original {
                 _ = try? element.text(updated)
@@ -113,10 +129,7 @@ extension ArticleHTMLSanitizer {
             container = onlyChild
         }
 
-        let normalizedTitle = articleTitle.lowercased()
-            .replacingOccurrences(of: "[^a-z0-9 ]", with: "", options: .regularExpression)
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
+        let normalizedTitle = normalizeForComparison(articleTitle)
 
         let leadingChildren = Array(container.children().array().prefix(8))
         for child in leadingChildren where child.parent() != nil {
@@ -134,10 +147,7 @@ extension ArticleHTMLSanitizer {
             // Stop as soon as we reach real article body prose.
             if nonLinkLen >= 85 { break }
 
-            let normalizedText = text.lowercased()
-                .replacingOccurrences(of: "[^a-z0-9 ]", with: "", options: .regularExpression)
-                .split(whereSeparator: \.isWhitespace)
-                .joined(separator: " ")
+            let normalizedText = normalizeForComparison(text)
 
             // 1. Duplicate title wrapped in `<p><a>Title</a></p>` or `<div><a>Title</a></div>`
             let isDuplicateTitle = normalizedText == normalizedTitle
@@ -175,10 +185,17 @@ extension ArticleHTMLSanitizer {
         let headings = try body.select("h1, h2, h3, h4, h5, h6, strong, p, div, dt").array()
 
         for heading in headings where heading.parent() != nil {
-            let text = ((try? heading.text()) ?? "")
+            let trimmed = ((try? heading.text()) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
-                .replacingOccurrences(of: #"[:\s]+$"#, with: "", options: .regularExpression)
+            guard !trimmed.isEmpty, trimmed.count <= 56 else { continue }
+            let text: String
+            if let regex = trailingColonWhitespaceRegex {
+                let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+                text = regex.stringByReplacingMatches(in: trimmed, range: range, withTemplate: "")
+            } else {
+                text = trimmed
+            }
             guard !text.isEmpty, text.count <= 48 else { continue }
             guard matchesJunkHeading(text) else { continue }
 
@@ -285,9 +302,9 @@ extension ArticleHTMLSanitizer {
         let tag = element.tagName().lowercased()
         guard ["p", "time", "div", "span"].contains(tag), element.children().size() <= 1 else { return false }
         let text = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count >= 14, text.count <= 42 else { return false }
-        let pattern = #"^[A-Z][a-z]{2,8}\.?\s+\d{1,2},\s*\d{4}\s*·\s*\d{1,2}:\d{2}\s*(?:AM|PM|a\.m\.|p\.m\.)$"#
-        return text.range(of: pattern, options: .regularExpression) != nil
+        guard text.count >= 14, text.count <= 42, let regex = formattedTimestampRegex else { return false }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.firstMatch(in: text, range: range) != nil
     }
 
     private static func matchesJunkHeading(_ normalized: String) -> Bool {

@@ -258,6 +258,29 @@ public extension StoryRepository {
         }
     }
 
+    /// Orders staged story IDs for offline processing by user priority:
+    /// bookmarked stories first, primary stories before synthetic embedded links, then feed rank order.
+    func fetchStagedProcessingOrder(for storyIDs: [Int]) async -> [Int] {
+        guard storyIDs.count > 1 else { return storyIDs }
+        let orderedKnown: [Int] = (try? await database.dbPool.read { dbConn in
+            let placeholders = storyIDs.map { _ in "?" }.joined(separator: ",")
+            let sql = """
+                SELECT s.id
+                FROM stories s
+                WHERE s.id IN (\(placeholders))
+                ORDER BY
+                    s.isBookmarked DESC,
+                    CASE WHEN s.id >= 100000000 AND s.isSavedExternal = 0 THEN 1 ELSE 0 END ASC,
+                    COALESCE((SELECT MIN(fe.rank) FROM feed_entries fe WHERE fe.storyID = s.id), 999999) ASC,
+                    s.createdAt DESC
+                """
+            return try Int.fetchAll(dbConn, sql: sql, arguments: StatementArguments(storyIDs))
+        }) ?? []
+        let knownSet = Set(orderedKnown)
+        let trailingUnknown = storyIDs.filter { !knownSet.contains($0) }
+        return orderedKnown + trailingUnknown
+    }
+
     func fetchEstimatedReadingMinutes(storyIDs: [Int]) async throws -> [Int: Int] {
         guard !storyIDs.isEmpty else { return [:] }
         return try await database.dbPool.read { dbConn in

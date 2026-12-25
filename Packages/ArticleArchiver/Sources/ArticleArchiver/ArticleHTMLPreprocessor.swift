@@ -194,11 +194,11 @@ public enum ArticleHTMLPreprocessor {
                 || cardClassKeywords.contains(where: { classAndID.contains($0) })
             guard isCardLike else { continue }
 
-            let textLen = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count
-            guard textLen >= 40, textLen <= 2_800 else { continue }
             // Avoid tagging wrapper containers that themselves hold multiple nested sections/articles
             let nestedSections = ((try? element.select("> section, > article").size()) ?? 0)
             guard nestedSections == 0 else { continue }
+            let textLen = ((try? element.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).count
+            guard textLen >= 40, textLen <= 2_800 else { continue }
             parentCounts[ObjectIdentifier(parent), default: []].append(element)
         }
 

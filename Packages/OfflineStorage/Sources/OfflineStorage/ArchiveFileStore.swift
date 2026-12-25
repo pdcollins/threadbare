@@ -48,6 +48,24 @@ public actor ArchiveFileStore {
         return target
     }
 
+    /// Renames a file inside a story's directory in O(1) on APFS without re-copying bytes.
+    public func moveFile(storyID: Int, from sourceFilename: String, to destinationFilename: String) throws -> URL {
+        let dir = try storyDirectory(for: storyID)
+        let resolvedDir = dir.resolvingSymlinksInPath().standardized
+        let dirPrefix = resolvedDir.path.hasSuffix("/") ? resolvedDir.path : resolvedDir.path + "/"
+        let source = resolvedDir.appendingPathComponent(sourceFilename.trimmingCharacters(in: .whitespacesAndNewlines)).standardized
+        let dest = resolvedDir.appendingPathComponent(destinationFilename.trimmingCharacters(in: .whitespacesAndNewlines)).standardized
+        guard source.path.hasPrefix(dirPrefix), dest.path.hasPrefix(dirPrefix),
+              source != dest, fileManager.fileExists(atPath: source.path) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        if fileManager.fileExists(atPath: dest.path) {
+            try fileManager.removeItem(at: dest)
+        }
+        try fileManager.moveItem(at: source, to: dest)
+        return dest
+    }
+
     public func beginProtecting(storyID: Int) {
         protectedStoryCounts[storyID, default: 0] += 1
     }
@@ -180,7 +198,7 @@ public actor ArchiveFileStore {
 
         try await purgeOrphanedDirectories(database: database)
 
-        var currentBytes = totalDiskUsageBytes()
+        var currentBytes = await calculateDiskUsageBytes()
         guard currentBytes > maxBytes else { return }
 
         let candidateIDs: [Int] = try await database.dbPool.read { dbConn in

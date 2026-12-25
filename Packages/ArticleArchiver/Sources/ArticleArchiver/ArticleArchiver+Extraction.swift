@@ -52,16 +52,9 @@ extension ArticleArchiver {
         return nil
     }
 
-    /// Extracts OpenGraph / Twitter hero image URL from raw HTML so Apple News-style lead imagery
-    /// is preserved even when Readability strips header hero containers.
-    public static func extractHeroImageURL(from html: String, baseURL: URL) -> URL? {
-        guard let doc = try? SwiftSoup.parse(html, baseURL.absoluteString) else { return nil }
-        let selectors = [
-            "meta[property=og:image]",
-            "meta[name=twitter:image]",
-            "meta[property=og:image:secure_url]"
-        ]
-        for selector in selectors {
+    /// Extracts OpenGraph / Twitter hero image URL from an already-parsed document.
+    public static func extractHeroImageURL(from doc: Document, baseURL: URL) -> URL? {
+        for selector in ["meta[property=og:image]", "meta[name=twitter:image]", "meta[property=og:image:secure_url]"] {
             if let content = try? doc.select(selector).first()?.attr("content"),
                !content.isEmpty,
                let resolved = URL(string: content, relativeTo: baseURL)?.absoluteURL {
@@ -69,6 +62,13 @@ extension ArticleArchiver {
             }
         }
         return nil
+    }
+
+    /// Extracts OpenGraph / Twitter hero image URL from raw HTML so Apple News-style lead imagery
+    /// is preserved even when Readability strips header hero containers.
+    public static func extractHeroImageURL(from html: String, baseURL: URL) -> URL? {
+        guard let doc = try? SwiftSoup.parse(html, baseURL.absoluteString) else { return nil }
+        return extractHeroImageURL(from: doc, baseURL: baseURL)
     }
 
     /// Detects common anti-bot / Cloudflare / Turnstile interstitial pages so we mark them
@@ -202,21 +202,17 @@ extension ArticleArchiver {
             return
         }
 
-        if context.settings.enableOnDeviceIntelligenceCleaning,
-           context.settings.enableIntelligenceImageFiltering,
-           state.classifiedCount < 8 {
-            state.classifiedCount += 1
-            let verdict = await ArticleIntelligenceCleaner.classifyAndDescribeImage(
-                at: asset.fileURL,
-                existingAlt: try? img.attr("alt")
-            )
-            if !verdict.keepAsEditorialImage {
-                try? FileManager.default.removeItem(at: asset.fileURL)
-                try? img.remove()
-                return
-            }
-            if let alt = verdict.altText, !alt.isEmpty {
-                _ = try? img.attr("alt", alt)
+        if context.settings.enableOnDeviceIntelligenceCleaning, context.settings.enableIntelligenceImageFiltering, state.classifiedCount < 8 {
+            let existingAlt = try? img.attr("alt")
+            if ArticleIntelligenceCleaner.shouldClassifyImageWithModel(
+                at: asset.fileURL, existingAlt: existingAlt, hasCaption: Self.imageHasCaption(img)
+            ) {
+                state.classifiedCount += 1
+                let verdict = await ArticleIntelligenceCleaner.classifyAndDescribeImage(at: asset.fileURL, existingAlt: existingAlt)
+                if !verdict.keepAsEditorialImage {
+                    try? FileManager.default.removeItem(at: asset.fileURL); try? img.remove(); return
+                }
+                if let alt = verdict.altText, !alt.isEmpty { _ = try? img.attr("alt", alt) }
             }
         }
 
@@ -336,14 +332,15 @@ extension ArticleArchiver {
         return ordered
     }
 
+    private static let srcsetEntryRegex = try? NSRegularExpression(
+        pattern: #"(\S+?)(?:\s+(\d+(?:\.\d+)?[wx])(?=\s*,|\s*$)|(?=\s*,\s*(?:https?://|/|//)|\s*$))"#,
+        options: .caseInsensitive
+    )
+
     /// Parses HTML5 `srcset` safely even when URLs contain commas (e.g., FutureCDN `t:0,l:0,cw:1920,w:1200/...`,
     /// Cloudflare `/cdn-cgi/image/width=1200,quality=80/...`, Cloudinary, or Substack transforms) as well as relative paths.
     public static func highestResolutionSrcsetURLs(from srcsets: [String], baseURL: URL) -> [URL] {
-        // Match `<url> <descriptor>` followed by comma or end, OR `<url>` followed by comma + URL-start or end.
-        let entryPattern = #"(\S+?)(?:\s+(\d+(?:\.\d+)?[wx])(?=\s*,|\s*$)|(?=\s*,\s*(?:https?://|/|//)|\s*$))"#
-        guard let regex = try? NSRegularExpression(pattern: entryPattern, options: .caseInsensitive) else {
-            return []
-        }
+        guard let regex = srcsetEntryRegex else { return [] }
 
         var scored: [(score: Double, url: URL)] = []
         for srcset in srcsets {

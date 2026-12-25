@@ -101,44 +101,13 @@ public extension StoryRepository {
 
     func saveArchive(_ archive: ArchivedArticle, status: OfflineStatus) async throws {
         try await database.dbPool.write { dbConn in
-            try dbConn.execute(
-                sql: """
-                INSERT INTO archives (
-                    storyID, sourceURL, extractedTitle, byline, excerpt,
-                    readerHTMLPath, webArchivePath, pdfPath, plainText,
-                    estimatedReadingMinutes, byteSize, archivedAt, lastAccessedAt
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(storyID) DO UPDATE SET
-                    sourceURL = excluded.sourceURL,
-                    extractedTitle = excluded.extractedTitle,
-                    byline = excluded.byline,
-                    excerpt = excluded.excerpt,
-                    readerHTMLPath = excluded.readerHTMLPath,
-                    webArchivePath = excluded.webArchivePath,
-                    pdfPath = excluded.pdfPath,
-                    plainText = excluded.plainText,
-                    estimatedReadingMinutes = excluded.estimatedReadingMinutes,
-                    byteSize = excluded.byteSize,
-                    archivedAt = excluded.archivedAt,
-                    lastAccessedAt = excluded.lastAccessedAt
-                """,
-                arguments: [
-                    archive.storyID, archive.sourceURL.absoluteString, archive.extractedTitle,
-                    archive.byline, archive.excerpt, archive.readerHTMLPath, archive.webArchivePath,
-                    archive.pdfPath, archive.plainText, archive.estimatedReadingMinutes,
-                    archive.byteSize, archive.archivedAt, archive.lastAccessedAt
-                ]
-            )
-            try dbConn.execute(
-                sql: "UPDATE stories SET offlineStatus = ? WHERE id = ?",
-                arguments: [status.rawValue, archive.storyID]
-            )
+            try Self.upsertArchiveRow(archive, status: status, in: dbConn)
         }
     }
 
     /// Persists an archived embedded link (from an HN post's text body) with a non-feed stub
-    /// row in `stories` so it satisfies foreign keys, participates in FTS5 search & LRU eviction,
-    /// and never pollutes the main HN feeds.
+    /// row in `stories` in a single atomic SQLite transaction so it satisfies foreign keys,
+    /// participates in FTS5 search & LRU eviction, and never pollutes the main HN feeds.
     func saveEmbeddedLinkArchive(
         syntheticID: Int,
         url: URL,
@@ -156,8 +125,73 @@ public extension StoryRepository {
                     url.host ?? "Linked Article", Date.now, status.rawValue
                 ]
             )
+            try Self.upsertArchiveRow(archive, status: status, in: dbConn)
         }
-        try await saveArchive(archive, status: status)
+    }
+
+    /// Upgrades an existing archived story in place once a deferred `.webarchive` capture completes.
+    func upgradeArchiveWebArchive(
+        storyID: Int,
+        webArchivePath: String,
+        byteSizeDelta: Int64,
+        status: OfflineStatus
+    ) async throws {
+        try await database.dbPool.write { dbConn in
+            try dbConn.execute(
+                sql: """
+                UPDATE archives
+                SET webArchivePath = ?,
+                    byteSize = MAX(0, byteSize + ?)
+                WHERE storyID = ?
+                """,
+                arguments: [webArchivePath, byteSizeDelta, storyID]
+            )
+            if dbConn.changesCount > 0 {
+                try dbConn.execute(
+                    sql: "UPDATE stories SET offlineStatus = ? WHERE id = ?",
+                    arguments: [status.rawValue, storyID]
+                )
+            }
+        }
+    }
+
+    private static func upsertArchiveRow(
+        _ archive: ArchivedArticle,
+        status: OfflineStatus,
+        in dbConn: Database
+    ) throws {
+        try dbConn.execute(
+            sql: """
+            INSERT INTO archives (
+                storyID, sourceURL, extractedTitle, byline, excerpt,
+                readerHTMLPath, webArchivePath, pdfPath, plainText,
+                estimatedReadingMinutes, byteSize, archivedAt, lastAccessedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(storyID) DO UPDATE SET
+                sourceURL = excluded.sourceURL,
+                extractedTitle = excluded.extractedTitle,
+                byline = excluded.byline,
+                excerpt = excluded.excerpt,
+                readerHTMLPath = excluded.readerHTMLPath,
+                webArchivePath = excluded.webArchivePath,
+                pdfPath = excluded.pdfPath,
+                plainText = excluded.plainText,
+                estimatedReadingMinutes = excluded.estimatedReadingMinutes,
+                byteSize = excluded.byteSize,
+                archivedAt = excluded.archivedAt,
+                lastAccessedAt = excluded.lastAccessedAt
+            """,
+            arguments: [
+                archive.storyID, archive.sourceURL.absoluteString, archive.extractedTitle,
+                archive.byline, archive.excerpt, archive.readerHTMLPath, archive.webArchivePath,
+                archive.pdfPath, archive.plainText, archive.estimatedReadingMinutes,
+                archive.byteSize, archive.archivedAt, archive.lastAccessedAt
+            ]
+        )
+        try dbConn.execute(
+            sql: "UPDATE stories SET offlineStatus = ? WHERE id = ?",
+            arguments: [status.rawValue, archive.storyID]
+        )
     }
 
     nonisolated func fetchArchiveSync(storyID: Int) -> ArchivedArticle? {

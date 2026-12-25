@@ -22,15 +22,27 @@ public enum TweetCardFormatter {
     private static let placeholderHandles: Set<String> = [
         "cantworkitout", "i", "user", "twitter", "x", "status", "web"
     ]
+    private static let tweetAttributionRegex = try? NSRegularExpression(
+        pattern: #"(?:—|--)\s+.+\(@[A-Za-z0-9_]{1,30}\)"#
+    )
+    private static let authorHandleRegex = try? NSRegularExpression(
+        pattern: #"(?:—|&mdash;|--|\u2014)\s*([^(@\n]{1,60}?)\s*\(@([A-Za-z0-9_]{1,30})\)"#
+    )
+    private static let trailingAttributionRegex = try? NSRegularExpression(
+        pattern: #"\s*(?:—|--|\u2014)\s*[^(@\n]{1,60}\(@[A-Za-z0-9_]{1,30}\).*$"#
+    )
+    private static let bareTcoRegex = try? NSRegularExpression(
+        pattern: #"\s*https?://t\.co/[A-Za-z0-9]+\b"#
+    )
 
     /// Transforms any embedded Twitter/X posts inside `doc` into `.tb-card.tb-tweet` blockquotes.
     public static func formatEmbeddedTweets(in doc: Document) {
-        let handlesByStatusID = indexRealHandlesByStatusID(in: doc)
         let selector = "blockquote.twitter-tweet, blockquote[class*=twitter-tweet], [data-tweet-id], blockquote"
-        let candidates = (try? doc.select(selector).array()) ?? []
+        let candidates = ((try? doc.select(selector).array()) ?? []).filter { !$0.hasClass("tb-tweet") }
+        guard !candidates.isEmpty else { return }
+        let handlesByStatusID = indexRealHandlesByStatusID(in: doc)
 
         for element in candidates where element.parent() != nil {
-            if element.hasClass("tb-tweet") { continue }
             guard isTweetElement(element),
                   let parsed = parseTweet(from: element, handlesByStatusID: handlesByStatusID) else { continue }
             let cardHTML = renderCardHTML(parsed)
@@ -55,7 +67,8 @@ public enum TweetCardFormatter {
             return true
         }
         let text = (try? element.text()) ?? ""
-        return text.range(of: #"(?:—|--)\s+.+\(@[A-Za-z0-9_]{1,30}\)"#, options: .regularExpression) != nil
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return tweetAttributionRegex?.firstMatch(in: text, range: range) != nil
     }
 
     public static func parseTweet(
@@ -172,8 +185,7 @@ private extension TweetCardFormatter {
     }
 
     static func extractAuthorAndHandle(from text: String, statusURL: URL?) -> (String, String) {
-        let pattern = #"(?:—|&mdash;|--|\u2014)\s*([^(@\n]{1,60}?)\s*\(@([A-Za-z0-9_]{1,30})\)"#
-        if let regex = try? NSRegularExpression(pattern: pattern),
+        if let regex = authorHandleRegex,
            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text)),
            let nameRange = Range(match.range(at: 1), in: text),
            let handleRange = Range(match.range(at: 2), in: text) {
@@ -211,11 +223,9 @@ private extension TweetCardFormatter {
         }
 
         var plain = ((try? clone.text()) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        plain = plain.replacingOccurrences(
-            of: #"\s*(?:—|--|\u2014)\s*[^(@\n]{1,60}\(@[A-Za-z0-9_]{1,30}\).*$"#,
-            with: "",
-            options: .regularExpression
-        )
+        if let regex = trailingAttributionRegex {
+            plain = regex.stringByReplacingMatches(in: plain, range: NSRange(plain.startIndex..<plain.endIndex, in: plain), withTemplate: "")
+        }
         plain = stripBareTcoURLs(plain)
         return plain.isEmpty ? "" : "<p>\(escapeHTML(plain))</p>"
     }
@@ -231,7 +241,8 @@ private extension TweetCardFormatter {
     }
 
     static func stripBareTcoURLs(_ text: String) -> String {
-        text.replacingOccurrences(of: #"\s*https?://t\.co/[A-Za-z0-9]+\b"#, with: "", options: .regularExpression)
+        guard let regex = bareTcoRegex else { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..<text.endIndex, in: text), withTemplate: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

@@ -7,17 +7,23 @@ import UniformTypeIdentifiers
 /// their offline HN library straight from the Home Screen.
 public enum SpotlightIndexer {
     public static func index(story: Story, archive: ArchivedArticle) async throws {
-        let attributes = CSSearchableItemAttributeSet(contentType: .text)
-        attributes.title = story.title
-        attributes.contentDescription = archive.excerpt ?? String(archive.plainText.prefix(240))
-        attributes.keywords = [story.domain, story.author, "Hacker News"].compactMap { $0 }
+        try await indexBatch([(story: story, archive: archive)])
+    }
 
-        let item = CSSearchableItem(
-            uniqueIdentifier: "hn-story-\(story.id)",
-            domainIdentifier: "offline-articles",
-            attributeSet: attributes
-        )
-        try await CSSearchableIndex.default().indexSearchableItems([item])
+    public static func indexBatch(_ entries: [(story: Story, archive: ArchivedArticle)]) async throws {
+        guard !entries.isEmpty else { return }
+        let items = entries.map { entry -> CSSearchableItem in
+            let attributes = CSSearchableItemAttributeSet(contentType: .text)
+            attributes.title = entry.story.title
+            attributes.contentDescription = entry.archive.excerpt ?? String(entry.archive.plainText.prefix(240))
+            attributes.keywords = [entry.story.domain, entry.story.author, "Hacker News"].compactMap { $0 }
+            return CSSearchableItem(
+                uniqueIdentifier: "hn-story-\(entry.story.id)",
+                domainIdentifier: "offline-articles",
+                attributeSet: attributes
+            )
+        }
+        try await CSSearchableIndex.default().indexSearchableItems(items)
     }
 
     public static func remove(storyIDs: [Int]) async {
