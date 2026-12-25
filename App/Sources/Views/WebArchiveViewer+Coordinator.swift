@@ -142,7 +142,10 @@ extension OfflineHTMLWebView {
             apply(scrollView)
             Task { @MainActor [weak scrollView] in
                 try? await Task.sleep(for: .milliseconds(120))
-                guard let scrollView else { return }
+                guard let scrollView,
+                      !scrollView.isTracking,
+                      !scrollView.isDragging,
+                      !scrollView.isDecelerating else { return }
                 apply(scrollView)
             }
         }

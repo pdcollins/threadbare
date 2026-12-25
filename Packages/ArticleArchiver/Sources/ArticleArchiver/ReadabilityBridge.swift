@@ -113,6 +113,7 @@ public final class ReadabilityBridge {
             }.value
         }
 
+        let attemptedWebView = reusableWebView
         do {
             return try await runReadabilityScript(
                 inputHTML: inputHTML,
@@ -124,8 +125,11 @@ public final class ReadabilityBridge {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // Recover cleanly if the offscreen WebContent process was silently suspended/terminated.
-            resetWebView()
+            // Recover cleanly if the offscreen WebContent process was silently suspended/terminated,
+            // without clobbering a freshly rebuilt WebView created by a concurrent extraction.
+            if reusableWebView === attemptedWebView || attemptedWebView == nil {
+                resetWebView()
+            }
             return try await runReadabilityScript(
                 inputHTML: inputHTML,
                 baseURL: baseURL,

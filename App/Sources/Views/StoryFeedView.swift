@@ -26,6 +26,7 @@ struct StoryFeedView: View {
     @State var stories: [Story] = []
     @State var readingMinutesByStoryID: [Int: Int] = [:]
     @State var searchTask: Task<Void, Never>?
+    @State private var feedSwitchScrollTask: Task<Void, Never>?
     @State var filterMode: FeedFilter = .all
     @State var isRefreshing = false
     @State var didAttemptOfflineRefresh = false
@@ -121,13 +122,16 @@ struct StoryFeedView: View {
                 }
                 .refreshable { await refreshFromNetwork(animated: true) }
             }
-            .onChange(of: selectedFeed) { _, _ in
+            .onChange(of: selectedFeed) { _, newFeed in
                 if multiSelect.isActive { multiSelect.finish() }
-                Task { @MainActor in
+                feedSwitchScrollTask?.cancel()
+                feedSwitchScrollTask = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(60))
+                    guard !Task.isCancelled, selectedFeed == newFeed else { return }
                     scrollToTop(using: scrollProxy)
                 }
             }
+            .onDisappear { feedSwitchScrollTask?.cancel() }
         }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)

@@ -39,7 +39,7 @@ public extension AppContainer {
 
         if submittedContinuedTask {
             Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(600))
+                try? await Task.sleep(for: .milliseconds(1_200))
                 guard let self, self.pendingFlightPackToken == runID, self.activeFlightPackRunID == runID else { return }
                 self.pendingFlightPackToken = nil
                 self.startInAppFlightPackFallback(targetCount: targetCount, runID: runID)

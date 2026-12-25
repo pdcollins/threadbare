@@ -190,7 +190,7 @@ import Testing
     try await stageSampleOfflineArticle(in: fileStore, storyID: storyID)
 
     #expect(await fileStore.listStagedStoryIDs() == [storyID])
-    #expect(await archiver.hasStagedRawPayload(storyID: storyID))
+    #expect(archiver.hasStagedRawPayload(storyID: storyID))
 
     var settings = DownloadSettings()
     settings.enableOnDeviceIntelligenceCleaning = false

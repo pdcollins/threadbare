@@ -138,7 +138,12 @@ extension DuoStoryDetailView {
         sharePayload = ShareSheetPayload(items: [markdown])
     }
 
-    func dismissComments() { toggleComments(open: false) }
+    func dismissComments() {
+        swapSideTask?.cancel()
+        swapSideTask = nil
+        isSwappingSide = false
+        toggleComments(open: false)
+    }
 
     func toggleComments(open: Bool) {
         if !open { isPortraitExpanded = false }
@@ -151,14 +156,20 @@ extension DuoStoryDetailView {
         guard !isSwappingSide else { return }
         if reduceMotion { commentsSide = commentsSide.toggled; return }
         isSwappingSide = true
+        let originStoryID = story.id
         withAnimation(.easeIn(duration: 0.16)) { isShowingComments = false }
-        Task { @MainActor in
+        swapSideTask?.cancel()
+        swapSideTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(175))
+            defer {
+                isSwappingSide = false
+                swapSideTask = nil
+            }
+            guard !Task.isCancelled, story.id == originStoryID else { return }
             var noAnimation = Transaction()
             noAnimation.disablesAnimations = true
             withTransaction(noAnimation) { commentsSide = commentsSide.toggled }
             withAnimation(openDrawerAnim) { isShowingComments = true }
-            isSwappingSide = false
         }
     }
 

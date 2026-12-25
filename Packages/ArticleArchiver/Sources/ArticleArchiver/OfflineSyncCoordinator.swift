@@ -162,7 +162,6 @@ public actor OfflineSyncCoordinator {
 
         if let stagedItem = outcome.stagedItem {
             await onStageChange?(.downloadedPendingProcessing)
-            try? await Task.sleep(for: .milliseconds(120))
             await onStageChange?(.processing(progress: 0.85))
             let allowWebArchive = await isNetworkPermitted(settings: settings)
             let primaryResult = await processPrimaryStagedItem(

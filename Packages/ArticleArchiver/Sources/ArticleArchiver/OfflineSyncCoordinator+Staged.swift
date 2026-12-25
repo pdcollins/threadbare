@@ -225,9 +225,14 @@ private extension OfflineSyncCoordinator {
                 guard !Task.isCancelled else { break }
                 guard await canContinueOfflineWork(check: canContinueProcessing) else { summary.paused = true; break }
                 guard let nextID = iterator.next() else { break }
+                await onProgress?(SyncProgress(
+                    phase: .processing, completed: summary.completed, total: total,
+                    currentTitle: "Formatting...", storyID: nextID,
+                    storyStage: .processing(progress: 0.85), isStoryStageTickOnly: true
+                ))
                 group.addTask {
                     await self.processPendingStagedID(
-                        storyID: nextID, total: total, settings: settings, allowWeb: allowWeb, onProgress: onProgress
+                        storyID: nextID, total: total, settings: settings, allowWeb: allowWeb
                     )
                 }
             }
@@ -243,9 +248,14 @@ private extension OfflineSyncCoordinator {
                     summary.paused = true; group.cancelAll(); break
                 }
                 if let nextID = iterator.next() {
+                    await onProgress?(SyncProgress(
+                        phase: .processing, completed: summary.completed, total: total,
+                        currentTitle: "Formatting...", storyID: nextID,
+                        storyStage: .processing(progress: 0.85), isStoryStageTickOnly: true
+                    ))
                     group.addTask {
                         await self.processPendingStagedID(
-                            storyID: nextID, total: total, settings: settings, allowWeb: allowWeb, onProgress: onProgress
+                            storyID: nextID, total: total, settings: settings, allowWeb: allowWeb
                         )
                     }
                 }
@@ -265,8 +275,7 @@ private extension OfflineSyncCoordinator {
         storyID: Int,
         total: Int,
         settings: DownloadSettings,
-        allowWeb: Bool,
-        onProgress: (@Sendable (SyncProgress) async -> Void)?
+        allowWeb: Bool
     ) async -> PendingWorkerOutcome {
         guard let manifest = await archiver.loadStagedManifest(storyID: storyID) else {
             await archiver.discardStagedManifest(storyID: storyID)
@@ -276,11 +285,6 @@ private extension OfflineSyncCoordinator {
         }
         let story = try? await repository.fetchStory(id: storyID)
         let displayTitle = story?.title ?? manifest.fallbackTitle
-        await onProgress?(SyncProgress(
-            phase: .processing, completed: 0, total: total,
-            currentTitle: displayTitle, storyID: storyID,
-            storyStage: .processing(progress: 0.85), isStoryStageTickOnly: true
-        ))
 
         let result = try? await archiver.processStagedArticleFastOffline(
             storyID: storyID, settings: settings, preloadedManifest: manifest,

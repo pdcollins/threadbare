@@ -38,10 +38,9 @@ struct CommentTreeView: View {
     @State private var visibleRowIDs: Set<Int> = []
     @State private var topInViewRowIDs: Set<Int> = []
     @State private var listTopGlobalY: CGFloat = 0
+    @State private var collapseScrollTask: Task<Void, Never>?
 
-    private var topLevelComments: [Comment] {
-        comments.filter { $0.depth == 0 }
-    }
+    private var topLevelComments: [Comment] { comments.filter { $0.depth == 0 } }
 
     private var allTopLevelCollapsed: Bool {
         !topLevelComments.isEmpty && topLevelComments.allSatisfy { collapsedIDs.contains($0.id) }
@@ -361,13 +360,13 @@ private extension CommentTreeView {
         }
         if reduceMotion { performToggle() } else { withAnimation(.spring(response: 0.28, dampingFraction: 0.92), performToggle) }
         if isCollapsing {
-            Task { @MainActor in
+            collapseScrollTask?.cancel()
+            collapseScrollTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(90))
-                if topWasClippedOffscreen || !topInViewRowIDs.contains(id) {
-                    scrollTo(id: id, using: scrollProxy)
-                }
+                guard !Task.isCancelled, collapsedIDs.contains(id) else { return }
+                if topWasClippedOffscreen || !topInViewRowIDs.contains(id) { scrollTo(id: id, using: scrollProxy) }
             }
-        }
+        } else { collapseScrollTask?.cancel() }
         persistCollapsedState()
     }
 

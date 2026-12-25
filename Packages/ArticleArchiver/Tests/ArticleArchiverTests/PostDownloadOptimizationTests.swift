@@ -155,7 +155,7 @@ import UniformTypeIdentifiers
     let database = try DatabaseManager(databaseURL: tempBase.appendingPathComponent("test.sqlite"))
     let fileStore = try ArchiveFileStore(baseDirectory: tempBase)
     let repo = StoryRepository(database: database)
-    let batchCounts = OSAllocatedUnfairLock<[Int]>(initialState: [])
+    let (batchStream, batchContinuation) = AsyncStream<Int>.makeStream()
     let processedOrder = OSAllocatedUnfairLock<[Int]>(initialState: [])
 
     let coordinator = OfflineSyncCoordinator(
@@ -165,7 +165,10 @@ import UniformTypeIdentifiers
         repository: repo,
         fileStore: fileStore,
         database: database,
-        onBatchArchived: { entries in batchCounts.withLock { $0.append(entries.count) } }
+        onBatchArchived: { entries in
+            batchContinuation.yield(entries.count)
+            batchContinuation.finish()
+        }
     )
 
     let stories = try await seedAndStagePriorityStories(in: repo, fileStore: fileStore)
@@ -188,9 +191,26 @@ import UniformTypeIdentifiers
     #expect(count == 3)
     #expect(await fileStore.listStagedStoryIDs().isEmpty)
     let startedOrder = processedOrder.withLock { $0 }
-    #expect(startedOrder.prefix(2).contains(703))
-    try await Task.sleep(for: .milliseconds(150))
-    #expect(batchCounts.withLock { $0 } == [3])
+    #expect(startedOrder.first == 703)
+    let recordedBatches = await collectBatchCounts(from: batchStream, timeoutSeconds: 5)
+    #expect(recordedBatches == [3])
+}
+
+private func collectBatchCounts(from stream: AsyncStream<Int>, timeoutSeconds: UInt64) async -> [Int] {
+    await withTaskGroup(of: [Int]?.self) { group in
+        group.addTask {
+            var counts: [Int] = []
+            for await count in stream { counts.append(count) }
+            return counts
+        }
+        group.addTask {
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
+            return nil
+        }
+        let first = await group.next() ?? nil
+        group.cancelAll()
+        return first ?? []
+    }
 }
 
 private func seedAndStagePriorityStories(in repo: StoryRepository, fileStore: ArchiveFileStore) async throws -> [Story] {

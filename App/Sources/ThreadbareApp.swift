@@ -10,6 +10,8 @@ import SwiftUI
 struct ThreadbareApp: App {
     @State private var container: AppContainer
     @State private var selectedStory: Story?
+    @State private var foregroundResumeTask: Task<Void, Never>?
+    @State private var foregroundCloudSyncTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -29,17 +31,26 @@ struct ThreadbareApp: App {
                 .environment(container.audioReader)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background {
+                        foregroundResumeTask?.cancel()
+                        foregroundResumeTask = nil
+                        foregroundCloudSyncTask?.cancel()
+                        foregroundCloudSyncTask = nil
                         container.audioReader.persistSessionState()
                         container.scheduleBackgroundTasksAsync()
                     } else if phase == .active {
-                        Task.detached(priority: .userInitiated) {
+                        foregroundResumeTask?.cancel()
+                        foregroundResumeTask = Task.detached(priority: .userInitiated) {
                             try? await Task.sleep(for: .milliseconds(400))
+                            guard !Task.isCancelled else { return }
                             await processShareExtensionQueue()
+                            guard !Task.isCancelled else { return }
                             await container.resumePendingOfflineProcessing()
                         }
-                        Task.detached(priority: .background) {
+                        foregroundCloudSyncTask?.cancel()
+                        foregroundCloudSyncTask = Task.detached(priority: .background) {
                             // Let initial feed render and user scrolling settle before automatic cloud sync.
                             try? await Task.sleep(for: .seconds(4.0))
+                            guard !Task.isCancelled else { return }
                             await container.scheduleAutoCloudSync(delaySeconds: 0.5)
                         }
                     }

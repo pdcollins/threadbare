@@ -19,6 +19,7 @@ struct DuoStoryDetailView: View {
     @AppStorage("commentsPaneSide") var commentsSideRaw: String = CommentsPaneSide.trailing.rawValue
     @State var containerSize: CGSize = .zero
     @State var isSwappingSide = false
+    @State var swapSideTask: Task<Void, Never>?
     @State var isPortraitExpanded = false
     @State var targetCommentID: Int?
     @State var targetHighlightQuote: String?
@@ -199,6 +200,7 @@ struct DuoStoryDetailView: View {
         .onChange(of: story.id) { _, newID in
             activeDetailStoryBox.currentID = newID
             commentsRefreshTask?.cancel(); isRefreshingComments = false; sharePayload = nil
+            swapSideTask?.cancel(); swapSideTask = nil; isSwappingSide = false
             showFindBar = false; findController.clear()
             isPortraitExpanded = false
             targetCommentID = nil
@@ -206,6 +208,9 @@ struct DuoStoryDetailView: View {
             syncInitialReaderMode()
             applyPendingNavigationIfMatching()
             comments = container.repository.fetchCommentsSync(for: story.id)
+        }
+        .onDisappear {
+            swapSideTask?.cancel(); swapSideTask = nil; isSwappingSide = false
         }
     }
 }
