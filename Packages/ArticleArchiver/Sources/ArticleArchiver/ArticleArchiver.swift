@@ -47,7 +47,7 @@ struct LocalizedHTMLResult: Sendable {
 public actor ArticleArchiver {
     let fileStore: ArchiveFileStore
     let session: URLSession
-    var inFlightProcessing: [Int: (task: Task<(ArchivedArticle?, OfflineStatus), Error>, waiters: Int)] = [:]
+    var inFlightProcessing: [Int: (task: Task<StagedProcessingResult, Error>, waiters: Int)] = [:]
 
     public init(fileStore: ArchiveFileStore, session: URLSession = .shared) {
         self.fileStore = fileStore

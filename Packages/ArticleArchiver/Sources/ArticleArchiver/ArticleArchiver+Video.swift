@@ -9,10 +9,9 @@ struct StagedVideoDownloadResult: Sendable {
 }
 
 extension ArticleArchiver {
-    /// Extracts up to 3 direct HTML5 `<video>` sources (`.mp4`, `.m4v`, `.mov`, `.webm`) and optional posters,
-    /// including `.tb-video-slot` placeholders emitted by specialized archivers (e.g. X posts with videos).
-    static func extractDirectVideoTargets(from html: String, baseURL: URL) -> [(videoURL: URL, posterURL: URL?)] {
-        guard let doc = try? SwiftSoup.parse(html, baseURL.absoluteString) else { return [] }
+    /// Extracts up to 3 direct HTML5 `<video>` sources (`.mp4`, `.m4v`, `.mov`, `.webm`) and optional posters
+    /// from an already-parsed SwiftSoup document.
+    static func extractDirectVideoTargets(from doc: Document, baseURL: URL) -> [(videoURL: URL, posterURL: URL?)] {
         var seen = Set<String>()
         var results: [(URL, URL?)] = []
         for video in ((try? doc.select("video").array()) ?? []) where results.count < 3 {
@@ -37,17 +36,17 @@ extension ArticleArchiver {
         return results
     }
 
+    static func extractDirectVideoTargets(from html: String, baseURL: URL) -> [(videoURL: URL, posterURL: URL?)] {
+        guard let doc = try? SwiftSoup.parse(html, baseURL.absoluteString) else { return [] }
+        return extractDirectVideoTargets(from: doc, baseURL: baseURL)
+    }
+
     func downloadStagedVideos(
-        from html: String,
-        baseURL: URL,
+        targets: [(videoURL: URL, posterURL: URL?)],
         storyID: Int,
         settings: DownloadSettings
     ) async -> StagedVideoDownloadResult {
-        guard settings.enableOfflineVideoDownloads else {
-            return StagedVideoDownloadResult(videoFilesByURL: [:], posterFilesByURL: [:], totalBytes: 0)
-        }
-        let targets = Self.extractDirectVideoTargets(from: html, baseURL: baseURL)
-        guard !targets.isEmpty else {
+        guard settings.enableOfflineVideoDownloads, !targets.isEmpty else {
             return StagedVideoDownloadResult(videoFilesByURL: [:], posterFilesByURL: [:], totalBytes: 0)
         }
 

@@ -95,6 +95,7 @@ public extension AppContainer {
         taskToCancel?.cancel()
         resumeToCancel?.cancel()
         Task {
+            await syncCoordinator.cancelDeferredUpgrades()
             await activeFlightPackActivity?.end(nil, dismissalPolicy: .immediate)
             activeFlightPackActivity = nil
             if let taskToCancel { await taskToCancel.value }

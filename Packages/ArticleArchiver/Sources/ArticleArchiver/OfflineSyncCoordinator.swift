@@ -59,11 +59,13 @@ public struct SyncProgress: Sendable {
 }
 
 /// End-to-end offline sync engine connecting Firebase + Algolia + ArticleArchiver + GRDB + LRU Storage.
-/// Bulk syncs run in TWO phases so signal loss (e.g. boarding a flight) never blocks downloads behind AI/Readability:
+/// Bulk syncs separate network I/O from offline formatting and deferred upgrades:
 /// - **Phase 1 (Network First):** Concurrently downloads ALL raw HTML/PDF, full-res images, comments, and up to 5
-///   companion links per story straight to disk.
-/// - **Phase 2 (100% Offline Processing):** Runs Readability.js, sanitization, and on-device Apple Intelligence
-///   strictly from disk with zero network dependency.
+///   companion links per story straight to disk (finalizing `skipReadability` specialized payloads immediately).
+/// - **Phase 2a (Pipelined Offline Clean Reader):** Runs Readability.js + SwiftSoup sanitization across
+///   concurrent off-actor workers in user-priority order (primary articles before embedded links).
+/// - **Phase 2b (Deferred Upgrades):** Quietly upgrades `.webarchive` captures (pooled `WKWebView`s) and
+///   progressive on-device Apple Intelligence polish without blocking Clean Reader availability.
 public actor OfflineSyncCoordinator {
     let firebase: FirebaseHNClient
     let algolia: AlgoliaHNClient
@@ -72,7 +74,10 @@ public actor OfflineSyncCoordinator {
     let fileStore: ArchiveFileStore
     let database: DatabaseManager
     let onStoryArchived: (@Sendable (Story, ArchivedArticle) async -> Void)?
-    private var cachedFeedIDs: [FeedType: [Int]] = [:]
+    let onBatchArchived: (@Sendable ([(Story, ArchivedArticle)]) async -> Void)?
+    var onDeferredUpgradeComplete: (@Sendable () async -> Void)?
+    var deferredUpgradeTask: Task<Void, Never>?
+    var cachedFeedIDs: [FeedType: [Int]] = [:]
 
     public init(
         firebase: FirebaseHNClient,
@@ -81,7 +86,9 @@ public actor OfflineSyncCoordinator {
         repository: StoryRepository,
         fileStore: ArchiveFileStore,
         database: DatabaseManager,
-        onStoryArchived: (@Sendable (Story, ArchivedArticle) async -> Void)? = nil
+        onStoryArchived: (@Sendable (Story, ArchivedArticle) async -> Void)? = nil,
+        onBatchArchived: (@Sendable ([(Story, ArchivedArticle)]) async -> Void)? = nil,
+        onDeferredUpgradeComplete: (@Sendable () async -> Void)? = nil
     ) {
         self.firebase = firebase
         self.algolia = algolia
@@ -90,41 +97,24 @@ public actor OfflineSyncCoordinator {
         self.fileStore = fileStore
         self.database = database
         self.onStoryArchived = onStoryArchived
+        self.onBatchArchived = onBatchArchived
+        self.onDeferredUpgradeComplete = onDeferredUpgradeComplete
     }
 
-    public func refreshFeed(
-        _ feed: FeedType,
-        limit: Int = 30,
-        allowsExpensiveNetworkAccess: Bool = true,
-        allowsConstrainedNetworkAccess: Bool = true
-    ) async throws -> [Story] {
-        let allIDs = try await firebase.fetchStoryIDs(
-            for: feed,
-            limit: 500,
-            allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
-            allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
-        )
-        cachedFeedIDs[feed] = allIDs
-        let pageIDs = Array(allIDs.prefix(limit))
-        let stories = try await firebase.fetchStories(
-            ids: pageIDs,
-            feed: feed,
-            allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
-            allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
-        )
-        try await repository.upsertStories(stories, for: feed)
-        return try await repository.fetchStories(feed: feed, limit: limit)
+    public func setOnDeferredUpgradeComplete(_ handler: (@Sendable () async -> Void)?) {
+        self.onDeferredUpgradeComplete = handler
     }
 
-    /// Processes a single story immediately from disk if it was already staged during Phase 1 (100% offline,
-    /// or also captures Full Page WebArchive if currently online).
+    /// Processes a single story immediately from disk if it was already staged during Phase 1 (100% offline),
+    /// scheduling any online WebArchive / Apple Intelligence upgrade in Phase 2b so reading opens immediately.
     public func processStagedStoryIfPresent(_ story: Story, settings: DownloadSettings) async -> OfflineStatus? {
         guard archiver.hasStagedRawPayload(storyID: story.id) else { return nil }
         let allowWebArchive = await isNetworkPermitted(settings: settings)
-        guard let (archive, status) = try? await archiver.processStagedArticleOffline(
+        guard let result = try? await archiver.processStagedArticleFastOffline(
             storyID: story.id,
             settings: settings,
-            allowOnlineWebArchive: allowWebArchive
+            allowOnlineWebArchive: allowWebArchive,
+            deferUpgrades: true
         ) else {
             if !Task.isCancelled {
                 await archiver.discardStagedManifest(storyID: story.id)
@@ -133,18 +123,27 @@ public actor OfflineSyncCoordinator {
             }
             return nil
         }
-        if status == .stagedPendingProcessing {
-            return .stagedPendingProcessing
-        }
-        guard let archive else {
+        if result.status == .stagedPendingProcessing { return .stagedPendingProcessing }
+        guard let archive = result.archive else {
             if !Task.isCancelled {
                 return (try? await repository.updateOfflineStatusIfUnarchived(storyID: story.id, status: .failed)) ?? .failed
             }
             return .failed
         }
-        try? await repository.saveArchive(archive, status: status)
-        await onStoryArchived?(story, archive)
-        return status
+        try? await repository.saveArchive(archive, status: result.status)
+        notifyIndexedEntries([(story, archive)])
+        if result.needsWebArchiveUpgrade || result.needsIntelligencePolish {
+            enqueueDeferredUpgrades(
+                [DeferredUpgradeItem(
+                    story: story, storyID: story.id, sourceURL: archive.sourceURL,
+                    currentWebPath: archive.webArchivePath, hasReaderHTML: archive.readerHTMLPath != nil,
+                    needsWebArchive: result.needsWebArchiveUpgrade, needsIntelligence: result.needsIntelligencePolish
+                )],
+                settings: settings,
+                canContinueProcessing: nil
+            )
+        }
+        return result.status
     }
 
     public func archiveSingleStory(
@@ -158,106 +157,43 @@ public actor OfflineSyncCoordinator {
         }
 
         try await repository.updateOfflineStatus(storyID: story.id, status: .downloading)
-        await onStageChange?(.downloading(progress: 0.18))
-        let outcome = await runWithStageTicker(
-            steps: [0.42, 0.68, 0.86],
-            intervalMs: 380,
-            makeStage: { .downloading(progress: $0) },
-            onStageChange: onStageChange,
-            work: { await self.downloadRawStoryForQueue(story, settings: settings) }
-        )
+        await onStageChange?(.downloading(progress: 0.82))
+        let outcome = await downloadRawStoryForQueue(story, settings: settings)
 
         if let stagedItem = outcome.stagedItem {
             await onStageChange?(.downloadedPendingProcessing)
-            try? await Task.sleep(for: .milliseconds(160))
-            await onStageChange?(.processing(progress: 0.25))
+            try? await Task.sleep(for: .milliseconds(120))
+            await onStageChange?(.processing(progress: 0.85))
             let allowWebArchive = await isNetworkPermitted(settings: settings)
-            let processOutcome = await runWithStageTicker(
-                steps: [0.55, 0.82],
-                intervalMs: 450,
-                makeStage: { .processing(progress: $0) },
-                onStageChange: onStageChange,
-                work: { await self.processSingleStagedItem(stagedItem, settings: settings, allowWebArchive: allowWebArchive) }
+            let primaryResult = await processPrimaryStagedItem(
+                stagedItem, settings: settings, allowWebArchive: allowWebArchive
             )
-            try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
-            if processOutcome == .paused { return .stagedPendingProcessing }
-            if processOutcome == .succeeded, let refreshed = try? await repository.fetchStory(id: story.id) {
+            if let indexed = primaryResult.indexed { notifyIndexedEntries([indexed]) }
+            if let upgrade = primaryResult.deferredUpgrade {
+                enqueueDeferredUpgrades([upgrade], settings: settings, canContinueProcessing: nil)
+            }
+            if !stagedItem.stagedEmbeddedLinks.isEmpty && primaryResult.outcome == .succeeded {
+                let links = stagedItem.stagedEmbeddedLinks
+                Task.detached(priority: .utility) { [weak self] in
+                    _ = await self?.processStagedEmbeddedLinks(links, settings: settings)
+                }
+            }
+            scheduleStorageBudgetEnforcement(maxBytes: settings.maxStorageBytes)
+            if primaryResult.outcome == .paused { return .stagedPendingProcessing }
+            if primaryResult.outcome == .succeeded, let refreshed = try? await repository.fetchStory(id: story.id) {
                 return refreshed.offlineStatus
             }
-            return processOutcome == .succeeded ? .readerCached : .failed
+            return primaryResult.outcome == .succeeded ? .readerCached : .failed
         }
 
-        try? await fileStore.enforceStorageBudget(maxBytes: settings.maxStorageBytes, database: database)
+        scheduleStorageBudgetEnforcement(maxBytes: settings.maxStorageBytes)
         if let refreshed = try? await repository.fetchStory(id: story.id) {
             return refreshed.offlineStatus
         }
         return outcome.wasImmediate ? .pdfCached : .failed
     }
 
-    /// Predictively selects the next uncached, unread story in `feed` when the user's unread offline buffer
-    /// drops below `settings.storiesPerSync` (e.g. reading story #1 when Top 10 are cached queues story #11).
-    public func nextPredictiveStoryToPrefetch(
-        in feed: FeedType,
-        settings: DownloadSettings
-    ) async -> Story? {
-        guard settings.enablePredictivePrefetch else { return nil }
-        if settings.respectLowPowerMode && ProcessInfo.processInfo.isLowPowerModeEnabled {
-            return nil
-        }
-        guard await isNetworkPermitted(settings: settings) else { return nil }
-
-        let stories = (try? await repository.fetchStories(
-            feed: feed,
-            mutedDomains: settings.mutedDomains,
-            limit: max(50, settings.storiesPerSync + 20)
-        )) ?? []
-        let unreadOfflineCount = stories.filter { !$0.isRead && $0.offlineStatus.isAvailableOffline }.count
-        guard unreadOfflineCount < settings.storiesPerSync else { return nil }
-
-        return stories.first { story in
-            !story.isRead
-                && !story.offlineStatus.isAvailableOffline
-                && story.offlineStatus != .downloading
-                && story.offlineStatus != .failed
-        }
-    }
-
-    @discardableResult
-    public func archiveEmbeddedLinks(in story: Story, settings: DownloadSettings) async -> Int {
-        let links = EmbeddedLinkExtractor.extractArticleLinks(
-            from: story.textHTML,
-            excluding: story.url,
-            maxCount: 5
-        )
-        var cachedCount = 0
-        for url in links {
-            let syntheticID = URLSanitizer.stableSyntheticID(for: url)
-            if (try? await repository.fetchArchive(storyID: syntheticID)) != nil {
-                cachedCount += 1
-                continue
-            }
-            if let (archived, status) = try? await archiver.archiveURL(
-                url,
-                storyID: syntheticID,
-                fallbackTitle: url.host ?? "Linked Article",
-                settings: settings
-            ), let archived, status.isAvailableOffline {
-                try? await repository.saveEmbeddedLinkArchive(
-                    syntheticID: syntheticID,
-                    url: url,
-                    archive: archived,
-                    status: status
-                )
-                cachedCount += 1
-            }
-        }
-        return cachedCount
-    }
-
-    /// Two-phase bulk sync:
-    /// 1. Concurrently downloads ALL raw articles, images, comments, and up to 5 companion links FIRST (runs in foreground or background).
-    /// 2. Processes and AI-cleans every downloaded item 100% offline when the app is open in the foreground
-    ///    (pausing cleanly without losing staged files if `downloadOnly` is true or `canContinueProcessing` returns `false`).
+    /// Two-phase bulk sync with foreground streaming, pipelined Phase 2a, and deferred Phase 2b upgrades.
     public func syncTopStories(
         settings: DownloadSettings,
         downloadOnly: Bool = false,
@@ -300,14 +236,92 @@ public actor OfflineSyncCoordinator {
             onProgress: onProgress
         )
     }
+}
 
-    public func hasMoreFeedPages(for feed: FeedType, loadedCount: Int) -> Bool {
+public extension OfflineSyncCoordinator {
+    func refreshFeed(
+        _ feed: FeedType,
+        limit: Int = 30,
+        allowsExpensiveNetworkAccess: Bool = true,
+        allowsConstrainedNetworkAccess: Bool = true
+    ) async throws -> [Story] {
+        let allIDs = try await firebase.fetchStoryIDs(
+            for: feed,
+            limit: 500,
+            allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
+            allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
+        )
+        cachedFeedIDs[feed] = allIDs
+        let pageIDs = Array(allIDs.prefix(limit))
+        let stories = try await firebase.fetchStories(
+            ids: pageIDs,
+            feed: feed,
+            allowsExpensiveNetworkAccess: allowsExpensiveNetworkAccess,
+            allowsConstrainedNetworkAccess: allowsConstrainedNetworkAccess
+        )
+        try await repository.upsertStories(stories, for: feed)
+        return try await repository.fetchStories(feed: feed, limit: limit)
+    }
+
+    /// Predictively selects the next uncached, unread story in `feed` when the user's unread offline buffer
+    /// drops below `settings.storiesPerSync` (e.g. reading story #1 when Top 10 are cached queues story #11).
+    func nextPredictiveStoryToPrefetch(
+        in feed: FeedType,
+        settings: DownloadSettings
+    ) async -> Story? {
+        guard settings.enablePredictivePrefetch else { return nil }
+        if settings.respectLowPowerMode && ProcessInfo.processInfo.isLowPowerModeEnabled { return nil }
+        guard await isNetworkPermitted(settings: settings) else { return nil }
+
+        let stories = (try? await repository.fetchStories(
+            feed: feed,
+            mutedDomains: settings.mutedDomains,
+            limit: max(50, settings.storiesPerSync + 20)
+        )) ?? []
+        let unreadOfflineCount = stories.filter { !$0.isRead && $0.offlineStatus.isAvailableOffline }.count
+        guard unreadOfflineCount < settings.storiesPerSync else { return nil }
+
+        return stories.first { story in
+            !story.isRead
+                && !story.offlineStatus.isAvailableOffline
+                && story.offlineStatus != .downloading
+                && story.offlineStatus != .failed
+        }
+    }
+
+    @discardableResult
+    func archiveEmbeddedLinks(in story: Story, settings: DownloadSettings) async -> Int {
+        let links = EmbeddedLinkExtractor.extractArticleLinks(
+            from: story.textHTML,
+            excluding: story.url,
+            maxCount: 5
+        )
+        var cachedCount = 0
+        for url in links {
+            let syntheticID = URLSanitizer.stableSyntheticID(for: url)
+            if (try? await repository.fetchArchive(storyID: syntheticID)) != nil {
+                cachedCount += 1
+                continue
+            }
+            if let (archived, status) = try? await archiver.archiveURL(
+                url, storyID: syntheticID, fallbackTitle: url.host ?? "Linked Article", settings: settings
+            ), let archived, status.isAvailableOffline {
+                try? await repository.saveEmbeddedLinkArchive(
+                    syntheticID: syntheticID, url: url, archive: archived, status: status
+                )
+                cachedCount += 1
+            }
+        }
+        return cachedCount
+    }
+
+    func hasMoreFeedPages(for feed: FeedType, loadedCount: Int) -> Bool {
         guard let allIDs = cachedFeedIDs[feed] else { return loadedCount < 200 }
         return loadedCount < allIDs.count
     }
 
     /// Fetches the next page of Hacker News stories from the cached ranked ID list and appends to SQLite.
-    public func fetchNextFeedPage(
+    func fetchNextFeedPage(
         _ feed: FeedType,
         loadedCount: Int,
         pageSize: Int = 30
@@ -328,5 +342,26 @@ public actor OfflineSyncCoordinator {
         let fetched = try await firebase.fetchStories(ids: sliceIDs, feed: feed)
         try await repository.appendFeedStories(fetched, for: feed, startingRank: loadedCount)
         return try await repository.fetchStories(feed: feed, limit: upperBound)
+    }
+}
+
+extension OfflineSyncCoordinator {
+    func notifyIndexedEntries(_ entries: [(Story, ArchivedArticle)]) {
+        guard !entries.isEmpty else { return }
+        if let onBatchArchived {
+            Task.detached(priority: .background) { await onBatchArchived(entries) }
+        } else if let onStoryArchived {
+            Task.detached(priority: .background) {
+                for (story, archive) in entries { await onStoryArchived(story, archive) }
+            }
+        }
+    }
+
+    func scheduleStorageBudgetEnforcement(maxBytes: Int64) {
+        let store = fileStore
+        let dbRef = database
+        Task.detached(priority: .background) {
+            try? await store.enforceStorageBudget(maxBytes: maxBytes, database: dbRef)
+        }
     }
 }

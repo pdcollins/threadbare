@@ -134,7 +134,11 @@ public final class AppContainer {
             database: resolvedDatabase,
             onStoryArchived: { story, archive in
                 try? await SpotlightIndexer.index(story: story, archive: archive)
-            }
+            },
+            onBatchArchived: { entries in
+                try? await SpotlightIndexer.indexBatch(entries)
+            },
+            onDeferredUpgradeComplete: nil
         )
         self.backgroundSync = BackgroundSyncManager(bundleIdentifier: bundleID)
         let iCloudFlag = UserDefaults.standard.bool(forKey: "iCloudSyncEnabled")
@@ -149,7 +153,13 @@ public final class AppContainer {
         self.downloadSettings = Self.loadDecoded(DownloadSettings.self, key: "downloadSettings") ?? DownloadSettings()
         self.typography = Self.loadDecoded(ReaderTypographySettings.self, key: "readerTypography") ?? ReaderTypographySettings()
         self.stageAnimator.setCompletionHandler { [weak self] in
-            self?.notifyLibraryChanged()
+            self?.scheduleLibraryRefresh()
+        }
+        let coordinator = self.syncCoordinator
+        Task { [weak self] in
+            await coordinator.setOnDeferredUpgradeComplete { [weak self] in
+                await MainActor.run { self?.scheduleLibraryRefresh() }
+            }
         }
         startNetworkMonitor()
         refreshIntelligenceAvailabilityIfNeeded()
@@ -183,8 +193,9 @@ public final class AppContainer {
     /// repeatedly while scrolling.
     public func scheduleLibraryRefresh() {
         libraryNotifyDebounceTask?.cancel()
+        let delayMs = activeSyncProgress != nil ? 380 : 220
         libraryNotifyDebounceTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(220))
+            try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled else { return }
             self?.libraryRevision += 1
         }
