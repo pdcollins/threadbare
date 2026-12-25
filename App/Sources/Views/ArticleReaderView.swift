@@ -42,6 +42,7 @@ struct ArticleReaderView: View {
     @State var embeddedLinks: [URL] = []
     @State var embeddedArchives: [URL: ArchivedArticle] = [:]
     @State var liveWebStoryID: Int?
+    @State var lockedLiveWebStoryID: Int?
     @State private var dismissedReadyPillStoryID: Int?
     @State var progressBox = ReaderProgressBox()
     @State var initialScrollProgress: Double = 0
@@ -92,7 +93,7 @@ struct ArticleReaderView: View {
             && (liveWebStoryID == story.id
                 || (activeArchive == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir)))
     }
-    private var fadeInWatchdogKey: String { "\(currentRenderKey)-\(activeArchive?.archivedAt.timeIntervalSince1970 ?? 0)-\(isShowingLiveWeb)" }
+    private var fadeInWatchdogKey: String { "\(currentRenderKey)-\(isShowingLiveWeb)" }
     private var isOversizedPDF: Bool { story.url?.pathExtension.lowercased() == "pdf" && currentStatus == .commentsOnlyPaywalled && activeArchive == nil }
     private var readerExtraBottomInset: CGFloat { audioReader.isPlayerVisible ? 184 : 0 }
 
@@ -136,6 +137,7 @@ struct ArticleReaderView: View {
             onDemandDownloadTask = nil
             if visibleRenderKey != currentRenderKey { visibleRenderKey = nil }
             if liveWebStoryID != newID { liveWebStoryID = nil }
+            if lockedLiveWebStoryID != newID { lockedLiveWebStoryID = nil }
         }
         .onDisappear {
             onDemandDownloadTask?.cancel()
@@ -143,7 +145,10 @@ struct ArticleReaderView: View {
         }
         .onChange(of: viewMode) { _, newMode in
             if visibleRenderKey != currentRenderKey { visibleRenderKey = nil }
-            if newMode == .reader && activeArchive != nil { liveWebStoryID = nil }
+            if newMode == .reader && activeArchive != nil {
+                liveWebStoryID = nil
+                lockedLiveWebStoryID = nil
+            }
         }
         .onChange(of: container.libraryRevision) { _, _ in reloadCachedArchiveIfAvailable() }
         .onChange(of: stageBox.stage) { _, newStage in if newStage == nil { reloadCachedArchiveIfAvailable() } }
@@ -160,7 +165,9 @@ struct ArticleReaderView: View {
 
         ZStack(alignment: .bottom) {
             if showLiveWeb, let articleURL = story.url {
+                let isLockedToLiveWeb = lockedLiveWebStoryID == story.id
                 let offlineWebContent: OfflineHTMLWebView.Content? = {
+                    guard !isLockedToLiveWeb else { return nil }
                     if let resolvedArchive, let waURL = Self.existingWebArchiveURL(for: resolvedArchive, in: dir) {
                         return .webArchive(
                             fileURL: waURL,
@@ -199,7 +206,8 @@ struct ArticleReaderView: View {
                 if dismissedReadyPillStoryID != story.id, hasReadyReader || isActivelyProcessing {
                     LiveWebPreviewPill(
                         isReaderReady: hasReadyReader, statusText: loadingStatusText,
-                        onSwitchToReader: { liveWebStoryID = nil; viewMode = .reader }, onDismiss: { dismissedReadyPillStoryID = story.id }
+                        onSwitchToReader: { liveWebStoryID = nil; lockedLiveWebStoryID = nil; viewMode = .reader },
+                        onDismiss: { dismissedReadyPillStoryID = story.id }
                     ).padding(.bottom, audioReader.isPlayerVisible ? 192 : 16).transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             } else if let resolvedArchive {
@@ -315,7 +323,7 @@ private extension ArticleReaderView {
             bodyHTML: bodyHTML
         )
         return OfflineHTMLWebView(
-            content: .readerHTML(html: styled, baseDirectory: dir, bodyKey: "\(story.id)-\(resolvedArchive.archivedAt.timeIntervalSince1970)"),
+            content: .readerHTML(html: styled, baseDirectory: dir, bodyKey: "story-\(story.id)"),
             poolKey: ReaderWebViewPoolKey(storyID: story.id, slot: .reader),
             backgroundColor: themeBackgroundUIColor,
             themeCSS: ReaderStylesheet.css(for: container.typography),

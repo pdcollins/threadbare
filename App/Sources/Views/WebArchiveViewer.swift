@@ -194,7 +194,7 @@ private extension OfflineHTMLWebView {
 
 extension OfflineHTMLWebView {
     static func loadContentIfNeeded(_ content: Content, into webView: WKWebView, coordinator: Coordinator) {
-        if canReuseStagedWebFallback(newContent: content, coordinator: coordinator) {
+        if canReuseDisplayedWebContent(newContent: content, coordinator: coordinator) {
             return
         }
         if !coordinator.needsReloadOnAttach && coordinator.lastContent == content {
@@ -207,19 +207,36 @@ extension OfflineHTMLWebView {
             }
             if webView.isLoading { return }
         }
-        coordinator.prepareForNewLoad(content)
+        coordinator.prepareForNewLoad(content, webView: webView)
         dispatchContentLoad(content, into: webView, coordinator: coordinator)
     }
 
-    private static func canReuseStagedWebFallback(newContent: Content, coordinator: Coordinator) -> Bool {
+    /// Prevents snapping back to the top of an already-painted Web view when a subsequent phase
+    /// upgrades `raw.html` → `web_fallback.html` → `page.webarchive` (or updates archive metadata)
+    /// for the same page while the user is actively reading.
+    private static func canReuseDisplayedWebContent(newContent: Content, coordinator: Coordinator) -> Bool {
         guard !coordinator.needsReloadOnAttach,
               coordinator.hasCompletedInitialPaint,
-              case let .stagedRawHTML(_, prevURL) = coordinator.lastContent,
-              case let .webArchive(waURL, newURL, _) = newContent,
-              waURL.lastPathComponent == "web_fallback.html",
-              prevURL == newURL else { return false }
+              let previous = coordinator.lastContent else { return false }
+
+        let prevURL: URL
+        switch previous {
+        case let .stagedRawHTML(_, url), let .webArchive(_, url, _): prevURL = url
+        case .readerHTML, .liveURL: return false
+        }
+
+        let newFileURL: URL
+        let newURL: URL
+        switch newContent {
+        case let .stagedRawHTML(fileURL, url), let .webArchive(fileURL, url, _):
+            newFileURL = fileURL
+            newURL = url
+        case .readerHTML, .liveURL: return false
+        }
+
+        guard prevURL == newURL else { return false }
         coordinator.lastContent = newContent
-        coordinator.currentWebArchiveURL = waURL
+        coordinator.currentWebArchiveURL = newFileURL
         if let onFirstPaint = coordinator.onFirstPaint {
             Task { @MainActor in onFirstPaint() }
         }

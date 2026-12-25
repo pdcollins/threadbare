@@ -39,6 +39,10 @@ final class ReaderWebViewPool {
     /// the same open article stays instant, while cleared whenever switching stories or Reader/Web modes.
     public var activeVisibleRenderKey: String?
 
+    func hasEntry(for key: ReaderWebViewPoolKey) -> Bool {
+        entries[key] != nil
+    }
+
     func acquire(for key: ReaderWebViewPoolKey, makeEntry: () -> Entry) -> Entry {
         if let existing = entries[key] { touch(key); return existing }
         let created = makeEntry()

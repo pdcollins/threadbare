@@ -20,6 +20,7 @@ extension OfflineHTMLWebView {
         var didRestoreInitialScroll = false
         var isVerifyingDOM = false
         var initialScrollProgress: Double = 0
+        var pendingPreservedScrollProgress: Double?
         var currentBaseDirectory: URL?
         var currentRenderedFileURL: URL?
         var currentWebArchiveURL: URL?
@@ -80,7 +81,18 @@ extension OfflineHTMLWebView {
             }
         }
 
-        func prepareForNewLoad(_ content: Content) {
+        func prepareForNewLoad(_ content: Content, webView: WKWebView? = nil) {
+            if hasCompletedInitialPaint,
+               let previous = lastContent,
+               Self.isSameLogicalDocument(previous, content) {
+                let liveFraction = webView.map { Self.currentScrollFraction(of: $0.scrollView) } ?? 0
+                let bestFraction = max(liveFraction, lastReportedScrollProgress > 0 ? lastReportedScrollProgress : 0)
+                if bestFraction > 0.005 {
+                    pendingPreservedScrollProgress = bestFraction
+                }
+            } else {
+                pendingPreservedScrollProgress = nil
+            }
             needsReloadOnAttach = false
             lastContent = content
             if case let .readerHTML(_, _, bodyKey) = content { lastBodyKey = bodyKey } else { lastBodyKey = "" }
@@ -91,6 +103,48 @@ extension OfflineHTMLWebView {
             fallbackHTML = nil
             didAttemptInlineFallback = false
             domReloadRetries = 0
+        }
+
+        private static func isSameLogicalDocument(_ lhs: Content, _ rhs: Content) -> Bool {
+            switch (lhs, rhs) {
+            case let (.readerHTML(_, _, keyA), .readerHTML(_, _, keyB)):
+                return !keyA.isEmpty && keyA == keyB
+            case let (.webArchive(_, urlA, _), .webArchive(_, urlB, _)),
+                 let (.stagedRawHTML(_, urlA), .webArchive(_, urlB, _)),
+                 let (.webArchive(_, urlA, _), .stagedRawHTML(_, urlB)),
+                 let (.stagedRawHTML(_, urlA), .stagedRawHTML(_, urlB)),
+                 let (.liveURL(urlA), .liveURL(urlB)):
+                return urlA == urlB
+            default:
+                return false
+            }
+        }
+
+        @MainActor
+        static func currentScrollFraction(of scrollView: UIScrollView) -> Double {
+            let topInset = scrollView.adjustedContentInset.top
+            let bottomInset = scrollView.adjustedContentInset.bottom
+            let scrollable = scrollView.contentSize.height + topInset + bottomInset - scrollView.bounds.height
+            guard scrollable > 10 else { return 0 }
+            return min(1.0, max(0.0, Double((scrollView.contentOffset.y + topInset) / scrollable)))
+        }
+
+        @MainActor
+        static func restoreNativeScrollFraction(_ fraction: Double, on scrollView: UIScrollView) {
+            let apply: @MainActor (UIScrollView) -> Void = { observed in
+                let topInset = observed.adjustedContentInset.top
+                let bottomInset = observed.adjustedContentInset.bottom
+                let scrollable = observed.contentSize.height + topInset + bottomInset - observed.bounds.height
+                guard scrollable > 10 else { return }
+                let targetY = CGFloat(min(1.0, max(0.0, fraction))) * scrollable - topInset
+                observed.setContentOffset(CGPoint(x: observed.contentOffset.x, y: targetY), animated: false)
+            }
+            apply(scrollView)
+            Task { @MainActor [weak scrollView] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard let scrollView else { return }
+                apply(scrollView)
+            }
         }
 
         func handleLiveCSSUpdateIfPossible(content: Content, themeCSS: String?, webView: WKWebView) -> Bool {
@@ -213,14 +267,21 @@ extension OfflineHTMLWebView.Coordinator: WKNavigationDelegate {
         hasCompletedInitialPaint = true
         processTerminateRetries = 0
         lastAppliedHighlights = []
+        let preserved = pendingPreservedScrollProgress
+        pendingPreservedScrollProgress = nil
+        let targetScroll = preserved ?? (initialScrollProgress > 0.01 ? initialScrollProgress : nil)
         if let target = pendingHighlightScrollQuote, !target.isEmpty {
             didRestoreInitialScroll = true
             scrollToPendingHighlightIfReady(in: webView, isFreshLoad: true, fallbackRestoreScroll: true)
         } else {
             syncHighlightsIfNeeded(pendingHighlightQuotes, in: webView)
-            if !didRestoreInitialScroll && initialScrollProgress > 0.01 {
+            if !didRestoreInitialScroll, let targetScroll, targetScroll > 0.005 {
                 didRestoreInitialScroll = true
-                webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(initialScrollProgress))")
+                if case .readerHTML = lastContent {
+                    webView.evaluateJavaScript("window.__tbRestoreScroll && window.__tbRestoreScroll(\(targetScroll))")
+                } else {
+                    Self.restoreNativeScrollFraction(targetScroll, on: webView.scrollView)
+                }
             }
         }
         onFirstPaint?()
@@ -230,6 +291,9 @@ extension OfflineHTMLWebView.Coordinator: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { recoverOrReveal(webView: webView, error: error) }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let liveFraction = Self.currentScrollFraction(of: webView.scrollView)
+        let bestFraction = max(liveFraction, lastReportedScrollProgress > 0 ? lastReportedScrollProgress : 0)
+        if bestFraction > 0.005 { pendingPreservedScrollProgress = bestFraction }
         hasCompletedInitialPaint = false; needsReloadOnAttach = true; lastContent = nil
         guard webView.window != nil, processTerminateRetries < 2 else { return }
         processTerminateRetries += 1

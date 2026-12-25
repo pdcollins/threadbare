@@ -21,12 +21,19 @@ extension ArticleReaderView {
         let validArchive = Self.archiveHasLocalFile(syncArchive, in: dir, allowPlainTextFallback: !container.isOnline) ? syncArchive : nil
         archive = validArchive
         storyDirectory = dir
+        let alreadyMountedLiveWeb = ReaderWebViewPool.shared.hasEntry(for: ReaderWebViewPoolKey(storyID: targetStoryID, slot: .liveWeb))
         if validArchive == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir) {
             liveWebStoryID = targetStoryID
+            lockedLiveWebStoryID = (alreadyMountedLiveWeb || Self.existingStagedRawHTMLURL(in: dir) == nil) ? targetStoryID : nil
             hasWebArchive = true
             viewMode = .webArchive
+        } else if alreadyMountedLiveWeb && viewMode == .webArchive && validArchive?.pdfPath == nil {
+            liveWebStoryID = targetStoryID
+            lockedLiveWebStoryID = targetStoryID
+            hasWebArchive = true
         } else {
             liveWebStoryID = nil
+            lockedLiveWebStoryID = nil
             selectDefaultViewMode(for: validArchive)
         }
         await syncLoadedStoryStatus(validArchive: validArchive, targetStoryID: targetStoryID)
@@ -145,8 +152,19 @@ extension ArticleReaderView {
         let dir = container.fileStore.storyDirectoryURL(for: story.id)
         guard let freshlyCached = container.repository.fetchArchiveSync(storyID: story.id),
               Self.archiveHasLocalFile(freshlyCached, in: dir, allowPlainTextFallback: !container.isOnline) else { return }
-        guard archive?.storyID != story.id || archive?.archivedAt != freshlyCached.archivedAt else { return }
-        archive = freshlyCached; storyDirectory = dir; selectDefaultViewMode(for: freshlyCached); checkedStoryID = story.id
+        let archiveChanged = archive?.storyID != story.id
+            || archive?.archivedAt != freshlyCached.archivedAt
+            || archive?.webArchivePath != freshlyCached.webArchivePath
+            || archive?.readerHTMLPath != freshlyCached.readerHTMLPath
+        guard archiveChanged else { return }
+        let wasAlreadyDisplayingArchive = archive?.storyID == story.id
+        archive = freshlyCached; storyDirectory = dir; checkedStoryID = story.id
+        if wasAlreadyDisplayingArchive {
+            hasWebArchive = Self.existingWebArchiveURL(for: freshlyCached, in: dir) != nil
+                || (liveWebStoryID == story.id && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir))
+        } else {
+            selectDefaultViewMode(for: freshlyCached)
+        }
         let targetID = story.id
         Task { await syncLoadedStoryStatus(validArchive: freshlyCached, targetStoryID: targetID) }
     }
@@ -168,10 +186,10 @@ extension ArticleReaderView {
 
     func triggerTrackedDownloadOnDemand() {
         onDemandDownloadTask?.cancel()
-        onDemandDownloadTask = Task { await downloadOnDemand() }
+        onDemandDownloadTask = Task { await downloadOnDemand(isManualRetry: true) }
     }
 
-    func downloadOnDemand() async {
+    func downloadOnDemand(isManualRetry: Bool = false) async {
         let targetStoryID = story.id
         guard !isDownloading else { return }
         if let articleURL = story.url, SocialPostArchiver.parseTarget(from: articleURL) == nil,
@@ -191,7 +209,10 @@ extension ArticleReaderView {
             return
         }
 
-        ReaderWebViewPool.shared.invalidate(for: targetStoryID)
+        if isManualRetry {
+            ReaderWebViewPool.shared.invalidate(for: targetStoryID)
+            lockedLiveWebStoryID = nil
+        }
         container.ensureStoryDownloadStarted(story, force: true)
         if let inFlight = container.inFlightStoryTasks[targetStoryID] { await inFlight.value }
         guard !Task.isCancelled, activeStoryBox.currentID == targetStoryID else { return }
@@ -206,15 +227,18 @@ extension ArticleReaderView {
         if let validArchive = archive {
             await syncLoadedStoryStatus(validArchive: validArchive, targetStoryID: targetStoryID)
         } else {
-            if !container.isOnline { downloadFailedOffline = true }
-            let isStillInProgress = currentStatus == .downloading || currentStatus == .stagedPendingProcessing
-            if !isStillInProgress && currentStatus != .failed && currentStatus != .commentsOnlyPaywalled {
-                try? await container.repository.ensureStoryExists(story)
-                let resolved = (try? await container.repository.updateOfflineStatusIfUnarchived(storyID: targetStoryID, status: .failed)) ?? .failed
-                currentStatus = resolved
-                container.notifyLibraryChanged()
-            }
+            await handleFailedOnDemandDownload(targetStoryID: targetStoryID)
         }
+    }
+
+    private func handleFailedOnDemandDownload(targetStoryID: Int) async {
+        if !container.isOnline { downloadFailedOffline = true }
+        let isStillInProgress = currentStatus == .downloading || currentStatus == .stagedPendingProcessing
+        guard !isStillInProgress, currentStatus != .failed, currentStatus != .commentsOnlyPaywalled else { return }
+        try? await container.repository.ensureStoryExists(story)
+        let resolved = (try? await container.repository.updateOfflineStatusIfUnarchived(storyID: targetStoryID, status: .failed)) ?? .failed
+        currentStatus = resolved
+        container.notifyLibraryChanged()
     }
 
     func handleReaderLinkTap(_ url: URL) {
@@ -252,8 +276,12 @@ extension ArticleReaderView {
     func selectDefaultViewMode(for resolved: ArchivedArticle?) {
         let dir = activeDirectory
         let hasValidWeb = Self.existingWebArchiveURL(for: resolved, in: dir) != nil
-        if liveWebStoryID == story.id && viewMode == .webArchive && resolved?.pdfPath == nil {
+        if (liveWebStoryID == story.id || lockedLiveWebStoryID == story.id) && viewMode == .webArchive && resolved?.pdfPath == nil {
             hasWebArchive = hasValidWeb || Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir)
+            return
+        }
+        if viewMode == .webArchive && hasValidWeb && resolved?.pdfPath == nil {
+            hasWebArchive = true
             return
         }
         hasWebArchive = hasValidWeb || (resolved == nil && Self.canShowLiveWebPreview(for: story, isOnline: container.isOnline, in: dir))
