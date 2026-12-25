@@ -348,9 +348,9 @@ extension OfflineSyncCoordinator {
     func notifyIndexedEntries(_ entries: [(Story, ArchivedArticle)]) {
         guard !entries.isEmpty else { return }
         if let onBatchArchived {
-            Task.detached(priority: .background) { await onBatchArchived(entries) }
+            Task.detached(priority: .utility) { await onBatchArchived(entries) }
         } else if let onStoryArchived {
-            Task.detached(priority: .background) {
+            Task.detached(priority: .utility) {
                 for (story, archive) in entries { await onStoryArchived(story, archive) }
             }
         }

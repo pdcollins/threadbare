@@ -4,45 +4,129 @@ import OfflineStorage
 import SwiftSoup
 import Testing
 
-@Test @MainActor func readabilityJSExtractsCleanArticleAndStripsNavigation() async throws {
-    let bridge = ReadabilityBridge()
-    #expect(bridge.isAvailable)
+/// Serializes all WebKit-dependent tests (`ReadabilityBridge` / `WKContentRuleList`) onto a single
+/// warm offscreen `WKWebView` so slow CI simulators never suffer parallel WebContent boot storms.
+@Suite(.serialized)
+struct WebKitArchiverTests {
+    @Test @MainActor func readabilityJSExtractsCleanArticleAndStripsNavigation() async throws {
+        let bridge = ReadabilityBridge.shared
+        #expect(bridge.isAvailable)
 
-    let sampleHTML = """
-    <!doctype html>
-    <html>
-      <head><title>Frontier AI in Science</title></head>
-      <body>
-        <header><nav><a href="/">Home</a><button>Share this post</button></nav></header>
-        <main>
-          <article>
-            <h1>Frontier AI in Science</h1>
-            <p class="byline">By Jane Researcher</p>
-            <p>Scientific discovery is entering a new chapter as researchers combine domain simulations with open-weight models across physics, chemistry, and molecular biology.</p>
-            <p>By working closely with public laboratories and publishing reproducible benchmarks, independent teams can verify every experimental claim end to end.</p>
-            <p>This collaboration brings transparent tooling directly into university workflows while keeping datasets open and verifiable for future generations of scientists.</p>
-          </article>
-        </main>
-        <footer><p>Copyright 2026 Example Corp</p></footer>
-      </body>
-    </html>
-    """
-    let extracted = try await bridge.extract(html: sampleHTML, baseURL: URL(string: "https://example.com/ai")!)
-    #expect(extracted != nil)
-    #expect(extracted?.title?.contains("Frontier AI in Science") == true)
-    #expect(extracted?.textContent.contains("Scientific discovery is entering a new chapter") == true)
-    #expect(extracted?.contentHTML.contains("Share this post") == false)
-}
+        let sampleHTML = """
+        <!doctype html>
+        <html>
+          <head><title>Frontier AI in Science</title></head>
+          <body>
+            <header><nav><a href="/">Home</a><button>Share this post</button></nav></header>
+            <main>
+              <article>
+                <h1>Frontier AI in Science</h1>
+                <p class="byline">By Jane Researcher</p>
+                <p>Scientific discovery is entering a new chapter as researchers combine domain simulations with open-weight models across physics, chemistry, and molecular biology.</p>
+                <p>By working closely with public laboratories and publishing reproducible benchmarks, independent teams can verify every experimental claim end to end.</p>
+                <p>This collaboration brings transparent tooling directly into university workflows while keeping datasets open and verifiable for future generations of scientists.</p>
+              </article>
+            </main>
+            <footer><p>Copyright 2026 Example Corp</p></footer>
+          </body>
+        </html>
+        """
+        let extracted = try await bridge.extract(html: sampleHTML, baseURL: URL(string: "https://example.com/ai")!)
+        #expect(extracted != nil)
+        #expect(extracted?.title?.contains("Frontier AI in Science") == true)
+        #expect(extracted?.textContent.contains("Scientific discovery is entering a new chapter") == true)
+        #expect(extracted?.contentHTML.contains("Share this post") == false)
+    }
 
-@Test @MainActor func contentBlockerRulesCompileInWebKitWithoutDisjunctionErrors() async throws {
-    let data = Data(ContentBlockerRules.rulesJSON.utf8)
-    let json = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
-    #expect(json != nil)
-    #expect((json?.count ?? 0) >= 10)
-    #expect(!ContentBlockerRules.rulesJSON.contains("|"))
+    @Test @MainActor func contentBlockerRulesCompileInWebKitWithoutDisjunctionErrors() async throws {
+        let data = Data(ContentBlockerRules.rulesJSON.utf8)
+        let json = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        #expect(json != nil)
+        #expect((json?.count ?? 0) >= 10)
+        #expect(!ContentBlockerRules.rulesJSON.contains("|"))
 
-    let compiled = await ContentBlockerRules.compileRuleList()
-    #expect(compiled != nil)
+        let compiled = await ContentBlockerRules.compileRuleList()
+        #expect(compiled != nil)
+    }
+
+    @Test func processesStagedRawArticleCompletelyOfflineAndCleansUpTempFiles() async throws {
+        let tempBase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ThreadbareTwoPhaseTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempBase) }
+
+        let fileStore = try ArchiveFileStore(baseDirectory: tempBase)
+        let archiver = ArticleArchiver(fileStore: fileStore)
+        let storyID = 987_654
+        try await stageSampleOfflineArticle(in: fileStore, storyID: storyID)
+
+        #expect(await fileStore.listStagedStoryIDs() == [storyID])
+        #expect(archiver.hasStagedRawPayload(storyID: storyID))
+
+        var settings = DownloadSettings()
+        settings.enableOnDeviceIntelligenceCleaning = false
+        let (archive, status) = try await archiver.processStagedArticleOffline(
+            storyID: storyID,
+            settings: settings,
+            allowOnlineWebArchive: false
+        )
+
+        #expect(status == .readerCached)
+        #expect(archive?.extractedTitle == "Orbital Flight Report")
+        #expect(archive?.readerHTMLPath == "reader.html")
+
+        let dir = try await fileStore.storyDirectory(for: storyID)
+        let readerHTML = try String(contentsOf: dir.appendingPathComponent("reader.html"), encoding: .utf8)
+        #expect(readerHTML.contains("img_0.jpg"))
+        #expect(!readerHTML.contains("Subscribe"))
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(ArticleArchiver.rawHTMLFilename).path))
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(ArticleArchiver.rawManifestFilename).path))
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("unused_sidebar.jpg").path))
+        #expect(await fileStore.listStagedStoryIDs().isEmpty)
+    }
+
+    @Test func unprocessableReaderPagePreservesOfflineWebFallbackInsteadOfFailing() async throws {
+        let tempBase = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ThreadbareWebFallbackTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempBase) }
+
+        let fileStore = try ArchiveFileStore(baseDirectory: tempBase)
+        let archiver = ArticleArchiver(fileStore: fileStore)
+        let storyID = 987_655
+
+        // Minimal JS-rendered app shell with no extractable Reader body text
+        let spaHTML = """
+        <!doctype html><html><head><title>Interactive App</title></head>
+        <body><div id="root"></div><script>window.__APP__ = { state: "hydrated-client-side" };</script></body></html>
+        """
+        _ = try await fileStore.writeFile(Data(spaHTML.utf8), storyID: storyID, filename: ArticleArchiver.rawHTMLFilename)
+        let manifest = RawArticleManifest(
+            storyID: storyID,
+            sourceURL: URL(string: "https://example.com/spa")!,
+            fallbackTitle: "Interactive App",
+            rawHTMLFilename: ArticleArchiver.rawHTMLFilename,
+            heroImageFilename: nil,
+            imageFilesByCanonicalKey: [:],
+            downloadedBytes: Int64(spaHTML.utf8.count),
+            fetchedAt: .now
+        )
+        _ = try await fileStore.writeFile(try JSONEncoder().encode(manifest), storyID: storyID, filename: ArticleArchiver.rawManifestFilename)
+
+        var settings = DownloadSettings()
+        settings.archiveMode = .readerWithImages
+        settings.enableOnDeviceIntelligenceCleaning = false
+        let (archive, status) = try await archiver.processStagedArticleOffline(
+            storyID: storyID,
+            settings: settings,
+            allowOnlineWebArchive: false
+        )
+
+        #expect(status == .webArchiveOnly)
+        #expect(archive?.readerHTMLPath == nil)
+        #expect(archive?.webArchivePath == "web_fallback.html")
+        #expect((archive?.byteSize ?? 0) >= Int64(spaHTML.utf8.count))
+        let dir = try await fileStore.storyDirectory(for: storyID)
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("web_fallback.html").path))
+    }
 }
 
 @Test func sanitizerStripsButtonsSVGsInlineStylesAndDuplicateTitles() throws {
@@ -179,41 +263,6 @@ import Testing
     #expect(cleaned.contains("Starship nears landing catch attempt"))
 }
 
-@Test func processesStagedRawArticleCompletelyOfflineAndCleansUpTempFiles() async throws {
-    let tempBase = FileManager.default.temporaryDirectory
-        .appendingPathComponent("ThreadbareTwoPhaseTest-\(UUID().uuidString)", isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: tempBase) }
-
-    let fileStore = try ArchiveFileStore(baseDirectory: tempBase)
-    let archiver = ArticleArchiver(fileStore: fileStore)
-    let storyID = 987_654
-    try await stageSampleOfflineArticle(in: fileStore, storyID: storyID)
-
-    #expect(await fileStore.listStagedStoryIDs() == [storyID])
-    #expect(archiver.hasStagedRawPayload(storyID: storyID))
-
-    var settings = DownloadSettings()
-    settings.enableOnDeviceIntelligenceCleaning = false
-    let (archive, status) = try await archiver.processStagedArticleOffline(
-        storyID: storyID,
-        settings: settings,
-        allowOnlineWebArchive: false
-    )
-
-    #expect(status == .readerCached)
-    #expect(archive?.extractedTitle == "Orbital Flight Report")
-    #expect(archive?.readerHTMLPath == "reader.html")
-
-    let dir = try await fileStore.storyDirectory(for: storyID)
-    let readerHTML = try String(contentsOf: dir.appendingPathComponent("reader.html"), encoding: .utf8)
-    #expect(readerHTML.contains("img_0.jpg"))
-    #expect(!readerHTML.contains("Subscribe"))
-    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(ArticleArchiver.rawHTMLFilename).path))
-    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(ArticleArchiver.rawManifestFilename).path))
-    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("unused_sidebar.jpg").path))
-    #expect(await fileStore.listStagedStoryIDs().isEmpty)
-}
-
 private func stageSampleOfflineArticle(in fileStore: ArchiveFileStore, storyID: Int) async throws {
     let rawHTML = """
     <!doctype html><html><head><title>Orbital Flight Report</title></head><body>
@@ -310,48 +359,4 @@ private final class MockChunkedURLProtocol: URLProtocol, @unchecked Sendable {
         threwOverflow = true
     }
     #expect(threwOverflow)
-}
-
-@Test func unprocessableReaderPagePreservesOfflineWebFallbackInsteadOfFailing() async throws {
-    let tempBase = FileManager.default.temporaryDirectory
-        .appendingPathComponent("ThreadbareWebFallbackTest-\(UUID().uuidString)", isDirectory: true)
-    defer { try? FileManager.default.removeItem(at: tempBase) }
-
-    let fileStore = try ArchiveFileStore(baseDirectory: tempBase)
-    let archiver = ArticleArchiver(fileStore: fileStore)
-    let storyID = 987_655
-
-    // Minimal JS-rendered app shell with no extractable Reader body text
-    let spaHTML = """
-    <!doctype html><html><head><title>Interactive App</title></head>
-    <body><div id="root"></div><script>window.__APP__ = { state: "hydrated-client-side" };</script></body></html>
-    """
-    _ = try await fileStore.writeFile(Data(spaHTML.utf8), storyID: storyID, filename: ArticleArchiver.rawHTMLFilename)
-    let manifest = RawArticleManifest(
-        storyID: storyID,
-        sourceURL: URL(string: "https://example.com/spa")!,
-        fallbackTitle: "Interactive App",
-        rawHTMLFilename: ArticleArchiver.rawHTMLFilename,
-        heroImageFilename: nil,
-        imageFilesByCanonicalKey: [:],
-        downloadedBytes: Int64(spaHTML.utf8.count),
-        fetchedAt: .now
-    )
-    _ = try await fileStore.writeFile(try JSONEncoder().encode(manifest), storyID: storyID, filename: ArticleArchiver.rawManifestFilename)
-
-    var settings = DownloadSettings()
-    settings.archiveMode = .readerWithImages
-    settings.enableOnDeviceIntelligenceCleaning = false
-    let (archive, status) = try await archiver.processStagedArticleOffline(
-        storyID: storyID,
-        settings: settings,
-        allowOnlineWebArchive: false
-    )
-
-    #expect(status == .webArchiveOnly)
-    #expect(archive?.readerHTMLPath == nil)
-    #expect(archive?.webArchivePath == "web_fallback.html")
-    #expect((archive?.byteSize ?? 0) >= Int64(spaHTML.utf8.count))
-    let dir = try await fileStore.storyDirectory(for: storyID)
-    #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("web_fallback.html").path))
 }

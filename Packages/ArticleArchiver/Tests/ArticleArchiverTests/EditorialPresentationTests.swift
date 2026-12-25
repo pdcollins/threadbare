@@ -70,35 +70,6 @@ import Testing
     #expect(cleaned.contains("Tower has caught Ship 43!"))
 }
 
-@Test @MainActor func spaceComSeeMoreTweetCardSurvivesReadabilityAndResolvesRealHandle() async throws {
-    let html = """
-    <!doctype html><html><head><title>Starship Flight 16</title></head><body><article>
-      <p>SpaceX CEO Elon Musk hailed the team on <a href="https://x.com/elonmusk/status/2135465970013499459">X today</a> after the historic catch of both vehicles.</p>
-      <div class="see-more see-more--clipped" id="elk-2135465970013499459"><figure><blockquote class="twitter-tweet hawk-ignore" data-lang="en" cite="https://twitter.com/cantworkitout/status/2135465970013499459"><p lang="en" dir="ltr">Today marks the first time in history that an orbital rocket has been recovered in its entirety!! https://t.co/abc123<a href="https://twitter.com/cantworkitout/status/2135465970013499459">December 22, 2026</a></p></blockquote></figure></div>
-      <p>Engineers celebrated at Starbase as telemetry confirmed both the booster and ship remained structurally intact after touchdown.</p>
-      <div class="panel-pane pane-views-panes pane-blog-related-content-panel-pane-1">
-        <h2 class="pane-title">Related Updates</h2>
-        <article class="node node--teaser"><h3><a href="/other">Unrelated EFF Teaser</a></h3><p>Lots of unrelated teaser summary text here.</p></article>
-      </div>
-    </article></body></html>
-    """
-    let bridge = ReadabilityBridge()
-    let extracted = try await bridge.extract(html: html, baseURL: URL(string: "https://www.space.com/news/live/starship")!)
-    let content = try #require(extracted?.contentHTML)
-    let doc = try SwiftSoup.parse(content)
-    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Starship Flight 16")
-    let cleaned = try doc.body()?.html() ?? ""
-
-    #expect(try doc.select(".tb-tweet").size() == 1)
-    #expect(try doc.select(".tb-tweet-handle").text() == "@elonmusk")
-    #expect(try doc.select(".tb-tweet-date").text() == "December 22, 2026")
-    #expect(cleaned.contains("https://x.com/elonmusk/status/2135465970013499459"))
-    #expect(!cleaned.contains("cantworkitout"))
-    #expect(!cleaned.contains("https://t.co/abc123"))
-    #expect(!cleaned.contains("Related Updates"))
-    #expect(!cleaned.contains("Unrelated EFF Teaser"))
-}
-
 @Test func storageCapFormattingAndDownloadDefaults() {
     #expect(DownloadSettings.formattedStorageCap(megabytes: 500) == "500 MB")
     #expect(DownloadSettings.formattedStorageCap(megabytes: 900) == "900 MB")
@@ -145,40 +116,6 @@ import Testing
     #expect(cleaned.contains("Historic first"))
     #expect(try doc.select(".tb-table-wrap table").size() == 1)
     #expect(cleaned.contains("✓"))
-}
-
-@Test @MainActor func tailwindArbitrarySidebarWidthDoesNotDeleteMintlifyDocsContent() async throws {
-    let mintlifyHTML = """
-    <!doctype html><html><head><title>Kimi K3.2 Flash - Kimi API Platform</title></head><body>
-      <div class="banner">🎉 Kimi K3.1 Pro has launched! <a href="/pro">Start exploring now!</a></div>
-      <div class="sidebar left-sidebar"><a href="/docs">Navigation</a></div>
-      <main id="content-container">
-        <div class="flex-1 min-w-0">
-          <div class="w-full pt-6 px-6 lg:ml-[max(0px,calc(50vw-(var(--content-width,40.5rem)+3rem)/2-var(--sidebar-width,14rem)))]">
-            <div class="mdx-content prose" id="content">
-              <h1>Kimi K3.2 Flash Quickstart</h1>
-              <p>Get started with the Kimi K3.2 Flash API, featuring a 1M-token context window, fast reasoning effort controls, vision input, and structured tool calling.</p>
-              <p>Install the OpenAI-compatible SDK and set your API key to begin streaming responses from the Kimi K3.2 Flash endpoint immediately.</p>
-              <pre><code>curl https://api.moonshot.ai/v1/chat/completions</code></pre>
-            </div>
-          </div>
-        </div>
-      </main>
-    </body></html>
-    """
-    let bridge = ReadabilityBridge()
-    let extracted = try await bridge.extract(
-        html: mintlifyHTML,
-        baseURL: URL(string: "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart")!
-    )
-    let content = try #require(extracted?.contentHTML)
-    let doc = try SwiftSoup.parse(content)
-    try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Kimi K3.2 Flash - Kimi API Platform")
-    let cleaned = try doc.body()?.html() ?? ""
-
-    #expect(cleaned.contains("1M-token context window"))
-    #expect(cleaned.contains("OpenAI-compatible SDK"))
-    #expect(cleaned.contains("api.moonshot.ai/v1/chat/completions"))
 }
 
 @Test func sanitizerNormalizesGluedNYTimesDatesAndStripsEFFRelatedArticles() throws {
@@ -373,25 +310,84 @@ import Testing
     #expect(parsedFX.thread[0].text == "Follow-up tweet")
 }
 
-@Test @MainActor func shellveticaVideoSlotSurvivesReadabilityAndSearchLookbackDefaults() async throws {
-    let shellveticaHTML = """
-    <!doctype html><html lang="en"><head><title>The Shellvetica Font Operating System</title></head><body>
-      <h1>The Shellvetica Font Operating System</h1>
-      <p>Shellvetica is a modern, portable, Unix-like operating system that runs in a font using TrueType shaping.</p>
-      <p>Unix users will feel at home with Shellvetica. It is appropriate for basic data processing and text editing.</p>
-      <h2>Demo Video</h2>
-      <p>Here is a video of Shellvetica running in Apple's "Pages" app.</p>
-      <video src="demo.mp4?v=889323e4" controls></video>
-      <h2>Using Shellvetica</h2>
-      <p>For a full list of available commands, run help. Limits imposed by your text editor may cause very long sessions to run out of memory.</p>
-    </body></html>
-    """
-    let bridge = ReadabilityBridge()
-    let extracted = try await bridge.extract(html: shellveticaHTML, baseURL: URL(string: "https://eieio.games/shellvetica/")!, preserveDirectVideos: true)
-    let content = try #require(extracted?.contentHTML)
-    #expect(content.contains("tb-video-slot"))
-    #expect(content.contains("https://eieio.games/shellvetica/demo.mp4?v=889323e4"))
-    #expect(DownloadSettings().searchLookbackWindow == .last24Hours)
-    #expect(SearchLookbackWindow.allTime.cutoffDate() == nil)
-    #expect(SearchLookbackWindow.last24Hours.cutoffDate() != nil)
+extension WebKitArchiverTests {
+    @Test @MainActor func spaceComSeeMoreTweetCardSurvivesReadabilityAndResolvesRealHandle() async throws {
+        let html = """
+        <!doctype html><html><head><title>Starship Flight 16</title></head><body><article>
+          <p>SpaceX CEO Elon Musk hailed the team on <a href="https://x.com/elonmusk/status/2135465970013499459">X today</a> after the historic catch of both vehicles.</p>
+          <div class="see-more see-more--clipped" id="elk-2135465970013499459"><figure><blockquote class="twitter-tweet hawk-ignore" data-lang="en" cite="https://twitter.com/cantworkitout/status/2135465970013499459"><p lang="en" dir="ltr">Today marks the first time in history that an orbital rocket has been recovered in its entirety!! https://t.co/abc123<a href="https://twitter.com/cantworkitout/status/2135465970013499459">December 22, 2026</a></p></blockquote></figure></div>
+          <p>Engineers celebrated at Starbase as telemetry confirmed both the booster and ship remained structurally intact after touchdown.</p>
+          <div class="panel-pane pane-views-panes pane-blog-related-content-panel-pane-1">
+            <h2 class="pane-title">Related Updates</h2>
+            <article class="node node--teaser"><h3><a href="/other">Unrelated EFF Teaser</a></h3><p>Lots of unrelated teaser summary text here.</p></article>
+          </div>
+        </article></body></html>
+        """
+        let extracted = try await ReadabilityBridge.shared.extract(html: html, baseURL: URL(string: "https://www.space.com/news/live/starship")!)
+        let content = try #require(extracted?.contentHTML)
+        let doc = try SwiftSoup.parse(content)
+        try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Starship Flight 16")
+        let cleaned = try doc.body()?.html() ?? ""
+
+        #expect(try doc.select(".tb-tweet").size() == 1)
+        #expect(try doc.select(".tb-tweet-handle").text() == "@elonmusk")
+        #expect(try doc.select(".tb-tweet-date").text() == "December 22, 2026")
+        #expect(cleaned.contains("https://x.com/elonmusk/status/2135465970013499459"))
+        #expect(!cleaned.contains("cantworkitout"))
+        #expect(!cleaned.contains("https://t.co/abc123"))
+        #expect(!cleaned.contains("Related Updates"))
+        #expect(!cleaned.contains("Unrelated EFF Teaser"))
+    }
+
+    @Test @MainActor func tailwindArbitrarySidebarWidthDoesNotDeleteMintlifyDocsContent() async throws {
+        let mintlifyHTML = """
+        <!doctype html><html><head><title>Kimi K3.2 Flash - Kimi API Platform</title></head><body>
+          <div class="banner">🎉 Kimi K3.1 Pro has launched! <a href="/pro">Start exploring now!</a></div>
+          <div class="sidebar left-sidebar"><a href="/docs">Navigation</a></div>
+          <main id="content-container">
+            <div class="flex-1 min-w-0">
+              <div class="w-full pt-6 px-6 lg:ml-[max(0px,calc(50vw-(var(--content-width,40.5rem)+3rem)/2-var(--sidebar-width,14rem)))]">
+                <div class="mdx-content prose" id="content">
+                  <h1>Kimi K3.2 Flash Quickstart</h1>
+                  <p>Get started with the Kimi K3.2 Flash API, featuring a 1M-token context window, fast reasoning effort controls, vision input, and structured tool calling.</p>
+                  <p>Install the OpenAI-compatible SDK and set your API key to begin streaming responses from the Kimi K3.2 Flash endpoint immediately.</p>
+                  <pre><code>curl https://api.moonshot.ai/v1/chat/completions</code></pre>
+                </div>
+              </div>
+            </div>
+          </main>
+        </body></html>
+        """
+        let extracted = try await ReadabilityBridge.shared.extract(html: mintlifyHTML, baseURL: URL(string: "https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart")!)
+        let content = try #require(extracted?.contentHTML)
+        let doc = try SwiftSoup.parse(content)
+        try ArticleHTMLSanitizer.cleanDocument(doc, articleTitle: "Kimi K3.2 Flash - Kimi API Platform")
+        let cleaned = try doc.body()?.html() ?? ""
+
+        #expect(cleaned.contains("1M-token context window"))
+        #expect(cleaned.contains("OpenAI-compatible SDK"))
+        #expect(cleaned.contains("api.moonshot.ai/v1/chat/completions"))
+    }
+
+    @Test @MainActor func shellveticaVideoSlotSurvivesReadabilityAndSearchLookbackDefaults() async throws {
+        let shellveticaHTML = """
+        <!doctype html><html lang="en"><head><title>The Shellvetica Font Operating System</title></head><body>
+          <h1>The Shellvetica Font Operating System</h1>
+          <p>Shellvetica is a modern, portable, Unix-like operating system that runs in a font using TrueType shaping.</p>
+          <p>Unix users will feel at home with Shellvetica. It is appropriate for basic data processing and text editing.</p>
+          <h2>Demo Video</h2>
+          <p>Here is a video of Shellvetica running in Apple's "Pages" app.</p>
+          <video src="demo.mp4?v=889323e4" controls></video>
+          <h2>Using Shellvetica</h2>
+          <p>For a full list of available commands, run help. Limits imposed by your text editor may cause very long sessions to run out of memory.</p>
+        </body></html>
+        """
+        let extracted = try await ReadabilityBridge.shared.extract(html: shellveticaHTML, baseURL: URL(string: "https://eieio.games/shellvetica/")!, preserveDirectVideos: true)
+        let content = try #require(extracted?.contentHTML)
+        #expect(content.contains("tb-video-slot"))
+        #expect(content.contains("https://eieio.games/shellvetica/demo.mp4?v=889323e4"))
+        #expect(DownloadSettings().searchLookbackWindow == .last24Hours)
+        #expect(SearchLookbackWindow.allTime.cutoffDate() == nil)
+        #expect(SearchLookbackWindow.last24Hours.cutoffDate() != nil)
+    }
 }

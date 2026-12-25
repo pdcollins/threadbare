@@ -23,6 +23,7 @@ public final class ReadabilityBridge {
     private var reusableWebView: WKWebView?
     private var readyTask: Task<WKWebView, Error>?
     private var loadDelegate: BlankPageLoadDelegate?
+    private var webViewGeneration = 0
     private var activeExtractions = 0
     private var idleTeardownTask: Task<Void, Never>?
 
@@ -113,7 +114,7 @@ public final class ReadabilityBridge {
             }.value
         }
 
-        let attemptedWebView = reusableWebView
+        let attemptGeneration = webViewGeneration
         do {
             return try await runReadabilityScript(
                 inputHTML: inputHTML,
@@ -127,7 +128,7 @@ public final class ReadabilityBridge {
         } catch {
             // Recover cleanly if the offscreen WebContent process was silently suspended/terminated,
             // without clobbering a freshly rebuilt WebView created by a concurrent extraction.
-            if reusableWebView === attemptedWebView || attemptedWebView == nil {
+            if webViewGeneration == attemptGeneration {
                 resetWebView()
             }
             return try await runReadabilityScript(
@@ -205,7 +206,7 @@ public final class ReadabilityBridge {
             self.loadDelegate = delegate
 
             webView.loadHTMLString("<!doctype html><html><head></head><body></body></html>", baseURL: nil)
-            try await delegate.waitUntilFinished(timeoutSeconds: 30)
+            try await delegate.waitUntilFinished(timeoutSeconds: 45)
             return webView
         }
         self.readyTask = task
@@ -232,6 +233,7 @@ public final class ReadabilityBridge {
     }
 
     private func resetWebView() {
+        webViewGeneration += 1
         cancelIdleTeardown()
         readyTask?.cancel()
         readyTask = nil
