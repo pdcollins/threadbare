@@ -193,7 +193,7 @@ public enum ArticleIntelligenceCleaner {
         #endif
     }
 
-    private static func sanitizeOptionalField(_ raw: String?) -> String? {
+    static func sanitizeOptionalField(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else { return nil }
         let sentinels: Set<String> = ["nil", "null", "none", "n/a", "na", "unknown", "undefined", "none stated"]

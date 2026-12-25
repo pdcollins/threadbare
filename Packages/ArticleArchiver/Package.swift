@@ -21,7 +21,8 @@ let package = Package(
                 "SwiftSoup"
             ],
             resources: [
-                .copy("Resources/Readability.js")
+                .copy("Resources/Readability.js"),
+                .copy("Resources/ReadabilityPreprocess.js")
             ]
         ),
         .testTarget(
