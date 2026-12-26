@@ -26,11 +26,14 @@ struct OfflineStatusBannerView: View {
                     .buttonStyle(.bordered)
                     .tint(.orange)
                     .controlSize(.mini)
+                    .accessibilityIdentifier("qa.banner.offline.showOffline")
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color.orange.opacity(0.12))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("qa.banner.offline")
     }
 }
 
@@ -70,6 +73,7 @@ struct FlightPackProgressBannerView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Cancel download")
+                .accessibilityIdentifier("qa.banner.flightPack.cancel")
             }
             ProgressView(value: progressFraction)
                 .tint(isProcessing ? .blue : .orange)
@@ -77,6 +81,8 @@ struct FlightPackProgressBannerView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color(.secondarySystemBackground))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("qa.banner.flightPack")
     }
 }
 
@@ -213,6 +219,7 @@ struct FeedTitleMenuButton: View {
             }
         }
         .accessibilityLabel("Current feed: \(selectedFeed.displayName)")
+        .accessibilityIdentifier("qa.feed.titleMenu")
     }
 }
 

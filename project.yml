@@ -178,6 +178,23 @@ targets:
       - package: HNCore
       - package: OfflineStorage
 
+  ThreadbareUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests/ThreadbareUITests
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(PRODUCT_BUNDLE_IDENTIFIER).UITests
+        TEST_TARGET_NAME: Threadbare
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - target: Threadbare
+
 schemes:
   Threadbare:
     build:
@@ -192,5 +209,6 @@ schemes:
       testPlans:
         - path: Threadbare.xctestplan
           defaultPlan: true
+        - path: ThreadbareQA.xctestplan
     archive:
       config: Release

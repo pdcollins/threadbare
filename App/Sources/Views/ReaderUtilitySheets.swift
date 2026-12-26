@@ -37,15 +37,18 @@ struct HighlightComposerSheet: View {
             Form {
                 Section("Quoted Passage") {
                     TextEditor(text: $quote).frame(minHeight: 90)
+                        .accessibilityIdentifier("qa.highlight.quote")
                 }
                 Section("Personal Note (Optional)") {
                     TextField("Add note...", text: $note)
+                        .accessibilityIdentifier("qa.highlight.note")
                 }
             }
             .navigationTitle("Save Highlight")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .accessibilityIdentifier("qa.highlight.cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
@@ -66,6 +69,7 @@ struct HighlightComposerSheet: View {
                         }
                     }
                     .disabled(quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("qa.highlight.save")
                 }
             }
         }
@@ -92,6 +96,7 @@ struct FindInPageBar: View {
                 .focused($isFocused)
                 .submitLabel(.search)
                 .onSubmit { controller.nextMatch() }
+                .accessibilityIdentifier("qa.find.field")
                 if !controller.query.isEmpty {
                     Text(controller.totalMatches > 0 ? "\(controller.currentMatchIndex)/\(controller.totalMatches)" : "0")
                         .font(.caption.monospacedDigit())
@@ -119,10 +124,13 @@ struct FindInPageBar: View {
                 onDone()
             }
             .font(.subheadline.weight(.semibold))
+            .accessibilityIdentifier("qa.find.done")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color(.systemBackground))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("qa.find.bar")
         .onAppear { isFocused = true }
     }
 }
@@ -193,7 +201,7 @@ struct ReaderThemeSheet: View {
                 }
             }
             .navigationTitle("Reader Typography")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.accessibilityIdentifier("qa.theme.done") } }
         }
         .presentationDetents([.medium, .large])
     }

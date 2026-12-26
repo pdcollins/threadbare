@@ -80,6 +80,8 @@ public final class AppContainer {
     public var intelligenceAvailability: IntelligenceAvailability = .unsupportedOS
     public var activeFeed: FeedType = .top
     public var isOnline: Bool = true
+    public let isQAFixtureMode: Bool
+    private let isOfflineOverride: Bool
     public var cachedFeedStories: [FeedType: [Story]] = [:]
     public var loadedFeedsInSession: Set<FeedType> = []
     public var pendingNavigationTarget: StoryNavigationTarget?
@@ -124,44 +126,43 @@ public final class AppContainer {
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 
         let opened = Self.openStorage(preferredDirectory: preferredDir)
-        let resolvedDatabase = opened.database
-        let resolvedFileStore = opened.fileStore
-        self.database = resolvedDatabase
-        self.fileStore = resolvedFileStore
+        self.database = opened.database
+        self.fileStore = opened.fileStore
         self.isUsingFallbackStorage = opened.isFallback
-        self.repository = StoryRepository(database: resolvedDatabase)
+        #if DEBUG
+        let qaConfig = QALaunchConfiguration.current
+        Self.prepareQABeforeSettingsLoad(qaConfig, database: opened.database, fileStore: opened.fileStore)
+        self.isQAFixtureMode = qaConfig.seedFixtures
+        self.isOfflineOverride = qaConfig.forceOffline
+        #else
+        self.isQAFixtureMode = false
+        self.isOfflineOverride = false
+        #endif
+        self.repository = StoryRepository(database: opened.database)
         self.firebase = FirebaseHNClient()
         self.algolia = AlgoliaHNClient()
-        self.archiver = ArticleArchiver(fileStore: resolvedFileStore)
+        self.archiver = ArticleArchiver(fileStore: opened.fileStore)
         self.syncCoordinator = OfflineSyncCoordinator(
-            firebase: firebase,
-            algolia: algolia,
-            archiver: archiver,
-            repository: repository,
-            fileStore: resolvedFileStore,
-            database: resolvedDatabase,
-            onStoryArchived: { story, archive in
-                try? await SpotlightIndexer.index(story: story, archive: archive)
-            },
-            onBatchArchived: { entries in
-                try? await SpotlightIndexer.indexBatch(entries)
-            },
+            firebase: firebase, algolia: algolia, archiver: archiver,
+            repository: repository, fileStore: opened.fileStore, database: opened.database,
+            onStoryArchived: { story, archive in try? await SpotlightIndexer.index(story: story, archive: archive) },
+            onBatchArchived: { entries in try? await SpotlightIndexer.indexBatch(entries) },
             onDeferredUpgradeComplete: nil
         )
         let loadedDownloadSettings = Self.loadDecoded(DownloadSettings.self, key: "downloadSettings") ?? DownloadSettings()
         self.backgroundSync = BackgroundSyncManager(bundleIdentifier: bundleID, initialSettings: loadedDownloadSettings)
         let iCloudFlag = UserDefaults.standard.bool(forKey: "iCloudSyncEnabled")
         self.iCloudSyncEnabled = iCloudFlag
-        self.cloudSync = PrivateCloudSyncManager(
-            containerIdentifier: "iCloud.\(bundleID)",
-            isEnabled: iCloudFlag
-        )
+        self.cloudSync = PrivateCloudSyncManager(containerIdentifier: "iCloud.\(bundleID)", isEnabled: iCloudFlag)
         self.audioReader = AudioReaderController()
         let savedCloudTimestamp = UserDefaults.standard.double(forKey: "threadbare.lastCloudSyncDate")
         self.lastCloudSyncDate = savedCloudTimestamp > 0 ? Date(timeIntervalSince1970: savedCloudTimestamp) : nil
         self.downloadSettings = loadedDownloadSettings
         self.backgroundSyncStatus = backgroundSync.loadStatus()
         self.typography = Self.loadDecoded(ReaderTypographySettings.self, key: "readerTypography") ?? ReaderTypographySettings()
+        #if DEBUG
+        applyQAConfigurationIfNeeded(qaConfig, database: opened.database, fileStore: opened.fileStore)
+        #endif
         startServices()
     }
 
@@ -286,10 +287,15 @@ private extension AppContainer {
     }
 
     func startNetworkMonitor() {
+        if isOfflineOverride {
+            isOnline = false
+            return
+        }
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
             Task { @MainActor [weak self] in
-                self?.isOnline = online
+                guard let self, !self.isOfflineOverride else { return }
+                self.isOnline = online
             }
         }
         pathMonitor.start(queue: DispatchQueue(label: "com.threadbare.networkmonitor", qos: .utility))

@@ -61,6 +61,7 @@ struct SettingsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .accessibilityIdentifier("qa.settings.done")
                 }
             }
             .alert("Clear Offline Posts?", isPresented: $showClearArticlesConfirm) {

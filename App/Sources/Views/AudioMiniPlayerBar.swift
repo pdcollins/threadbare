@@ -156,6 +156,7 @@ struct AudioMiniPlayerBar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close audio player")
+            .accessibilityIdentifier("qa.audio.close")
         }
     }
 
@@ -237,6 +238,7 @@ private extension AudioMiniPlayerBar {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Playback speed \(speedLabel)")
+            .accessibilityIdentifier("qa.audio.speed")
 
             AudioSleepTimerButton()
 
@@ -259,6 +261,7 @@ private extension AudioMiniPlayerBar {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isTranscriptExpanded ? "Hide live transcript" : "Show live transcript")
+            .accessibilityIdentifier("qa.audio.transcript")
 
             Button { showVoicePicker = true } label: {
                 Image(systemName: "person.wave.2")
@@ -270,6 +273,7 @@ private extension AudioMiniPlayerBar {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Choose voice and speed")
+            .accessibilityIdentifier("qa.audio.voice")
         }
     }
 
@@ -284,6 +288,7 @@ private extension AudioMiniPlayerBar {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Previous paragraph")
+            .accessibilityIdentifier("qa.audio.prev")
 
             Button { audioReader.togglePlayPause() } label: {
                 if audioReader.isPreparingPlayback {
@@ -306,6 +311,7 @@ private extension AudioMiniPlayerBar {
                     ? "Preparing audio playback, tap to cancel"
                     : (audioReader.isPlaying ? "Pause" : "Play")
             )
+            .accessibilityIdentifier("qa.audio.playPause")
 
             Button { audioReader.skipForwardParagraph() } label: {
                 Image(systemName: "forward.fill")
@@ -316,6 +322,7 @@ private extension AudioMiniPlayerBar {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Next paragraph")
+            .accessibilityIdentifier("qa.audio.next")
         }
     }
 

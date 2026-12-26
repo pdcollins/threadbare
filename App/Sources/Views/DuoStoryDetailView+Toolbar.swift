@@ -21,6 +21,7 @@ extension DuoStoryDetailView {
                 }
                 secondaryArticleMenuItems
             } label: { Label("More", systemImage: "ellipsis.circle") }
+            .accessibilityIdentifier("qa.article.toolbar.more")
         }
     }
 
@@ -61,6 +62,7 @@ extension DuoStoryDetailView {
                 Button { openComments(on: .trailing) } label: { Label("Open Comments on Right", systemImage: "sidebar.right") }
             }
         }
+        .accessibilityIdentifier("qa.article.toolbar.comments")
     }
 
     var resolvedArchive: ArchivedArticle? {
@@ -77,6 +79,7 @@ extension DuoStoryDetailView {
             Button { container.startListening(to: story) } label: { Label("Listen Now", systemImage: "play.circle") }
             Button { container.enqueueForListening(story) } label: { Label("Add to Queue", systemImage: "text.badge.plus") }
         } label: { Label("Listen", systemImage: audioReader.isPlaying ? "waveform" : "headphones") }
+        .accessibilityIdentifier("qa.article.toolbar.listen")
     }
 
     var shareToolbarMenu: some View {
@@ -87,6 +90,7 @@ extension DuoStoryDetailView {
             onExportAsBook: { Task { await exportAsBook() } },
             onExportMarkdown: { Task { await exportMarkdown() } }
         )
+        .accessibilityIdentifier("qa.article.toolbar.share")
     }
 
     @ViewBuilder
@@ -251,7 +255,7 @@ extension DuoStoryDetailView {
 
     func loadAndCacheCommentsOfflineFirst() async {
         comments = (try? await container.repository.fetchComments(for: story.id)) ?? []
-        if container.isOnline { triggerManualCommentsRefresh() }
+        if container.isOnline && !container.isQAFixtureMode { triggerManualCommentsRefresh() }
     }
 
     func reloadCachedCommentsIfNewer() {

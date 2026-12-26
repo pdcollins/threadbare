@@ -82,6 +82,14 @@ struct ThreadbareApp: App {
                         openStory(id: storyID)
                     }
                 }
+                #if DEBUG
+                .task {
+                    if let url = QALaunchConfiguration.current.initialDeepLinkURL,
+                       let storyID = URLSanitizer.extractHackerNewsItemID(from: url) {
+                        openStory(id: storyID)
+                    }
+                }
+                #endif
         }
     }
 

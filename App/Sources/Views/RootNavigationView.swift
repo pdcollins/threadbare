@@ -55,6 +55,7 @@ struct RootNavigationView: View {
                             systemImage: "newspaper",
                             description: Text("Choose a Hacker News post to read offline or explore its discussion.")
                         )
+                        .accessibilityIdentifier("qa.detail.emptyPlaceholder")
                     }
                 }
             }
@@ -147,6 +148,7 @@ struct RootNavigationView: View {
                 if feedMultiSelect.isActive {
                     Button("Done") { feedMultiSelect.finish() }
                         .fontWeight(.semibold)
+                        .accessibilityIdentifier("qa.multiselect.done")
                 } else {
                     settingsButton
                 }
@@ -157,23 +159,27 @@ struct RootNavigationView: View {
                         Label("Mark Read", systemImage: "envelope.open")
                     }
                     .disabled(!feedMultiSelect.hasAnyUnreadSelected)
+                    .accessibilityIdentifier("qa.multiselect.markRead")
                     Spacer()
                     Button { feedMultiSelect.onMarkUnread?() } label: {
                         Label("Mark Unread", systemImage: "envelope.badge")
                     }
                     .disabled(!feedMultiSelect.hasAnyReadSelected)
+                    .accessibilityIdentifier("qa.multiselect.markUnread")
                     Spacer()
                     Button { feedMultiSelect.onDownloadSelected?() } label: {
                         Label("Download Selected", systemImage: "arrow.down.circle")
                             .foregroundStyle(feedMultiSelect.selectedDownloadableCount > 0 ? Color.orange : Color.secondary)
                     }
                     .disabled(feedMultiSelect.selectedDownloadableCount == 0)
+                    .accessibilityIdentifier("qa.multiselect.download")
                     Spacer()
                     Button(role: .destructive) { feedMultiSelect.onRequestDeleteLocal?() } label: {
                         Label("Delete Local Copies", systemImage: "trash")
                             .foregroundStyle(feedMultiSelect.selectedDownloadedCount > 0 ? Color.red : Color.secondary)
                     }
                     .disabled(feedMultiSelect.selectedDownloadedCount == 0)
+                    .accessibilityIdentifier("qa.multiselect.delete")
                 }
             } else {
                 DefaultToolbarItem(kind: .search, placement: .bottomBar)
@@ -220,6 +226,7 @@ struct RootNavigationView: View {
         Button { showSettings = true } label: {
             Label("Settings", systemImage: "gearshape")
         }
+        .accessibilityIdentifier("qa.toolbar.settings")
     }
 
     private var audioPlaybackToggleButton: some View {
@@ -231,6 +238,7 @@ struct RootNavigationView: View {
         }
         .disabled(!audioReader.hasLoadedContent)
         .accessibilityLabel(audioReader.isPlayerVisible ? "Hide audio player" : "Show audio player")
+        .accessibilityIdentifier("qa.toolbar.audio")
     }
 }
 
@@ -307,6 +315,7 @@ private struct BulkDownloadToolbarButton: View {
                 onDownload(nil)
             }
         }
+        .accessibilityIdentifier("qa.toolbar.bulkDownload")
     }
 
     private var accessibilityLabelText: String {

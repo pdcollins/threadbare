@@ -161,7 +161,7 @@ struct CommentTreeView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(commentsSide == .leading ? "Move comments to right side" : "Move comments to left side")
-                .help(commentsSide == .leading ? "Move comments to right side" : "Move comments to left side")
+                .accessibilityIdentifier("qa.comments.swapSide").help(commentsSide == .leading ? "Move comments to right side" : "Move comments to left side")
             }
             if !topLevelComments.isEmpty {
                 Button { toggleCollapseAllTopLevel() } label: {
@@ -169,8 +169,8 @@ struct CommentTreeView: View {
                         .font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary)
                         .frame(width: 36, height: 36).background(Color(.tertiarySystemFill), in: Circle()).contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(allTopLevelCollapsed ? "Expand all threads" : "Collapse all threads")
+                .buttonStyle(.plain).accessibilityLabel(allTopLevelCollapsed ? "Expand all threads" : "Collapse all threads")
+                .accessibilityIdentifier("qa.comments.collapseAll")
             }
             if let onListenNow, let onAddToQueue {
                 Menu {
@@ -181,7 +181,7 @@ struct CommentTreeView: View {
                         .font(.system(size: 15, weight: .semibold)).foregroundStyle(comments.isEmpty ? .tertiary : .primary)
                         .frame(width: 36, height: 36).background(Color(.tertiarySystemFill), in: Circle()).contentShape(Circle())
                 }
-                .disabled(comments.isEmpty).accessibilityLabel("Listen to comments")
+                .disabled(comments.isEmpty).accessibilityLabel("Listen to comments").accessibilityIdentifier("qa.comments.listen")
             }
             if let onRefresh {
                 Button(action: onRefresh) {
@@ -194,14 +194,14 @@ struct CommentTreeView: View {
                     .frame(width: 36, height: 36).background(Color(.tertiarySystemFill), in: Circle()).contentShape(Circle())
                 }
                 .buttonStyle(.plain).disabled(!container.isOnline || isRefreshing)
-                .accessibilityLabel(container.isOnline ? "Refresh comments" : "Refresh comments unavailable offline")
+                .accessibilityLabel(container.isOnline ? "Refresh comments" : "Refresh comments unavailable offline").accessibilityIdentifier("qa.comments.refresh")
             }
             if let onClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 25)).symbolRenderingMode(.hierarchical).foregroundStyle(.secondary)
                         .frame(width: 36, height: 36).contentShape(Circle())
-                }.buttonStyle(.plain).accessibilityLabel("Close comments")
+                }.buttonStyle(.plain).accessibilityLabel("Close comments").accessibilityIdentifier("qa.comments.close")
             }
         }
         .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 10)
@@ -215,9 +215,7 @@ struct CommentTreeView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").font(.subheadline).foregroundStyle(.secondary)
                 TextField("Filter \(comments.count) comments", text: $threadFilter)
-                    .textFieldStyle(.plain)
-                    .font(.subheadline)
-                    .focused($isFilterFocused)
+                    .textFieldStyle(.plain).font(.subheadline).focused($isFilterFocused).accessibilityIdentifier("qa.comments.filterField")
                 if !threadFilter.isEmpty {
                     Button { threadFilter = "" } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -244,7 +242,7 @@ private extension CommentTreeView {
             Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary)
                 .frame(width: 34, height: 34).background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel("Scroll comments to top")
+        }.buttonStyle(.plain).accessibilityLabel("Scroll comments to top").accessibilityIdentifier("qa.comments.scrollTop")
     }
 
     func nextThreadButton(scrollProxy: ScrollViewProxy) -> some View {
@@ -253,7 +251,7 @@ private extension CommentTreeView {
                 .frame(width: 40, height: 40).background(.ultraThinMaterial, in: Circle())
                 .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
                 .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
-        }.buttonStyle(.plain).accessibilityLabel("Next top-level comment")
+        }.buttonStyle(.plain).accessibilityLabel("Next top-level comment").accessibilityIdentifier("qa.comments.nextThread")
     }
 
     func jumpToNextTopLevelThread(using scrollProxy: ScrollViewProxy) {

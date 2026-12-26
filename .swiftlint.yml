@@ -10,6 +10,7 @@ included:
   - App
   - Packages
   - Extensions
+  - UITests
 excluded:
   - DerivedData
   - .build

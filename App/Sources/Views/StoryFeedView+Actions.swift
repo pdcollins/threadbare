@@ -117,7 +117,7 @@ extension StoryFeedView {
     }
 
     func loadNextPageIfNeeded(currentStory: Story) {
-        guard filterMode == .all, searchText.trimmingCharacters(in: .whitespaces).isEmpty,
+        guard !container.isQAFixtureMode, filterMode == .all, searchText.trimmingCharacters(in: .whitespaces).isEmpty,
               container.isOnline, hasMorePages, !isLoadingMore, !isRefreshing else { return }
         let list = displayedStories
         guard let idx = list.firstIndex(where: { $0.id == currentStory.id }), idx >= max(0, list.count - 5) else { return }
@@ -125,7 +125,7 @@ extension StoryFeedView {
     }
 
     func loadNextPage() async {
-        guard filterMode == .all, searchText.trimmingCharacters(in: .whitespaces).isEmpty,
+        guard !container.isQAFixtureMode, filterMode == .all, searchText.trimmingCharacters(in: .whitespaces).isEmpty,
               container.isOnline, hasMorePages, !isLoadingMore, !isRefreshing else { return }
         isLoadingMore = true
         defer { isLoadingMore = false }

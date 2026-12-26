@@ -105,5 +105,7 @@ struct FeedMultiSelectActionBar: View {
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
         .shadow(color: .black.opacity(0.24), radius: 14, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("qa.multiselect.duoBar")
     }
 }

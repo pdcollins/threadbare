@@ -279,3 +279,67 @@ private func progressFraction(for state: FlightPackActivityPhase, completed: Int
 private func progressFraction(for state: FlightPackActivityAttributes.ContentState) -> Double {
     progressFraction(for: state.phase, completed: state.completedStories, total: state.totalStories)
 }
+
+#Preview("Flight Pack — Lock Screen", as: .content, using: FlightPackActivityAttributes()) {
+    FlightPackLiveActivityWidget()
+} contentStates: {
+    FlightPackActivityAttributes.ContentState(
+        phase: .downloading,
+        completedStories: 4,
+        totalStories: 20,
+        currentTitle: "Designing Offline-First SQLite Architecture on iOS",
+        usesIntelligence: true
+    )
+    FlightPackActivityAttributes.ContentState(
+        phase: .processing,
+        completedStories: 14,
+        totalStories: 20,
+        currentTitle: "Field Notes on Deterministic PDF Rendering",
+        usesIntelligence: true
+    )
+    FlightPackActivityAttributes.ContentState(
+        phase: .awaitingProcessing,
+        completedStories: 20,
+        totalStories: 20,
+        currentTitle: "Open Threadbare to finish formatting offline",
+        usesIntelligence: false
+    )
+    FlightPackActivityAttributes.ContentState(
+        phase: .complete,
+        completedStories: 20,
+        totalStories: 20,
+        currentTitle: "20 posts saved for offline reading",
+        usesIntelligence: true
+    )
+}
+
+#Preview("Flight Pack — Dynamic Island Expanded", as: .dynamicIsland(.expanded), using: FlightPackActivityAttributes()) {
+    FlightPackLiveActivityWidget()
+} contentStates: {
+    FlightPackActivityAttributes.ContentState(
+        phase: .downloading,
+        completedStories: 4,
+        totalStories: 20,
+        currentTitle: "Designing Offline-First SQLite Architecture on iOS",
+        usesIntelligence: true
+    )
+    FlightPackActivityAttributes.ContentState(
+        phase: .complete,
+        completedStories: 20,
+        totalStories: 20,
+        currentTitle: "20 posts saved for offline reading",
+        usesIntelligence: true
+    )
+}
+
+#Preview("Flight Pack — Dynamic Island Compact", as: .dynamicIsland(.compact), using: FlightPackActivityAttributes()) {
+    FlightPackLiveActivityWidget()
+} contentStates: {
+    FlightPackActivityAttributes.ContentState(
+        phase: .processing,
+        completedStories: 12,
+        totalStories: 20,
+        currentTitle: "Formatting offline posts",
+        usesIntelligence: true
+    )
+}

@@ -116,3 +116,41 @@ struct ThreadbareWidgets: WidgetBundle {
         FlightPackLiveActivityWidget()
     }
 }
+
+#Preview("Small Widget", as: .systemSmall) {
+    TopStoriesWidget()
+} timeline: {
+    TopStoriesEntry(
+        date: .now,
+        items: [
+            WidgetStoryItem(id: 900_101, title: "Designing Offline-First SQLite Architecture on iOS"),
+            WidgetStoryItem(id: 900_102, title: "Field Notes on Deterministic PDF Rendering"),
+            WidgetStoryItem(id: 900_103, title: "Ask HN: Best practices for offline reading caches?")
+        ]
+    )
+}
+
+#Preview("Medium Widget", as: .systemMedium) {
+    TopStoriesWidget()
+} timeline: {
+    TopStoriesEntry(
+        date: .now,
+        items: [
+            WidgetStoryItem(id: 900_101, title: "Designing Offline-First SQLite Architecture on iOS"),
+            WidgetStoryItem(id: 900_102, title: "Field Notes on Deterministic PDF Rendering"),
+            WidgetStoryItem(id: 900_103, title: "Ask HN: Best practices for offline reading caches?")
+        ]
+    )
+}
+
+#Preview("Accessory Rectangular", as: .accessoryRectangular) {
+    TopStoriesWidget()
+} timeline: {
+    TopStoriesEntry(
+        date: .now,
+        items: [
+            WidgetStoryItem(id: 900_101, title: "Designing Offline-First SQLite Architecture on iOS"),
+            WidgetStoryItem(id: 900_102, title: "Field Notes on Deterministic PDF Rendering")
+        ]
+    )
+}

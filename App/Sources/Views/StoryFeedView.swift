@@ -85,7 +85,7 @@ struct StoryFeedView: View {
                                 loadNextPageIfNeeded(currentStory: story)
                             }
                     }
-                    if filterMode == .all && searchText.trimmingCharacters(in: .whitespaces).isEmpty && container.isOnline && hasMorePages && !displayedStories.isEmpty {
+                    if filterMode == .all && searchText.trimmingCharacters(in: .whitespaces).isEmpty && container.isOnline && !container.isQAFixtureMode && hasMorePages && !displayedStories.isEmpty {
                         HStack {
                             Spacer()
                             if isLoadingMore { ProgressView().controlSize(.small) } else { Color.clear.frame(height: 1) }
@@ -96,6 +96,7 @@ struct StoryFeedView: View {
                     }
                 }
                 .listStyle(.plain)
+                .accessibilityIdentifier("qa.feed.list")
                 .environment(\.editMode, $multiSelect.editMode)
                 .contentMargins(.bottom, listBottomContentMargin, for: .scrollContent)
                 .overlay(alignment: .bottom) {

@@ -1,0 +1,24 @@
+{
+  "configurations" : [
+    {
+      "id" : "9D4E2A11-7F4B-4E2A-9B0A-1E3F5D7C9B02",
+      "name" : "QA",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:Threadbare.xcodeproj",
+        "identifier" : "9027B7D9DC5EC87423E2F9D9",
+        "name" : "ThreadbareUITests"
+      }
+    }
+  ],
+  "version" : 1
+}

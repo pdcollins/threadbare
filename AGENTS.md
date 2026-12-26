@@ -35,7 +35,30 @@ See `docs/ARCHITECTURE.md` for detailed data flow and storage layout.
 3. **Full iOS Simulator build** of the `Threadbare` scheme (`Threadbare`, `ThreadbareShareExtension`, `ThreadbareWidgetExtension`) with `CODE_SIGNING_ALLOWED=NO` (ensuring builds succeed without personal signing assets).
 4. **All five Swift package test suites passing** (`HNCore`, `OfflineStorage`, `ExportKit`, `AudioReader`, `ArticleArchiver`) on an available iOS Simulator.
 
-If you add a new local Swift package, target, or test bundle, wire it into both `Threadbare.xctestplan` and `.github/workflows/ci.yml` so local and CI checks stay in sync.
+If you add a new local Swift package, target, or test bundle for standard CI checks, wire it into both `Threadbare.xctestplan` and `.github/workflows/ci.yml` so local and CI checks stay in sync. (On-demand UI/QA tests live separately in `ThreadbareQA.xctestplan` — see **On-Demand Full QA Process** below.)
+
+## On-Demand Full QA Process (Do Not Run on Every Change)
+
+Threadbare includes a full-stack Simulator & UI QA workflow covering Standard iPhone (`iPhone 18 Pro`) and foldable iPhone Duo (`iPhone Duo` — folded `hinge 0` and unfolded `hinge 180`), animations, visual layout, accessibility, widgets/Live Activities, console hygiene, and live-HN smoke testing:
+
+- **Master Checklist:** `docs/QA_CHECKLIST.md` (`QA-01` through `QA-15`)
+- **Agent Execution Skill:** `.agents/skills/threadbare-qa/SKILL.md`
+- **DEBUG QA Harness:** `App/Sources/QA/` (`--qa-reset`, `--qa-seed-fixtures`, `--qa-offline`, `--qa-flight-pack-banner`, `--qa-open-url`, `--qa-seed-share-queue`)
+- **On-Demand UI & Hitch Test Plan:** `ThreadbareQA.xctestplan` (`ThreadbareUITests`, including `XCTMetric` scroll & cold-launch benchmarks)
+
+**Important:** Treat this entire QA stack as **on-demand only**. Do **not** run `ThreadbareQA.xctestplan` or interactive Simulator QA passes on routine edits unless the user explicitly asks for QA testing (e.g., "run full QA", "run Duo QA", or "run QA-08"). When requested, follow `.agents/skills/threadbare-qa/SKILL.md` and deliver a structured QA report artifact.
+
+```bash
+# On-demand UI & performance QA test plan (only when requested)
+SIM_ID=$(xcrun simctl list devices available iPhone | grep -Eo '[A-F0-9-]{36}' | head -n 1)
+set -o pipefail
+xcodebuild test \
+  -project Threadbare.xcodeproj \
+  -scheme Threadbare \
+  -testPlan ThreadbareQA \
+  -destination "id=$SIM_ID" \
+  CODE_SIGNING_ALLOWED=NO | xcbeautify
+```
 
 When Xcode is open and the `xcode` MCP server (`xcrun mcpbridge`) is connected, prefer its tools for incremental builds, diagnostics, previews, and tests. Otherwise (or for full CLI verification), run:
 

@@ -48,6 +48,7 @@ struct StoryRowView: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("qa.feed.row.\(story.id)")
         .accessibilityLabel("\(story.title), \(story.domain ?? "Hacker News"), \(story.offlineStatus.badgeLabel)")
         .accessibilityCustomContent("Points", "\(story.score) points")
         .accessibilityCustomContent("Comments", "\(story.commentCount) comments")
@@ -149,6 +150,7 @@ struct StoryRowView: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Open \(story.commentCount) comments")
+            .accessibilityIdentifier("qa.feed.row.\(story.id).comments")
         } else {
             label
         }
@@ -350,6 +352,7 @@ struct FeedFilterSegmentedControl: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                .accessibilityIdentifier("qa.feed.filter.\(mode.rawValue.lowercased())")
             }
         }
         .padding(3)

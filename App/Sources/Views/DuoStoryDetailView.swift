@@ -158,6 +158,7 @@ struct DuoStoryDetailView: View {
                 .disabled(!effectiveHasWebArchive)
                 .opacity(showModePicker ? 1 : 0)
                 .allowsHitTesting(showModePicker)
+                .accessibilityIdentifier("qa.reader.modePicker")
             }
             if isStandardCompactPhone {
                 standardPhoneArticleBottomToolbar

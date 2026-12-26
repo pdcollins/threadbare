@@ -39,6 +39,7 @@ struct HighlightsListView: View {
             .onDelete(perform: deleteHighlights)
         }
         .environment(\.editMode, $editMode)
+        .accessibilityIdentifier("qa.highlights.list")
         .navigationTitle(editMode == .active && !selectedIDs.isEmpty ? "\(selectedIDs.count) Selected" : "Highlights & Notes")
         .searchable(text: $filterText, prompt: "Filter highlights")
         .toolbar {
