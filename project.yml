@@ -187,5 +187,10 @@ schemes:
         ThreadbareWidgetExtension: all
     run:
       config: Debug
+    test:
+      config: Debug
+      testPlans:
+        - path: Threadbare.xctestplan
+          defaultPlan: true
     archive:
       config: Release

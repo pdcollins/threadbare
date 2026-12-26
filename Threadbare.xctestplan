@@ -1,0 +1,52 @@
+{
+  "configurations" : [
+    {
+      "id" : "1B6E2A11-7F4B-4E2A-9B0A-1E3F5D7C9A01",
+      "name" : "Default",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:Packages/HNCore",
+        "identifier" : "HNCoreTests",
+        "name" : "HNCoreTests"
+      }
+    },
+    {
+      "target" : {
+        "containerPath" : "container:Packages/OfflineStorage",
+        "identifier" : "OfflineStorageTests",
+        "name" : "OfflineStorageTests"
+      }
+    },
+    {
+      "target" : {
+        "containerPath" : "container:Packages/ExportKit",
+        "identifier" : "ExportKitTests",
+        "name" : "ExportKitTests"
+      }
+    },
+    {
+      "target" : {
+        "containerPath" : "container:Packages/AudioReader",
+        "identifier" : "AudioReaderTests",
+        "name" : "AudioReaderTests"
+      }
+    },
+    {
+      "target" : {
+        "containerPath" : "container:Packages/ArticleArchiver",
+        "identifier" : "ArticleArchiverTests",
+        "name" : "ArticleArchiverTests"
+      }
+    }
+  ],
+  "version" : 1
+}
