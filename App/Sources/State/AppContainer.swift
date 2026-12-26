@@ -48,7 +48,9 @@ public final class AppContainer {
 
     public var downloadSettings: DownloadSettings {
         didSet {
-            persistDownloadSettings()
+            let cadenceChanged = oldValue.cadence != downloadSettings.cadence
+            let chargingChanged = oldValue.chargingOnly != downloadSettings.chargingOnly
+            persistDownloadSettings(cadenceChanged: cadenceChanged, chargingChanged: chargingChanged)
             if !isApplyingCloudSync {
                 markSyncedSettingsModified()
             }
@@ -90,6 +92,8 @@ public final class AppContainer {
         }
     }
     public var libraryRevision: Int = 0
+    public var backgroundSyncStatus: BackgroundSyncStatus = BackgroundSyncStatus()
+    private var didWarmUpBackgroundAssets = false
     var activeFlightPackActivity: Activity<FlightPackActivityAttributes>?
     var lastActivityKey: String = ""
     var lastActivityPhaseRank: Int = -1
@@ -140,7 +144,8 @@ public final class AppContainer {
             },
             onDeferredUpgradeComplete: nil
         )
-        self.backgroundSync = BackgroundSyncManager(bundleIdentifier: bundleID)
+        let loadedDownloadSettings = Self.loadDecoded(DownloadSettings.self, key: "downloadSettings") ?? DownloadSettings()
+        self.backgroundSync = BackgroundSyncManager(bundleIdentifier: bundleID, initialSettings: loadedDownloadSettings)
         let iCloudFlag = UserDefaults.standard.bool(forKey: "iCloudSyncEnabled")
         self.iCloudSyncEnabled = iCloudFlag
         self.cloudSync = PrivateCloudSyncManager(
@@ -150,20 +155,10 @@ public final class AppContainer {
         self.audioReader = AudioReaderController()
         let savedCloudTimestamp = UserDefaults.standard.double(forKey: "threadbare.lastCloudSyncDate")
         self.lastCloudSyncDate = savedCloudTimestamp > 0 ? Date(timeIntervalSince1970: savedCloudTimestamp) : nil
-        self.downloadSettings = Self.loadDecoded(DownloadSettings.self, key: "downloadSettings") ?? DownloadSettings()
+        self.downloadSettings = loadedDownloadSettings
+        self.backgroundSyncStatus = backgroundSync.loadStatus()
         self.typography = Self.loadDecoded(ReaderTypographySettings.self, key: "readerTypography") ?? ReaderTypographySettings()
-        self.stageAnimator.setCompletionHandler { [weak self] in
-            self?.scheduleLibraryRefresh()
-        }
-        let coordinator = self.syncCoordinator
-        Task { [weak self] in
-            await coordinator.setOnDeferredUpgradeComplete { [weak self] in
-                await MainActor.run { self?.scheduleLibraryRefresh() }
-            }
-        }
-        startNetworkMonitor()
-        refreshIntelligenceAvailabilityIfNeeded()
-        warmUpBackgroundAssets()
+        startServices()
     }
 
     public var processingSymbolName: String {
@@ -179,9 +174,30 @@ public final class AppContainer {
         }
     }
 
-    /// Schedules background refresh/archive tasks off the main thread and outside the Swift cooperative pool.
-    public func scheduleBackgroundTasksAsync() {
-        Self.dispatchBackgroundTaskScheduling(settings: downloadSettings, bgSync: backgroundSync)
+    /// Schedules background refresh/archive tasks off the main thread without clobbering
+    /// already-pending compatible `BGTaskRequest`s unless forced by a cadence/power change.
+    public func scheduleBackgroundTasksAsync(
+        forceRefresh: Bool = false,
+        forceProcessing: Bool = false,
+        reason: BackgroundScheduleReason = .ensureScheduled
+    ) {
+        Self.dispatchBackgroundTaskScheduling(
+            settings: downloadSettings,
+            bgSync: backgroundSync,
+            forceRefresh: forceRefresh,
+            forceProcessing: forceProcessing,
+            reason: reason
+        )
+    }
+
+    public func refreshBackgroundSyncStatus() {
+        backgroundSyncStatus = backgroundSync.loadStatus()
+    }
+
+    public func warmUpBackgroundAssetsIfNeeded() {
+        guard !didWarmUpBackgroundAssets, UIApplication.shared.applicationState != .background else { return }
+        didWarmUpBackgroundAssets = true
+        warmUpBackgroundAssets()
     }
 
     public func notifyLibraryChanged() {
@@ -236,6 +252,21 @@ public final class AppContainer {
 }
 
 private extension AppContainer {
+    func startServices() {
+        stageAnimator.setCompletionHandler { [weak self] in
+            self?.scheduleLibraryRefresh()
+        }
+        let coordinator = syncCoordinator
+        Task { [weak self] in
+            await coordinator.setOnDeferredUpgradeComplete { [weak self] in
+                await MainActor.run { self?.scheduleLibraryRefresh() }
+            }
+        }
+        startNetworkMonitor()
+        refreshIntelligenceAvailabilityIfNeeded()
+        warmUpBackgroundAssetsIfNeeded()
+    }
+
     func warmUpBackgroundAssets() {
         // Defer heavy Audio/MobileAsset XPC daemon cold-starts until after initial launch & scrolling
         // so the first few seconds of interaction stay completely responsive.
@@ -296,9 +327,14 @@ private extension AppContainer {
         }
     }
 
-    func persistDownloadSettings() {
+    func persistDownloadSettings(cadenceChanged: Bool, chargingChanged: Bool) {
         settingsPersistWorkItem?.cancel()
-        let work = Self.makeSettingsPersistWorkItem(settings: downloadSettings, bgSync: backgroundSync)
+        let work = Self.makeSettingsPersistWorkItem(
+            settings: downloadSettings,
+            bgSync: backgroundSync,
+            cadenceChanged: cadenceChanged,
+            chargingChanged: chargingChanged
+        )
         settingsPersistWorkItem = work
         Self.systemWorkQueue.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
@@ -307,13 +343,23 @@ private extension AppContainer {
     /// assertion to closures dispatched onto `systemWorkQueue`.
     nonisolated static func makeSettingsPersistWorkItem(
         settings: DownloadSettings,
-        bgSync: BackgroundSyncManager
+        bgSync: BackgroundSyncManager,
+        cadenceChanged: Bool,
+        chargingChanged: Bool
     ) -> DispatchWorkItem {
         DispatchWorkItem {
             if let data = try? JSONEncoder().encode(settings) {
                 UserDefaults.standard.set(data, forKey: "downloadSettings")
             }
-            bgSync.scheduleBackgroundTasks(settings: settings)
+            bgSync.updateCachedSettings(settings)
+            if cadenceChanged || chargingChanged {
+                bgSync.scheduleBackgroundTasks(
+                    settings: settings,
+                    forceRefresh: cadenceChanged,
+                    forceProcessing: cadenceChanged || chargingChanged,
+                    reason: .cadenceChanged
+                )
+            }
         }
     }
 
@@ -327,10 +373,18 @@ private extension AppContainer {
 
     nonisolated static func dispatchBackgroundTaskScheduling(
         settings: DownloadSettings,
-        bgSync: BackgroundSyncManager
+        bgSync: BackgroundSyncManager,
+        forceRefresh: Bool,
+        forceProcessing: Bool,
+        reason: BackgroundScheduleReason
     ) {
         systemWorkQueue.async {
-            bgSync.scheduleBackgroundTasks(settings: settings)
+            bgSync.scheduleBackgroundTasks(
+                settings: settings,
+                forceRefresh: forceRefresh,
+                forceProcessing: forceProcessing,
+                reason: reason
+            )
         }
     }
 

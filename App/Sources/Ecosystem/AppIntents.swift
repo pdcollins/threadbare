@@ -44,7 +44,11 @@ struct PrefetchTopStoriesIntent: AppIntent {
         }
         settings.storiesPerSync = max(5, min(count, 100))
 
-        let downloaded = try await coordinator.syncTopStories(settings: settings, downloadOnly: true)
+        let downloaded = try await coordinator.syncTopStories(
+            settings: settings,
+            downloadOnly: true,
+            refreshFeedsFirst: true
+        )
         WidgetCenter.shared.reloadAllTimelines()
         return .result(dialog: "Downloaded \(downloaded) Hacker News posts for offline reading.")
     }

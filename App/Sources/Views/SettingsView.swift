@@ -121,6 +121,7 @@ struct SettingsView: View {
             }
             .task {
                 container.refreshIntelligenceAvailabilityIfNeeded()
+                container.refreshBackgroundSyncStatus()
                 diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
                 if audioReader.availableVoicesCache.isEmpty {
                     audioReader.warmUpInBackground()
@@ -177,16 +178,41 @@ private extension SettingsView {
                     step: 5
                 )
             }
-            Toggle("Wi-Fi Only", isOn: bindable.downloadSettings.wifiOnly)
-            Toggle("Charging Only", isOn: bindable.downloadSettings.chargingOnly)
-            Toggle("Predictive Prefetch While Reading", isOn: bindable.downloadSettings.enablePredictivePrefetch)
-            Toggle("Respect Low Power Mode", isOn: bindable.downloadSettings.respectLowPowerMode)
-            Toggle("Respect Low Data Mode", isOn: bindable.downloadSettings.respectLowDataMode)
+            backgroundDownloadConstraintRows(bindable: bindable)
         } header: {
             Text("Background Downloads")
         } footer: {
             Text("Background downloads save raw posts, images, PDFs, and comments so they are secured even while your phone is locked. Clean Reader formatting and Apple Intelligence processing finish automatically offline whenever you open Threadbare. Wi-Fi Only and Charging Only apply to scheduled background downloads; manual downloads always work on cellular.")
         }
+    }
+
+    @ViewBuilder
+    func backgroundDownloadConstraintRows(bindable: Bindable<AppContainer>) -> some View {
+        Toggle("Wi-Fi Only", isOn: bindable.downloadSettings.wifiOnly)
+        Toggle("Charging Only", isOn: bindable.downloadSettings.chargingOnly)
+        Toggle("Predictive Prefetch While Reading", isOn: bindable.downloadSettings.enablePredictivePrefetch)
+        Toggle("Respect Low Power Mode", isOn: bindable.downloadSettings.respectLowPowerMode)
+        Toggle("Respect Low Data Mode", isOn: bindable.downloadSettings.respectLowDataMode)
+        if container.downloadSettings.cadence != .off {
+            LabeledContent("Last Background Sync", value: backgroundSyncSummaryText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    var backgroundSyncSummaryText: String {
+        let status = container.backgroundSyncStatus
+        if let error = status.lastScheduleError, status.lastAttemptDate == nil {
+            return "Schedule error: \(error)"
+        }
+        guard let attemptDate = status.lastAttemptDate else {
+            return "Waiting for iOS"
+        }
+        let timeLabel = attemptDate.formatted(date: .abbreviated, time: .shortened)
+        if let outcome = status.lastOutcome {
+            return "\(timeLabel) · \(outcome)"
+        }
+        return timeLabel
     }
 
     var currentVoiceName: String {

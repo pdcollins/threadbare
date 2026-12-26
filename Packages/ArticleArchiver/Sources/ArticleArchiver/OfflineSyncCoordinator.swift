@@ -196,6 +196,7 @@ public actor OfflineSyncCoordinator {
     public func syncTopStories(
         settings: DownloadSettings,
         downloadOnly: Bool = false,
+        refreshFeedsFirst: Bool = false,
         canContinueProcessing: (@Sendable () async -> Bool)? = nil,
         onProgress: (@Sendable (SyncProgress) async -> Void)? = nil
     ) async throws -> Int {
@@ -212,7 +213,10 @@ public actor OfflineSyncCoordinator {
             )
         }
 
-        let queue = try await fetchPendingTopStories(settings: settings)
+        if refreshFeedsFirst {
+            try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
+        }
+        let queue = try await fetchPendingTopStories(settings: settings, refreshFeedsFirst: refreshFeedsFirst)
         guard !queue.isEmpty else {
             let resumed = await drainStagedIfPermitted(
                 settings: settings,

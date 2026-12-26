@@ -5,6 +5,7 @@ import CoreSpotlight
 import HNCore
 import OfflineStorage
 import SwiftUI
+import UIKit
 
 @main
 struct ThreadbareApp: App {
@@ -38,6 +39,8 @@ struct ThreadbareApp: App {
                         container.audioReader.persistSessionState()
                         container.scheduleBackgroundTasksAsync()
                     } else if phase == .active {
+                        container.refreshBackgroundSyncStatus()
+                        container.warmUpBackgroundAssetsIfNeeded()
                         foregroundResumeTask?.cancel()
                         foregroundResumeTask = Task.detached(priority: .userInitiated) {
                             try? await Task.sleep(for: .milliseconds(400))
@@ -97,40 +100,46 @@ struct ThreadbareApp: App {
     }
 
     private static func registerBackgroundTasks(container containerRef: AppContainer) {
-        let syncCoordinator = containerRef.syncCoordinator
         let bgSync = containerRef.backgroundSync
 
         bgSync.registerTasks(
             onRefresh: { task in
-                let gate = BGTaskCompletionGate(task: task)
-                let operation = Task {
-                    let currentSettings = await containerRef.downloadSettings
-                    _ = try? await syncCoordinator.refreshFeed(.top, limit: 30)
-                    bgSync.scheduleBackgroundTasks(settings: currentSettings)
-                    gate.complete(success: !Task.isCancelled)
-                }
-                task.expirationHandler = {
-                    operation.cancel()
-                    gate.complete(success: false)
+                let initialSettings = bgSync.cachedSettings()
+                bgSync.rescheduleAfterTaskLaunch(kind: .refresh, settings: initialSettings)
+                Self.executeManagedBackgroundTask(task) {
+                    await containerRef.runBackgroundRefreshSync()
                 }
             },
             onArchive: { task in
-                let gate = BGTaskCompletionGate(task: task)
-                let operation = Task {
-                    let currentSettings = await containerRef.downloadSettings
+                let initialSettings = bgSync.cachedSettings()
+                bgSync.rescheduleAfterTaskLaunch(kind: .processing, settings: initialSettings)
+                Self.executeManagedBackgroundTask(task) {
                     await containerRef.runBackgroundArchiveSync()
-                    bgSync.scheduleBackgroundTasks(settings: currentSettings)
-                    gate.complete(success: !Task.isCancelled)
-                }
-                task.expirationHandler = {
-                    operation.cancel()
-                    gate.complete(success: false)
                 }
             }
         )
 
         registerFlightPackTaskIfSupported(container: containerRef)
-        containerRef.scheduleBackgroundTasksAsync()
+        if UIApplication.shared.applicationState != .background {
+            containerRef.scheduleBackgroundTasksAsync()
+        }
+    }
+
+    nonisolated private static func executeManagedBackgroundTask(
+        _ task: BGTask,
+        work: @escaping @Sendable () async -> Bool
+    ) {
+        let gate = BGTaskCompletionGate(task: task)
+        let operation = Task {
+            let succeeded = await work()
+            gate.complete(success: succeeded)
+        }
+        task.expirationHandler = {
+            operation.cancel()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.0) {
+                gate.complete(success: false)
+            }
+        }
     }
 
     private static func registerFlightPackTaskIfSupported(container containerRef: AppContainer) {

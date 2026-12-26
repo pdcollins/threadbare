@@ -47,45 +47,6 @@ struct PrimaryProcessResult: Sendable {
 extension OfflineSyncCoordinator {
     static let maxPhase2Workers = 2
 
-    func fetchPendingTopStories(settings: DownloadSettings) async throws -> [Story] {
-        var targets: [Story] = []
-        let feeds = settings.feedsToSync.isEmpty ? [FeedType.top] : Array(settings.feedsToSync)
-        let feedRefreshLimit = max(60, settings.storiesPerSync * 2)
-
-        for feed in feeds {
-            let local = (try? await repository.fetchStories(
-                feed: feed,
-                hideRead: settings.hideReadStories,
-                mutedDomains: settings.mutedDomains,
-                limit: feedRefreshLimit
-            )) ?? []
-            let localPending = local.filter { !$0.offlineStatus.isAvailableOffline && $0.offlineStatus != .downloading }
-            if localPending.count >= settings.storiesPerSync || local.count >= feedRefreshLimit {
-                targets.append(contentsOf: localPending)
-            } else {
-                let fetched = try await refreshFeed(
-                    feed,
-                    limit: feedRefreshLimit,
-                    allowsExpensiveNetworkAccess: !settings.wifiOnly,
-                    allowsConstrainedNetworkAccess: !settings.respectLowDataMode
-                )
-                let mutedSet = Set(settings.mutedDomains.map { $0.lowercased() })
-                let filtered = fetched.filter { story in
-                    let isMuted = story.domain.map { mutedSet.contains($0.lowercased()) } ?? false
-                    return !isMuted
-                        && (!settings.hideReadStories || !story.isRead)
-                        && !story.offlineStatus.isAvailableOffline
-                        && story.offlineStatus != .downloading
-                }
-                targets.append(contentsOf: filtered)
-            }
-        }
-
-        var seen = Set<Int>()
-        let deduplicated = targets.filter { seen.insert($0.id).inserted }
-        return Array(deduplicated.prefix(settings.storiesPerSync))
-    }
-
     func downloadPhaseConcurrently(_ ctx: DownloadPhaseContext) async -> DownloadPhaseResult {
         guard !Task.isCancelled else {
             return DownloadPhaseResult(
@@ -158,14 +119,14 @@ extension OfflineSyncCoordinator {
                 }
             }
             while let outcome = await group.next() {
-                if Task.isCancelled { group.cancelAll(); break }
-                downloadedCount += 1
                 if outcome.wasImmediate { summary.immediateCount += 1 }
                 if let pair = outcome.immediateIndexed { summary.immediateIndexed.append(pair) }
                 if let staged = outcome.stagedItem {
                     summary.stagedItems.append(staged)
-                    if staged.hasStagedPrimary { streamContinuation?.yield(staged) }
+                    if !Task.isCancelled && staged.hasStagedPrimary { streamContinuation?.yield(staged) }
                 }
+                if Task.isCancelled { group.cancelAll(); break }
+                downloadedCount += 1
                 await ctx.onProgress?(SyncProgress(
                     phase: .downloading, completed: downloadedCount, total: ctx.queue.count,
                     currentTitle: outcome.title, storyID: outcome.storyID,

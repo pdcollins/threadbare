@@ -184,18 +184,6 @@ public extension AppContainer {
         return polished
     }
 
-    /// Runs scheduled background archive sync (Phase 1 raw downloads only so iOS background tasks
-    /// never hang on WebKit/Apple Intelligence; Phase 2 formats offline when the user opens Threadbare).
-    func runBackgroundArchiveSync() async {
-        guard activeSyncProgress == nil else { return }
-        await runFlightPackDownload(
-            interactive: false,
-            downloadOnly: true,
-            managedBySystemBackgroundTask: true,
-            onSystemProgress: nil
-        )
-    }
-
     func runFlightPackDownload(
         interactive: Bool = false,
         storyCountOverride: Int? = nil,

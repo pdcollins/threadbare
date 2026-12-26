@@ -1,6 +1,5 @@
 import Foundation
 import HNCore
-import Network
 import OfflineStorage
 
 extension OfflineSyncCoordinator {
@@ -77,7 +76,8 @@ extension OfflineSyncCoordinator {
 
         if Task.isCancelled {
             try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
-            return phase1.immediateCount + phase1.streamedProcessedCount
+            let stagedCount = downloadOnly ? phase1.remainingStagedItems.count : 0
+            return phase1.immediateCount + phase1.streamedProcessedCount + stagedCount
         }
         guard !downloadOnly, await canContinueOfflineWork(check: canContinueProcessing) else {
             await reportDownloadOnlyFinish(
@@ -147,14 +147,6 @@ extension OfflineSyncCoordinator {
             total: total,
             currentTitle: "\(remaining) \(remaining == 1 ? "post" : "posts") ready to format when reopened"
         ))
-    }
-
-    func isNetworkPermitted(settings: DownloadSettings) async -> Bool {
-        let snapshot = await currentNetworkSnapshot()
-        guard snapshot.isSatisfied else { return false }
-        if settings.wifiOnly && snapshot.isExpensive { return false }
-        if settings.respectLowDataMode && snapshot.isConstrained { return false }
-        return true
     }
 
     func processStagedEmbeddedLinks(
@@ -354,39 +346,4 @@ private extension OfflineSyncCoordinator {
             await onProgress?(SyncProgress(phase: .complete, completed: queueCount, total: queueCount, currentTitle: "Complete"))
         }
     }
-
-    func currentNetworkSnapshot() async -> NetworkSnapshot {
-        await withCheckedContinuation { continuation in
-            let monitor = NWPathMonitor()
-            let queue = DispatchQueue(label: "Threadbare.NetworkPreflight")
-            final class ResumeGate: @unchecked Sendable {
-                private let lock = NSLock()
-                private var didResume = false
-                func claim() -> Bool {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !didResume else { return false }
-                    didResume = true
-                    return true
-                }
-            }
-            let gate = ResumeGate()
-            monitor.pathUpdateHandler = { path in
-                guard gate.claim() else { return }
-                monitor.cancel()
-                continuation.resume(returning: NetworkSnapshot(
-                    isSatisfied: path.status == .satisfied,
-                    isExpensive: path.isExpensive,
-                    isConstrained: path.isConstrained
-                ))
-            }
-            monitor.start(queue: queue)
-        }
-    }
-}
-
-private struct NetworkSnapshot: Sendable {
-    let isSatisfied: Bool
-    let isExpensive: Bool
-    let isConstrained: Bool
 }
