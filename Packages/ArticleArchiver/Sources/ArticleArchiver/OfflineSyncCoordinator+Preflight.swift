@@ -42,9 +42,9 @@ extension OfflineSyncCoordinator {
         refreshFeedsFirst: Bool = false
     ) async throws -> [Story] {
         var targets: [Story] = []
-        let feeds = settings.feedsToSync.isEmpty ? [FeedType.top] : Array(settings.feedsToSync)
+        let feeds = Self.orderedFeedsToSync(from: settings.feedsToSync)
         let feedRefreshLimit = refreshFeedsFirst
-            ? max(30, min(settings.storiesPerSync * 2, 100))
+            ? max(30, min(settings.storiesPerSync + 20, 120))
             : max(60, settings.storiesPerSync * 2)
         let mutedSet = Set(settings.mutedDomains.map { $0.lowercased() })
 
@@ -86,6 +86,13 @@ extension OfflineSyncCoordinator {
         var seen = Set<Int>()
         let deduplicated = targets.filter { seen.insert($0.id).inserted }
         return Array(deduplicated.prefix(settings.storiesPerSync))
+    }
+
+    /// Returns enabled feeds in deterministic canonical order (`.top` first) so `Set<FeedType>`
+    /// hash randomization never causes background downloads to fill the quota from another feed.
+    static func orderedFeedsToSync(from selected: Set<FeedType>) -> [FeedType] {
+        guard !selected.isEmpty else { return [.top] }
+        return FeedType.allCases.filter { selected.contains($0) }
     }
 
     private static func filterPendingStories(

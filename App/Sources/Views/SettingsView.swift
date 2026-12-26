@@ -12,6 +12,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) var dismiss
 
     @State var diskUsageBytes: Int64 = 0
+    @State var offlineStoryCount: Int = 0
     @State var backupDocument: JSONBackupDocument?
     @State var showExporter = false
     @State private var showImporter = false
@@ -123,6 +124,7 @@ struct SettingsView: View {
                 container.refreshIntelligenceAvailabilityIfNeeded()
                 container.refreshBackgroundSyncStatus()
                 diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
+                offlineStoryCount = await container.repository.fetchOfflineReadyStoryCount()
                 if audioReader.availableVoicesCache.isEmpty {
                     audioReader.warmUpInBackground()
                 }
@@ -130,6 +132,7 @@ struct SettingsView: View {
             .onChange(of: container.libraryRevision) { _, _ in
                 Task {
                     diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
+                    offlineStoryCount = await container.repository.fetchOfflineReadyStoryCount()
                 }
             }
         }
@@ -198,6 +201,12 @@ private extension SettingsView {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    var offlineStorageSummaryText: String {
+        let sizeText = ByteCountFormatter.string(fromByteCount: diskUsageBytes, countStyle: .file)
+        let noun = offlineStoryCount == 1 ? "post" : "posts"
+        return "\(offlineStoryCount) \(noun) · \(sizeText)"
     }
 
     var backgroundSyncSummaryText: String {
@@ -280,7 +289,7 @@ private extension SettingsView {
 
     func storageAndPrivacySection(bindable: Bindable<AppContainer>) -> some View {
         Section("Storage & Privacy") {
-            LabeledContent("Offline Posts", value: ByteCountFormatter.string(fromByteCount: diskUsageBytes, countStyle: .file))
+            LabeledContent("Offline Posts", value: offlineStorageSummaryText)
             Stepper(
                 "Storage Cap: \(DownloadSettings.formattedStorageCap(megabytes: container.downloadSettings.maxStorageBudgetMB))",
                 value: bindable.downloadSettings.maxStorageBudgetMB, in: 100...5_000, step: 100

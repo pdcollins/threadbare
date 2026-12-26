@@ -74,6 +74,7 @@ extension SettingsView {
         let before = diskUsageBytes
         try? await container.fileStore.enforceStorageBudget(maxBytes: container.downloadSettings.maxStorageBytes, database: container.database)
         diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
+        offlineStoryCount = await container.repository.fetchOfflineReadyStoryCount()
         container.notifyLibraryChanged()
         if diskUsageBytes < before {
             let freed = ByteCountFormatter.string(fromByteCount: before - diskUsageBytes, countStyle: .file)
@@ -93,6 +94,7 @@ extension SettingsView {
             await SpotlightIndexer.removeAll()
         }
         diskUsageBytes = await container.fileStore.calculateDiskUsageBytes()
+        offlineStoryCount = await container.repository.fetchOfflineReadyStoryCount()
         container.notifyLibraryChanged()
         container.scheduleWidgetReload()
         storageFeedback = preserveBookmarked ? "Cleared non-bookmarked offline posts." : "Cleared all offline posts."

@@ -1,8 +1,11 @@
 import ArticleArchiver
 import Foundation
+import OfflineStorage
 import os
 import UIKit
 import WidgetKit
+
+private let storageLog = Logger(subsystem: "com.threadbare.app", category: "Storage")
 
 public extension AppContainer {
     /// Debounces automatic CloudKit Private DB syncs when iCloud Sync is enabled and online.
@@ -28,39 +31,36 @@ public extension AppContainer {
     }
 
     /// Runs periodic `BGAppRefreshTask` sync during the day: refreshes configured feeds and downloads
-    /// up to 10 raw posts (HTML/PDF/images/comments) within a 20-second soft deadline so the task
-    /// consistently finishes before iOS's ~30s cutoff and preserves a high background scheduling score.
+    /// as many of `downloadSettings.storiesPerSync` raw posts (HTML/PDF/images/comments) as complete
+    /// within a 22-second soft deadline so the task finishes cleanly before iOS's ~30s cutoff.
     func runBackgroundRefreshSync() async -> Bool {
-        let storyLimit = min(downloadSettings.storiesPerSync, 10)
-        return await runBackgroundSyncBatch(
-            kind: .refresh,
-            storyCountLimit: storyLimit,
-            softTimeoutSeconds: 20
-        )
+        await runBackgroundSyncBatch(kind: .refresh, softTimeoutSeconds: 22)
     }
 
     /// Runs scheduled `BGProcessingTask` archive sync (full `storiesPerSync` raw downloads only so iOS
     /// background tasks never hang on WebKit/Apple Intelligence; Phase 2 formats offline when reopened).
     func runBackgroundArchiveSync() async -> Bool {
-        await runBackgroundSyncBatch(
-            kind: .processing,
-            storyCountLimit: nil,
-            softTimeoutSeconds: nil
-        )
+        await runBackgroundSyncBatch(kind: .processing, softTimeoutSeconds: nil)
     }
 }
 
 private extension AppContainer {
     func runBackgroundSyncBatch(
         kind: BackgroundTaskKind,
-        storyCountLimit: Int?,
         softTimeoutSeconds: TimeInterval?
     ) async -> Bool {
         guard activeSyncProgress == nil, activeFlightPackRunID == nil else { return true }
-        var effectiveSettings = downloadSettings
-        if let storyCountLimit {
-            effectiveSettings.storiesPerSync = max(1, min(effectiveSettings.storiesPerSync, storyCountLimit))
+        guard !isUsingFallbackStorage else {
+            backgroundSync.recordRunOutcome(
+                kind: kind,
+                downloadedCount: 0,
+                outcome: "Skipped (Storage locked)",
+                completedSync: false
+            )
+            refreshBackgroundSyncStatus()
+            return true
         }
+        let effectiveSettings = downloadSettings
 
         let isCharging = currentDeviceIsCharging()
         if let skipReason = await syncCoordinator.backgroundPreflightSkipReason(
@@ -122,6 +122,11 @@ private extension AppContainer {
         if syncedCount > 0 {
             notifyLibraryChanged()
             scheduleWidgetReload()
+            if UIApplication.shared.applicationState == .active {
+                Task { @MainActor [weak self] in
+                    await self?.resumePendingOfflineProcessing()
+                }
+            }
         }
         return completedSync
     }
@@ -184,6 +189,69 @@ private extension AppContainer {
         if didExternallyCancel { return "Expired before saving" }
         if didSoftTimeout { return "Timed out checking feeds" }
         return "Already up to date"
+    }
+}
+
+struct OpenedStorage {
+    let database: DatabaseManager
+    let fileStore: ArchiveFileStore
+    let isFallback: Bool
+}
+
+extension AppContainer {
+    static func openStorage(preferredDirectory: URL) -> OpenedStorage {
+        let fallbackDir = FileManager.default.temporaryDirectory.appendingPathComponent("Threadbare", isDirectory: true)
+        for (index, directory) in [preferredDirectory, fallbackDir].enumerated() {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                ensureBackgroundAccessibleProtection(at: directory)
+                let dbURL = directory.appendingPathComponent("threadbare.sqlite")
+                migrateLegacyDatabaseIfNeeded(in: directory, destination: dbURL)
+                let database = try DatabaseManager(databaseURL: dbURL)
+                ensureBackgroundAccessibleDatabaseFiles(at: dbURL)
+                let fileStore = try ArchiveFileStore(baseDirectory: directory)
+                return OpenedStorage(database: database, fileStore: fileStore, isFallback: index > 0)
+            } catch {
+                storageLog.error("Failed opening storage at \(directory.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                continue
+            }
+        }
+        fatalError("Unable to initialize Threadbare SQLite storage in Application Support or temporary directory.")
+    }
+
+    private static func ensureBackgroundAccessibleProtection(at directory: URL) {
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: directory.path
+        )
+    }
+
+    private static func ensureBackgroundAccessibleDatabaseFiles(at dbURL: URL) {
+        let dir = dbURL.deletingLastPathComponent()
+        let baseName = dbURL.lastPathComponent
+        for suffix in ["", "-wal", "-shm"] {
+            let fileURL = dir.appendingPathComponent("\(baseName)\(suffix)")
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                try? FileManager.default.setAttributes(
+                    [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                    ofItemAtPath: fileURL.path
+                )
+            }
+        }
+    }
+
+    private static func migrateLegacyDatabaseIfNeeded(in directory: URL, destination: URL) {
+        let fileManager = FileManager.default
+        let legacyDB = directory.appendingPathComponent("offlinehn.sqlite")
+        guard !fileManager.fileExists(atPath: destination.path),
+              fileManager.fileExists(atPath: legacyDB.path) else { return }
+        for suffix in ["", "-wal", "-shm"] {
+            let source = directory.appendingPathComponent("offlinehn.sqlite\(suffix)")
+            let target = directory.appendingPathComponent("threadbare.sqlite\(suffix)")
+            if fileManager.fileExists(atPath: source.path) {
+                try? fileManager.moveItem(at: source, to: target)
+            }
+        }
     }
 }
 

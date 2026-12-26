@@ -12,6 +12,10 @@ public actor ArchiveFileStore {
     public init(baseDirectory: URL) throws {
         self.rootURL = baseDirectory.appendingPathComponent("OfflineArchive", isDirectory: true)
         try fileManager.createDirectory(at: rootURL, withIntermediateDirectories: true)
+        try? fileManager.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: rootURL.path
+        )
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         var mutableRoot = rootURL
@@ -44,7 +48,7 @@ public actor ArchiveFileStore {
         if parentDir.path != resolvedDir.path {
             try fileManager.createDirectory(at: parentDir, withIntermediateDirectories: true)
         }
-        try data.write(to: target, options: .atomic)
+        try data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         return target
     }
 

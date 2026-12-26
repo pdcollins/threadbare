@@ -14,7 +14,7 @@ public enum BackgroundCadence: String, CaseIterable, Codable, Sendable, Identifi
     public var label: String {
         switch self {
         case .off: "Off"
-        case .hourly: "Every 1 Hour (Opportunistic)"
+        case .hourly: "Every 1 Hour"
         case .every3Hours: "Every 3 Hours"
         case .every6Hours: "Every 6 Hours"
         case .every12Hours: "Every 12 Hours"

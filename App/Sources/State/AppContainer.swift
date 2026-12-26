@@ -37,6 +37,7 @@ public struct StoryNavigationTarget: Equatable, Sendable {
 public final class AppContainer {
     public let database: DatabaseManager
     public let fileStore: ArchiveFileStore
+    public let isUsingFallbackStorage: Bool
     public let repository: StoryRepository
     public let firebase: FirebaseHNClient
     public let algolia: AlgoliaHNClient
@@ -122,9 +123,12 @@ public final class AppContainer {
         let preferredDir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 
-        let (resolvedDatabase, resolvedFileStore) = Self.openStorage(preferredDirectory: preferredDir)
+        let opened = Self.openStorage(preferredDirectory: preferredDir)
+        let resolvedDatabase = opened.database
+        let resolvedFileStore = opened.fileStore
         self.database = resolvedDatabase
         self.fileStore = resolvedFileStore
+        self.isUsingFallbackStorage = opened.isFallback
         self.repository = StoryRepository(database: resolvedDatabase)
         self.firebase = FirebaseHNClient()
         self.algolia = AlgoliaHNClient()
@@ -294,37 +298,6 @@ private extension AppContainer {
     static func loadDecoded<T: Decodable>(_ type: T.Type, key: String) -> T? {
         guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
-    }
-
-    static func openStorage(preferredDirectory: URL) -> (DatabaseManager, ArchiveFileStore) {
-        let fallbackDir = FileManager.default.temporaryDirectory.appendingPathComponent("Threadbare", isDirectory: true)
-        for directory in [preferredDirectory, fallbackDir] {
-            do {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let dbURL = directory.appendingPathComponent("threadbare.sqlite")
-                migrateLegacyDatabaseIfNeeded(in: directory, destination: dbURL)
-                let database = try DatabaseManager(databaseURL: dbURL)
-                let fileStore = try ArchiveFileStore(baseDirectory: directory)
-                return (database, fileStore)
-            } catch {
-                continue
-            }
-        }
-        fatalError("Unable to initialize Threadbare SQLite storage in Application Support or temporary directory.")
-    }
-
-    static func migrateLegacyDatabaseIfNeeded(in directory: URL, destination: URL) {
-        let fileManager = FileManager.default
-        let legacyDB = directory.appendingPathComponent("offlinehn.sqlite")
-        guard !fileManager.fileExists(atPath: destination.path),
-              fileManager.fileExists(atPath: legacyDB.path) else { return }
-        for suffix in ["", "-wal", "-shm"] {
-            let source = directory.appendingPathComponent("offlinehn.sqlite\(suffix)")
-            let target = directory.appendingPathComponent("threadbare.sqlite\(suffix)")
-            if fileManager.fileExists(atPath: source.path) {
-                try? fileManager.moveItem(at: source, to: target)
-            }
-        }
     }
 
     func persistDownloadSettings(cadenceChanged: Bool, chargingChanged: Bool) {

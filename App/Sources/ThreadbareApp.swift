@@ -30,8 +30,8 @@ struct ThreadbareApp: App {
             RootNavigationView(selectedStory: $selectedStory)
                 .environment(container)
                 .environment(container.audioReader)
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .background {
+                .onChange(of: scenePhase, initial: true) { oldPhase, phase in
+                    if phase == .background && oldPhase != .background {
                         foregroundResumeTask?.cancel()
                         foregroundResumeTask = nil
                         foregroundCloudSyncTask?.cancel()

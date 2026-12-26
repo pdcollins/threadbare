@@ -259,3 +259,13 @@ private final class MockBackgroundFeedURLProtocol: URLProtocol, @unchecked Senda
     #expect(savedStory.offlineStatus == .stagedPendingProcessing)
     #expect(savedStory.offlineStatus.isAvailableOffline)
 }
+
+@Test func orderedFeedsToSyncAlwaysPrioritizesTopBeforeOtherFeeds() {
+    let allSelected = Set(FeedType.allCases)
+    #expect(OfflineSyncCoordinator.orderedFeedsToSync(from: allSelected) == FeedType.allCases)
+
+    let subset: Set<FeedType> = [.show, .best, .top]
+    #expect(OfflineSyncCoordinator.orderedFeedsToSync(from: subset) == [.top, .best, .show])
+
+    #expect(OfflineSyncCoordinator.orderedFeedsToSync(from: []) == [.top])
+}

@@ -210,9 +210,10 @@ public extension StoryRepository {
 
             if hasFeedEntries {
                 if filter.onlyOfflineReady {
-                    let feedClause = "(EXISTS (SELECT 1 FROM feed_entries fe WHERE fe.storyID = s.id AND fe.feed = ?) OR s.isSavedExternal = 1)"
+                    let feedClause = "(EXISTS (SELECT 1 FROM feed_entries fe WHERE fe.storyID = s.id AND fe.feed = ?) OR s.feedTypesJSON LIKE ? OR s.isSavedExternal = 1)"
                     clauses.append(feedClause)
                     args.append(feed.rawValue)
+                    args.append("%\"\(feed.rawValue)\"%")
                     let whereClause = clauses.isEmpty ? "" : "WHERE \(clauses.joined(separator: " AND "))"
                     sql = """
                         SELECT s.* FROM stories s

@@ -76,15 +76,16 @@ extension OfflineSyncCoordinator {
 
         if Task.isCancelled {
             try? await repository.repairStaleDownloadingStatuses(fileStore: fileStore)
-            let stagedCount = downloadOnly ? phase1.remainingStagedItems.count : 0
-            return phase1.immediateCount + phase1.streamedProcessedCount + stagedCount
+            let stagedPrimaryCount = downloadOnly ? phase1.remainingStagedItems.filter(\.hasStagedPrimary).count : 0
+            return phase1.immediateCount + phase1.streamedProcessedCount + stagedPrimaryCount
         }
         guard !downloadOnly, await canContinueOfflineWork(check: canContinueProcessing) else {
+            let stagedPrimaryCount = phase1.remainingStagedItems.filter(\.hasStagedPrimary).count
             await reportDownloadOnlyFinish(
-                stagedCount: phase1.remainingStagedItems.count, queueCount: queue.count, onProgress: onProgress
+                stagedCount: stagedPrimaryCount, queueCount: queue.count, onProgress: onProgress
             )
             scheduleStorageBudgetEnforcement(maxBytes: settings.maxStorageBytes)
-            return phase1.immediateCount + phase1.streamedProcessedCount + phase1.remainingStagedItems.count
+            return phase1.immediateCount + phase1.streamedProcessedCount + stagedPrimaryCount
         }
         return await finishBulkPhase2AndUpgrades(
             phase1: phase1, queueCount: queue.count, settings: settings, allowWebArchive: allowWebArchive,

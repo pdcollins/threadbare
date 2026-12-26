@@ -99,6 +99,21 @@ public extension StoryRepository {
 
     // MARK: - Archives
 
+    /// Returns the total number of primary stories (excluding non-saved embedded link stubs)
+    /// currently stored offline in SQLite.
+    func fetchOfflineReadyStoryCount() async -> Int {
+        (try? await database.dbPool.read { dbConn in
+            try Int.fetchOne(
+                dbConn,
+                sql: """
+                    SELECT COUNT(*) FROM stories
+                    WHERE offlineStatus IN ('stagedPendingProcessing', 'readerCached', 'webArchiveCached', 'webArchiveOnly', 'pdfCached', 'commentsOnlyPaywalled')
+                      AND (id < 100000000 OR isSavedExternal = 1)
+                    """
+            )
+        }) ?? 0
+    }
+
     func saveArchive(_ archive: ArchivedArticle, status: OfflineStatus) async throws {
         try await database.dbPool.write { dbConn in
             try Self.upsertArchiveRow(archive, status: status, in: dbConn)

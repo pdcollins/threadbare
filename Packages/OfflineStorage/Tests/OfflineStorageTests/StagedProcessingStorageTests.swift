@@ -105,3 +105,23 @@ import Testing
     #expect(upgradedArchive.byteSize == 5_500)
     #expect(upgradedStory.offlineStatus == .webArchiveCached)
 }
+
+@Test func offlineFilterPreservesDownloadedStoriesAfterFeedRotation() async throws {
+    let tempBase = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ThreadbareOfflineRotationTest-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempBase, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempBase) }
+
+    let database = try DatabaseManager(databaseURL: tempBase.appendingPathComponent("test.sqlite"))
+    let repo = StoryRepository(database: database)
+
+    let rotatedOut = Story(id: 610, title: "Earlier Top Story", url: URL(string: "https://example.com/old"), author: "a", score: 100, commentCount: 5, createdAt: .now)
+    let newerTop = Story(id: 611, title: "Newer Top Story", url: URL(string: "https://example.com/new"), author: "b", score: 90, commentCount: 4, createdAt: .now)
+    try await repo.upsertStories([rotatedOut], for: .top)
+    try await repo.updateOfflineStatus(storyID: 610, status: .readerCached)
+    try await repo.upsertStories([newerTop], for: .top)
+
+    let offlineAfterRotation = try await repo.fetchStories(feed: .top, onlyOfflineReady: true)
+    #expect(offlineAfterRotation.map(\.id) == [610])
+    #expect(await repo.fetchOfflineReadyStoryCount() == 1)
+}

@@ -247,10 +247,10 @@ extension OfflineSyncCoordinator {
             )
             switch outcome {
             case .stagedHTML:
-                try? await repository.updateOfflineStatus(storyID: story.id, status: .stagedPendingProcessing)
+                try await repository.updateOfflineStatus(storyID: story.id, status: .stagedPendingProcessing)
                 return (true, nil)
             case .immediateArchive(let archive, let status):
-                try? await repository.saveArchive(archive, status: status)
+                try await repository.saveArchive(archive, status: status)
                 return (false, archive)
             case .unavailable(let status):
                 guard !Task.isCancelled else { return (false, nil) }
